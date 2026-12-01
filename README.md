@@ -89,6 +89,10 @@
     ```bash
     wget -O minecraft_bedrock.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/minecraft_bedrock.sh && sudo bash minecraft_bedrock.sh
     ```
+*   **[`youtube_transcript.sh`](https://github.com/Joy096/server/raw/refs/heads/main/youtube_transcript.sh):** Ставит сайт, который берёт готовые субтитры YouTube-видео и собирает их в текст с абзацами и таймкодами (копирование и скачивание в .txt, без ИИ): HTTPS с сертификатом от `ssl.sh`, прокси для YouTube на случай блокировки, проверка работы. Подробнее: [`youtube_transcript.md`](https://github.com/Joy096/server/blob/main/youtube_transcript.md).
+    ```bash
+    wget -O youtube_transcript.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/youtube_transcript.sh && sudo bash youtube_transcript.sh
+    ```
 *   **[`tg_monitoring_group_bot.sh`](https://github.com/Joy096/server/raw/refs/heads/main/tg_monitoring_group_bot.sh):** Устанавливает Telegram-бота, который следит за сообщениями в группе по ключевым словам. Запускайте от обычного пользователя, без `sudo`: служба бота создаётся от вашего пользователя.
     ```bash
     wget -O tg_monitoring_group_bot.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/tg_monitoring_group_bot.sh && bash tg_monitoring_group_bot.sh
@@ -213,6 +217,10 @@
 *   **[`minecraft_bedrock.sh`](https://github.com/Joy096/server/raw/refs/heads/main/minecraft_bedrock.sh):** Встановлення та керування кількома серверами Minecraft Bedrock Edition: налаштування та резервні копії.
     ```bash
     wget -O minecraft_bedrock.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/minecraft_bedrock.sh && sudo bash minecraft_bedrock.sh
+    ```
+*   **[`youtube_transcript.sh`](https://github.com/Joy096/server/raw/refs/heads/main/youtube_transcript.sh):** Встановлює сайт, який бере готові субтитри YouTube-відео та збирає їх у текст з абзацами й таймкодами (копіювання та завантаження в .txt, без ШІ): HTTPS із сертифікатом від `ssl.sh`, проксі для YouTube на випадок блокування, перевірка роботи. Докладніше: [`youtube_transcript.md`](https://github.com/Joy096/server/blob/main/youtube_transcript.md).
+    ```bash
+    wget -O youtube_transcript.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/youtube_transcript.sh && sudo bash youtube_transcript.sh
     ```
 *   **[`tg_monitoring_group_bot.sh`](https://github.com/Joy096/server/raw/refs/heads/main/tg_monitoring_group_bot.sh):** Встановлює Telegram-бота, який стежить за повідомленнями в групі за ключовими словами. Запускайте від звичайного користувача, без `sudo`: служба бота створюється від вашого користувача.
     ```bash
@@ -339,6 +347,10 @@ Every script below comes with a ready-made command: it downloads the file (repla
     ```bash
     wget -O minecraft_bedrock.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/minecraft_bedrock.sh && sudo bash minecraft_bedrock.sh
     ```
+*   **[`youtube_transcript.sh`](https://github.com/Joy096/server/raw/refs/heads/main/youtube_transcript.sh):** Installs a website that takes the existing subtitles of a YouTube video and turns them into text with paragraphs and timestamps (copy or download as .txt, no AI): HTTPS with a certificate from `ssl.sh`, a proxy for YouTube in case it blocks the server, a health check. Details: [`youtube_transcript.md`](https://github.com/Joy096/server/blob/main/youtube_transcript.md).
+    ```bash
+    wget -O youtube_transcript.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/youtube_transcript.sh && sudo bash youtube_transcript.sh
+    ```
 *   **[`tg_monitoring_group_bot.sh`](https://github.com/Joy096/server/raw/refs/heads/main/tg_monitoring_group_bot.sh):** Installs a Telegram bot that watches group messages for keywords. Run it as a regular user, without `sudo`: the bot's service is created for your user.
     ```bash
     wget -O tg_monitoring_group_bot.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/tg_monitoring_group_bot.sh && bash tg_monitoring_group_bot.sh
@@ -463,6 +475,10 @@ Każdy skrypt poniżej ma gotowe polecenie: pobiera plik (zastępując starszą 
 *   **[`minecraft_bedrock.sh`](https://github.com/Joy096/server/raw/refs/heads/main/minecraft_bedrock.sh):** Instalacja i zarządzanie wieloma serwerami Minecraft Bedrock Edition: konfiguracja i kopie zapasowe.
     ```bash
     wget -O minecraft_bedrock.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/minecraft_bedrock.sh && sudo bash minecraft_bedrock.sh
+    ```
+*   **[`youtube_transcript.sh`](https://github.com/Joy096/server/raw/refs/heads/main/youtube_transcript.sh):** Instaluje stronę, która pobiera gotowe napisy filmu z YouTube i składa je w tekst z akapitami i znacznikami czasu (kopiowanie lub pobieranie jako .txt, bez AI): HTTPS z certyfikatem od `ssl.sh`, proxy dla YouTube na wypadek blokady, sprawdzenie działania. Szczegóły: [`youtube_transcript.md`](https://github.com/Joy096/server/blob/main/youtube_transcript.md).
+    ```bash
+    wget -O youtube_transcript.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/youtube_transcript.sh && sudo bash youtube_transcript.sh
     ```
 *   **[`tg_monitoring_group_bot.sh`](https://github.com/Joy096/server/raw/refs/heads/main/tg_monitoring_group_bot.sh):** Instaluje bota Telegram, który śledzi wiadomości w grupie pod kątem słów kluczowych. Uruchamiaj jako zwykły użytkownik, bez `sudo`: usługa bota jest tworzona dla Twojego użytkownika.
     ```bash
