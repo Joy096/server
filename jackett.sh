@@ -1348,20 +1348,31 @@ indexers_menu() {
 }
 
 cloudflare_menu() {
-    local c running
+    local c running have max
     while true; do
         echo -e "\n${YELLOW}=== Обход Cloudflare (FlareSolverr / Byparr) ===${NC}"
-        echo "1. Установить / сменить FlareSolverr или Byparr (ошибка \"Challenge detected\")"
-        running=""
-        command -v docker &>/dev/null && fs_container_exists && running=$(docker inspect -f '{{.State.Running}}' "$FS_NAME" 2>/dev/null)
-        if [[ "$running" == "true" ]]; then
-            echo "2. Остановить ${FS_LABEL} (освободить память)"
-        else
-            echo "2. Запустить ${FS_LABEL}"
+        # Пункты 2 и 3 показываются только когда FlareSolverr или Byparr уже установлен (контейнер есть)
+        have=0; running=""
+        if command -v docker &>/dev/null && fs_container_exists; then
+            have=1
+            running=$(docker inspect -f '{{.State.Running}}' "$FS_NAME" 2>/dev/null)
         fi
-        echo "3. Статус обходчика (контейнер, ответ, память)"
+        echo "1. Установить / сменить FlareSolverr или Byparr (ошибка \"Challenge detected\")"
+        if (( have )); then
+            if [[ "$running" == "true" ]]; then
+                echo "2. Остановить ${FS_LABEL} (освободить память)"
+            else
+                echo "2. Запустить ${FS_LABEL}"
+            fi
+            echo "3. Статус обходчика (контейнер, ответ, память)"
+            max=3
+        else
+            max=1
+        fi
         echo "0. Назад"
-        read -rp "Выберите [0-3]: " c || return
+        read -rp "Выберите [0-${max}]: " c || return
+        # Скрытые пункты 2 и 3 без установки не работают: считаются неверными
+        if (( ! have )) && [[ "$c" == "2" || "$c" == "3" ]]; then c="x"; fi
         case "$c" in
             1) install_flaresolverr ;;
             2) if [[ "$running" == "true" ]]; then fs_stop; else fs_start; fi ;;
