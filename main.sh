@@ -29,7 +29,6 @@ ITEMS=(
     "VPN и доступ|RustDesk: свой сервер удалённого доступа|rustdesk.sh"
     "Прочее|AdGuard Home: блокировка рекламы|adguard_home.sh"
     "Прочее|Minecraft Bedrock: игровые серверы|minecraft_bedrock.sh"
-    "Прочее|YouTube: субтитры в текст с таймкодами|youtube_transcript.sh"
 )
 
 RED='\033[0;31m'
