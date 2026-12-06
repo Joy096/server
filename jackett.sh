@@ -450,18 +450,20 @@ jk_defs_dirs() {
     [[ -n "$line" ]] || return 0
     line="${line##*Loading Cardigann indexers from:}"
     while IFS= read -r d; do
-        d=$(echo "$d" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        d=$(echo "$d" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's#/*$##')
         [[ -n "$d" ]] && echo "$d"
     done < <(echo "$line" | tr ',' '\n')
 }
 
-# Папка для своих описаний: та из списка, что лежит внутри конфига Jackett (иначе стандартная «cardigann»)
+# Папка для своих описаний: первая из списка, что лежит в домашней папке пользователя службы. Jackett читает свои описания
+# не из ~/.config/Jackett, а из ~/.config/cardigann/definitions (так записано в его журнале), её же берём, если журнала ещё нет.
 jk_defs_dir() {
-    local d
+    local d home
+    home=$(user_home "$JK_USER")
     while IFS= read -r d; do
-        [[ "$d" == "$(cfg_dir)"/* ]] && { echo "$d"; return 0; }
+        [[ "$d" == "${home}"/* ]] && { echo "$d"; return 0; }
     done < <(jk_defs_dirs)
-    echo "$(cfg_dir)/cardigann"
+    echo "${home}/.config/cardigann/definitions"
 }
 
 # Где лежит встроенное описание rutor
@@ -500,7 +502,12 @@ rl_make_definition() {
     mkdir -p "$dir" || { rm -f "$tmp"; return 1; }
     cat "$tmp" > "$out"; rm -f "$tmp"
     chmod 644 "$out"
-    chown "${JK_USER}:${JK_USER}" "$dir" "$out" 2>/dev/null
+    chown "${JK_USER}:${JK_USER}" "$(dirname "$dir")" "$dir" "$out" 2>/dev/null
+    # Прежняя версия скрипта клала описание в ~/.config/Jackett/cardigann, а Jackett оттуда ничего не читает: убираем
+    if [[ "$out" != "$(cfg_dir)/cardigann/${RL_ID}.yml" && -f "$(cfg_dir)/cardigann/${RL_ID}.yml" ]]; then
+        rm -f "$(cfg_dir)/cardigann/${RL_ID}.yml"
+        rmdir "$(cfg_dir)/cardigann" 2>/dev/null
+    fi
     return 0
 }
 
@@ -566,7 +573,7 @@ fix_rutor_lampa() {
 
     # Принял ли Jackett описание: ищем в журнале (с последнего запуска) жалобы на него
     log="$(cfg_dir)/log.txt"
-    probs=$(tac "$log" 2>/dev/null | awk '/Loading Cardigann indexers from:/{print; exit} {print}' | tac | grep -a "${RL_ID}" | grep -aiE 'Ignoring definition|Error while parsing' | tail -n 3)
+    probs=$(tac "$log" 2>/dev/null | awk '/Loading Cardigann indexers from:/{print; exit} {print}' | tac | grep -a "${RL_ID}" | grep -aiE 'Ignoring definition|Error while parsing|Removing old configuration' | tail -n 3)
     if [[ -n "$probs" ]]; then
         echo -e "${RED}Jackett не принял описание:${NC}"
         echo "$probs" | sed 's/^/   /'
