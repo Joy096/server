@@ -15,6 +15,8 @@
 #      и подключает его к Jackett (лечит ошибку "Challenge detected but FlareSolverr is not configured");
 #      при нехватке памяти предлагает создать swap-файл;
 #    - сохраняет и восстанавливает папку Indexers;
+#    - добавляет индексер «RuTor (Lampa)»: у rutor нет категорий, и Lampa (она ищет по категориям Фильмы/Сериалы)
+#      не видит его раздач; свой вариант описания rutor даёт им категории (при установке и в пункте 3 → 3);
 #    - удаляет всё и возвращает систему к состоянию до установки.
 #
 #  Логины и пароли трекеров в скрипте НЕ хранятся: их вводят в веб-интерфейсе Jackett
@@ -251,6 +253,7 @@ install_jackett() {
         open_port "$(get_port)"
     fi
     install_flaresolverr auto || echo -e "${YELLOW}FlareSolverr не установлен. Повторить можно позже: пункт 4 → 1.${NC}"
+    fix_rutor_lampa || echo -e "${YELLOW}«${RL_NAME}» не добавлен. Повторить можно позже: пункт 3 → 3.${NC}"
     show_summary
 }
 
@@ -421,9 +424,184 @@ restore_indexers() {
     cp -a "$src" "$(cfg_dir)/Indexers"
     chown -R "${JK_USER}:${JK_USER}" "$(cfg_dir)"
     chmod -R go-rwx "$(cfg_dir)/Indexers"
+    # Если в копии был «RuTor (Lampa)», его описание лежит вне папки Indexers: создаём заново (служба пока остановлена)
+    if [[ -f "$(cfg_dir)/Indexers/${RL_ID}.json" ]] && rl_make_definition; then
+        echo "→ описание «${RL_NAME}» создано заново."
+    fi
     rm -rf "$tmp"
     systemctl start "$SVC"
     echo -e "${GREEN}✅ Indexers восстановлены ($(ls "$(cfg_dir)/Indexers"/*.json | wc -l) шт.), служба перезапущена.${NC}"
+}
+
+# ---------------------------------------------------------------- RUTOR ДЛЯ LAMPA
+# Lampa всегда просит у Jackett фильмы (категория 2000) или сериалы (5000), а rutor не показывает категории,
+# поэтому Jackett присваивает всем его раздачам категорию 8000 (Other), и при поиске из Lampa они отсекаются.
+# Скрипт делает свой вариант описания rutor (id rutorlampa): тем же раздачам задаются категории «Фильмы» и «Сериалы».
+# Встроенный rutor не трогается (Jackett пропускает описание с уже занятым id, поэтому нужен новый id).
+RL_ID="rutorlampa"
+RL_NAME="RuTor (Lampa)"
+
+# Папки, откуда Jackett читает описания трекеров (он пишет их в журнал при запуске: «Loading Cardigann indexers from: ...»)
+jk_defs_dirs() {
+    local log line d
+    log="$(cfg_dir)/log.txt"
+    [[ -f "$log" ]] || return 0
+    line=$(grep -a 'Loading Cardigann indexers from:' "$log" 2>/dev/null | tail -n 1)
+    [[ -n "$line" ]] || return 0
+    line="${line##*Loading Cardigann indexers from:}"
+    while IFS= read -r d; do
+        d=$(echo "$d" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        [[ -n "$d" ]] && echo "$d"
+    done < <(echo "$line" | tr ',' '\n')
+}
+
+# Папка для своих описаний: та из списка, что лежит внутри конфига Jackett (иначе стандартная «cardigann»)
+jk_defs_dir() {
+    local d
+    while IFS= read -r d; do
+        [[ "$d" == "$(cfg_dir)"/* ]] && { echo "$d"; return 0; }
+    done < <(jk_defs_dirs)
+    echo "$(cfg_dir)/cardigann"
+}
+
+# Где лежит встроенное описание rutor
+rl_find_source() {
+    local d
+    while IFS= read -r d; do
+        [[ -f "${d}/rutor.yml" ]] && { echo "${d}/rutor.yml"; return 0; }
+    done < <(jk_defs_dirs; echo "${APP_DIR}/Definitions")
+    return 1
+}
+
+# Создаёт файл описания «RuTor (Lampa)»: копия встроенного rutor с новым id и категориями Movies + TV вместо Other.
+# Одна и та же категория сайта (3) сопоставляется сразу двум категориям Torznab: в коде Jackett MapTrackerCatToNewznab
+# возвращает все совпадения, и раздача получает обе (2000 и 5000). У второй строки нет desc: так Jackett не создаёт
+# вторую «собственную» категорию с тем же номером 100003.
+# Копия берётся заново при каждом запуске, поэтому актуальные адреса сайта подтягиваются вместе с обновлением Jackett.
+rl_make_definition() {
+    local src dir out tmp
+    src=$(rl_find_source) || { echo -e "${RED}Не нашёл встроенное описание rutor (rutor.yml) в папках Jackett.${NC}"; return 1; }
+    dir=$(jk_defs_dir); out="${dir}/${RL_ID}.yml"
+    tmp=$(mktemp) || return 1
+    sed -E \
+        -e "s/^id:[[:space:]]*rutor[[:space:]]*\$/id: ${RL_ID}/" \
+        -e "s/^name:.*/name: ${RL_NAME}/" \
+        -e 's/^description:.*/description: "RuTor (вариант для Lampa): раздачи получают категории Фильмы и Сериалы"/' \
+        -e 's/^([[:space:]]*-[[:space:]]*)\{[[:space:]]*id:[[:space:]]*3,[[:space:]]*cat:[[:space:]]*Other,[[:space:]]*desc:[[:space:]]*"Other"[[:space:]]*\}[[:space:]]*$/\1{id: 3, cat: Movies, desc: "RuTor"}\n\1{id: 3, cat: TV}/' \
+        "$src" > "$tmp"
+    if ! grep -qE '^[[:space:]]+text:[[:space:]]*3[[:space:]]*$' "$tmp"; then
+        echo -e "${YELLOW}В описании rutor больше нет фиксированной категории (text: 3): похоже, rutor стал отдавать категории сам, и исправление не нужно.${NC}"
+        rm -f "$tmp"; return 1
+    fi
+    if ! grep -qx "id: ${RL_ID}" "$tmp" || ! grep -qF '{id: 3, cat: Movies, desc: "RuTor"}' "$tmp" || ! grep -qF '{id: 3, cat: TV}' "$tmp"; then
+        echo -e "${RED}Формат встроенного описания rutor изменился (${src}): автоматически исправить не получилось. Ничего не изменено.${NC}"
+        rm -f "$tmp"; return 1
+    fi
+    mkdir -p "$dir" || { rm -f "$tmp"; return 1; }
+    cat "$tmp" > "$out"; rm -f "$tmp"
+    chmod 644 "$out"
+    chown "${JK_USER}:${JK_USER}" "$dir" "$out" 2>/dev/null
+    return 0
+}
+
+# Настройка индексера: файл Indexers/rutorlampa.json, ровно такой же, какой Jackett сам пишет при добавлении в панели
+# (API панели при заданном пароле не принимает API key, поэтому файл надёжнее). Jackett читает его при запуске.
+# За основу берутся настройки уже добавленного rutor (адрес сайта и др.), иначе первый адрес из описания.
+# Служба на время записи должна быть остановлена (это делает вызывающая функция).
+rl_write_config_file() {
+    local idx f src link tmp
+    idx="$(cfg_dir)/Indexers"; f="${idx}/${RL_ID}.json"
+    tmp=$(mktemp) || return 1
+    if [[ -s "${idx}/rutor.json" ]] && jq -e 'type=="array"' "${idx}/rutor.json" &>/dev/null; then
+        cp "${idx}/rutor.json" "$tmp"
+    else
+        src=$(rl_find_source)
+        link=$(awk '/^links:/{f=1;next} f&&/^[[:space:]]*-/{sub(/^[[:space:]]*-[[:space:]]*/,""); sub(/[[:space:]]*#.*$/,""); print; exit}' "${src:-/dev/null}" 2>/dev/null)
+        jq -n --arg s "${link:-https://rutor.info/}" '[{id:"sitelink",type:"inputstring",name:"Site Link",value:$s}]' > "$tmp" || { rm -f "$tmp"; return 1; }
+    fi
+    mkdir -p "$idx"
+    cat "$tmp" > "$f"; rm -f "$tmp"
+    chown "${JK_USER}:${JK_USER}" "$idx" "$f" 2>/dev/null
+    chmod 600 "$f"
+}
+
+# Пробный поиск «Matrix» в «RuTor (Lampa)»: печатает «число результатов|текст ошибки индексера»
+# (или «?|», если Jackett ещё не загрузил индексер). Аргументы: API key, категория (пусто = без категории)
+rl_count() {
+    local key="$1" cat="$2" out extra=()
+    [[ -n "$cat" ]] && extra=(--data-urlencode "Category[]=${cat}")
+    out=$(curl -sG --max-time 75 "http://127.0.0.1:$(get_port)/api/v2.0/indexers/${RL_ID}/results" \
+        --data-urlencode "apikey=${key}" --data-urlencode "Query=Matrix" "${extra[@]}" 2>/dev/null)
+    jq -r 'if (.Indexers | type) == "array" and (.Indexers | length) > 0
+           then ((.Results | length | tostring) + "|" + ((.Indexers[0].Error // "") | tostring))
+           else "?|" end' <<< "$out" 2>/dev/null || echo "?|"
+}
+
+fix_rutor_lampa() {
+    local key log probs i n_all n_mov n_tv err _x
+    jk_need_installed || return 1
+    echo -e "\n${YELLOW}🎯 [${RL_NAME}] rutor с категориями «Фильмы» и «Сериалы»${NC}"
+    echo "Lampa ищет по категориям, а rutor их не отдаёт, поэтому его раздачи в Lampa пропадают."
+    echo "Создаю свой вариант «${RL_NAME}» и добавляю его в Jackett (Jackett будет перезапущен, около 15 секунд)."
+    key=$(jq -r '.APIKey // empty' "$(cfg_file)" 2>/dev/null)
+    [[ -n "$key" ]] || { echo -e "${RED}Не нашёл API key в $(cfg_file).${NC}"; return 1; }
+
+    # Служба останавливается на время записи файлов: Jackett читает описания и настройки при запуске
+    systemctl stop "$SVC" 2>/dev/null
+    if ! rl_make_definition; then systemctl start "$SVC" 2>/dev/null; return 1; fi
+    echo "✓ Описание создано: $(jk_defs_dir)/${RL_ID}.yml"
+    if [[ -f "$(cfg_dir)/Indexers/${RL_ID}.json" ]]; then
+        echo "✓ «${RL_NAME}» уже был добавлен в Jackett, настройки оставлены как есть."
+    elif rl_write_config_file; then
+        echo "✓ «${RL_NAME}» добавлен в Jackett (файл $(cfg_dir)/Indexers/${RL_ID}.json)."
+    else
+        echo -e "${RED}Не удалось записать настройку «${RL_NAME}».${NC}"
+        systemctl start "$SVC" 2>/dev/null; return 1
+    fi
+    systemctl start "$SVC" 2>/dev/null; sleep 1
+    if ! wait_for_panel; then
+        echo -e "${RED}Панель Jackett не ответила после запуска. Смотрите: journalctl -u ${SVC} -n 30${NC}"
+        return 1
+    fi
+
+    # Принял ли Jackett описание: ищем в журнале (с последнего запуска) жалобы на него
+    log="$(cfg_dir)/log.txt"
+    probs=$(tac "$log" 2>/dev/null | awk '/Loading Cardigann indexers from:/{print; exit} {print}' | tac | grep -a "${RL_ID}" | grep -aiE 'Ignoring definition|Error while parsing' | tail -n 3)
+    if [[ -n "$probs" ]]; then
+        echo -e "${RED}Jackett не принял описание:${NC}"
+        echo "$probs" | sed 's/^/   /'
+        return 1
+    fi
+
+    echo "Проверяю поиск «Matrix» в «${RL_NAME}» (может занять до минуты)..."
+    for i in $(seq 1 10); do
+        IFS='|' read -r n_all err <<< "$(rl_count "$key" "")"
+        [[ "$n_all" != "?" ]] && break
+        sleep 3        # индексеры после запуска Jackett загружаются не сразу
+    done
+    IFS='|' read -r n_mov _x <<< "$(rl_count "$key" 2000)"
+    IFS='|' read -r n_tv _x <<< "$(rl_count "$key" 5000)"
+    echo "   без категории:    ${n_all}"
+    echo "   Фильмы (2000):    ${n_mov}"
+    echo "   Сериалы (5000):   ${n_tv}"
+    if [[ "$n_all" =~ ^[0-9]+$ && "$n_mov" =~ ^[0-9]+$ && "$n_tv" =~ ^[0-9]+$ ]] && (( n_all > 0 && n_mov > 0 && n_tv > 0 )); then
+        echo -e "${GREEN}✅ Готово: «${RL_NAME}» отдаёт раздачи и для фильмов, и для сериалов. В Lampa ничего менять не нужно.${NC}"
+        echo "   Старый «RuTor» остаётся в списке: для Lampa от него пользы нет (его раздачи без категории), при желании удалите его в панели."
+        echo "   Rutor не отличает фильмы от сериалов, поэтому иногда в фильмах мелькнёт сериал и наоборот."
+        echo "   Описание копируется из встроенного rutor: если у rutor сменится адрес, повторите пункт 3 → 3."
+        return 0
+    fi
+    if [[ "$n_all" == "?" ]]; then
+        echo -e "${YELLOW}⚠️ Jackett не отдал «${RL_NAME}» в поиске. Подождите минуту и повторите пункт 3 → 3; если не помогло, пришлите это сообщение и журнал: tail -n 40 $(cfg_dir)/log.txt${NC}"
+        return 1
+    fi
+    if (( n_all > 0 )); then
+        echo -e "${YELLOW}⚠️ Индексер добавлен и ищет, но с категориями результатов нет: категории не сработали. Пришлите это сообщение целиком.${NC}"
+        return 1
+    fi
+    echo -e "${YELLOW}⚠️ «${RL_NAME}» добавлен, но поиск ничего не вернул${err:+ (ошибка индексера: ${err})}.${NC}"
+    echo "   Скорее всего, сайт rutor сейчас не отвечает с этого сервера. В панели Jackett в настройках «${RL_NAME}» можно выбрать другой адрес сайта (Site Link)."
+    return 0
 }
 
 # ---------------------------------------------------------------- FLARESOLVERR
@@ -1336,11 +1514,13 @@ indexers_menu() {
         echo -e "\n${YELLOW}=== Indexers (трекеры) ===${NC}"
         echo "1. Восстановить папку Indexers (из папки или архива)"
         echo "2. Сохранить Indexers в архив (резервная копия)"
+        echo "3. Добавить «${RL_NAME}» (чтобы Lampa видела раздачи rutor)"
         echo "0. Назад"
-        read -rp "Выберите [0-2]: " c || return
+        read -rp "Выберите [0-3]: " c || return
         case "$c" in
             1) restore_indexers ;;
             2) backup_indexers ;;
+            3) fix_rutor_lampa ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
         esac
