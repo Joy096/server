@@ -630,7 +630,7 @@ jk_api_login() {
     chmod 600 "$JK_JAR"
     [[ -z "$(jq -r '.AdminPassword // empty' "$(cfg_file)" 2>/dev/null)" ]] && return 0
     for try in 1 2 3; do
-        read -rsp "Пароль панели Jackett (тот, что задан в пункте 2 → 4; ввод не виден): " pw; echo
+        read -rp "Пароль панели Jackett (тот, что задан в пункте 2 → 4): " pw
         printf '%s' "$pw" | curl -s -o /dev/null --max-time 8 -c "$JK_JAR" --data-urlencode "password@-" "http://127.0.0.1:${port}/UI/Dashboard"
         code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 -b "$JK_JAR" "http://127.0.0.1:${port}/api/v2.0/indexers?configured=true")
         if [[ "$code" == "200" ]]; then unset pw; return 0; fi
@@ -688,7 +688,7 @@ add_login_tracker() {
     echo "Нужен ваш аккаунт на сайте ${label}. Enter без текста = пропустить этот трекер."
     read -rp "Логин: " user
     [[ -n "$user" ]] || { echo "Пропускаю ${label}."; return 2; }
-    read -rsp "Пароль (ввод не виден): " pw; echo
+    read -rp "Пароль: " pw
     [[ -n "$pw" ]] || { echo "Пропускаю ${label}."; return 2; }
 
     # Как и панель, сначала запрашиваем настройку: так RuTracker сообщает, нужна ли капча при входе
