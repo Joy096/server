@@ -17,9 +17,11 @@
 #    - сохраняет и восстанавливает папку Indexers;
 #    - добавляет индексер «RuTor (Lampa)»: у rutor нет категорий, и Lampa (она ищет по категориям Фильмы/Сериалы)
 #      не видит его раздач; свой вариант описания rutor даёт им категории (при установке и в пункте 3 → 3);
+#    - добавляет RuTracker и Kinozal по логину и паролю от ваших аккаунтов (пункт 3 → 4): логин и пароль вводятся
+#      на сервере и передаются самому Jackett, он проверяет вход на сайте и хранит пароль зашифрованным;
 #    - удаляет всё и возвращает систему к состоянию до установки.
 #
-#  Логины и пароли трекеров в скрипте НЕ хранятся: их вводят в веб-интерфейсе Jackett
+#  Логины и пароли трекеров в скрипте НЕ хранятся: их вводят в веб-интерфейсе Jackett или в пункте 3 → 4
 #  (или они приезжают вместе с папкой Indexers при восстановлении).
 # =====================================================================
 
@@ -365,7 +367,7 @@ show_summary() {
     echo "   Конфиг:  $(cfg_file)"
     echo
     echo "   Войдите с паролем, который вы только что задали, и добавьте трекеры (Add indexer)."
-    echo "   Логины/пароли трекеров вводятся в панели, либо восстановите папку Indexers (пункт 3 → 1)."
+    echo "   Логины/пароли трекеров вводятся в панели, либо восстановите папку Indexers (пункт 3 → 1); RuTracker и Kinozal можно добавить через пункт 3 → 4."
     if https_active; then
         echo "   В Oracle Cloud порт HTTPS должен быть открыт в Security List (или в NSG), а порт ${port}/tcp можно закрыть."
     else
@@ -532,12 +534,13 @@ rl_write_config_file() {
     chmod 600 "$f"
 }
 
-# Пробный поиск «Matrix» в «RuTor (Lampa)»: печатает «число результатов|текст ошибки индексера»
-# (или «?|», если Jackett ещё не загрузил индексер). Аргументы: API key, категория (пусто = без категории)
+# Пробный поиск «Matrix» в «RuTor (Lampa)» (или в другом индексере, если третьим аргументом передан его id): печатает
+# «число результатов|текст ошибки индексера» (или «?|», если Jackett ещё не загрузил индексер).
+# Аргументы: API key, категория (пусто = без категории), id индексера (необязательно)
 rl_count() {
-    local key="$1" cat="$2" out extra=()
+    local key="$1" cat="$2" id="${3:-$RL_ID}" out extra=()
     [[ -n "$cat" ]] && extra=(--data-urlencode "Category[]=${cat}")
-    out=$(curl -sG --max-time 75 "http://127.0.0.1:$(get_port)/api/v2.0/indexers/${RL_ID}/results" \
+    out=$(curl -sG --max-time 75 "http://127.0.0.1:$(get_port)/api/v2.0/indexers/${id}/results" \
         --data-urlencode "apikey=${key}" --data-urlencode "Query=Matrix" "${extra[@]}" 2>/dev/null)
     jq -r 'if (.Indexers | type) == "array" and (.Indexers | length) > 0
            then ((.Results | length | tostring) + "|" + ((.Indexers[0].Error // "") | tostring))
@@ -609,6 +612,161 @@ fix_rutor_lampa() {
     echo -e "${YELLOW}⚠️ «${RL_NAME}» добавлен, но поиск ничего не вернул${err:+ (ошибка индексера: ${err})}.${NC}"
     echo "   Скорее всего, сайт rutor сейчас не отвечает с этого сервера. В панели Jackett в настройках «${RL_NAME}» можно выбрать другой адрес сайта (Site Link)."
     return 0
+}
+
+# ---------------------------------------------------------------- RUTRACKER И KINOZAL
+# Эти два трекера работают только с вашим аккаунтом на сайте. Jackett хранит пароли в зашифрованном виде (ключ лежит на
+# сервере в ~/.config/Jackett/DataProtection), поэтому файл настройки, как для «RuTor (Lampa)», составить нельзя.
+# Скрипт передаёт логин и пароль самому Jackett тем же запросом, что и кнопка «Okay» в панели: Jackett входит на сайт,
+# проверяет логин и пароль и сам сохраняет настройку. Пароль скрипт нигде не хранит, в чат его присылать не нужно.
+JK_JAR=""
+
+# Вход в панель Jackett для служебных запросов (cookie лежит во временном файле $JK_JAR).
+# Если пароль панели не задан, вход не нужен. Три попытки; код 1, если пароль не подошёл.
+jk_api_login() {
+    local pw try code port
+    port=$(get_port)
+    JK_JAR=$(mktemp) || return 1
+    chmod 600 "$JK_JAR"
+    [[ -z "$(jq -r '.AdminPassword // empty' "$(cfg_file)" 2>/dev/null)" ]] && return 0
+    for try in 1 2 3; do
+        read -rsp "Пароль панели Jackett (тот, что задан в пункте 2 → 4; ввод не виден): " pw; echo
+        printf '%s' "$pw" | curl -s -o /dev/null --max-time 8 -c "$JK_JAR" --data-urlencode "password@-" "http://127.0.0.1:${port}/UI/Dashboard"
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 -b "$JK_JAR" "http://127.0.0.1:${port}/api/v2.0/indexers?configured=true")
+        if [[ "$code" == "200" ]]; then unset pw; return 0; fi
+        echo -e "${RED}Пароль не подошёл.${NC}"
+    done
+    unset pw
+    return 1
+}
+
+# Запрос к панели Jackett: jk_api МЕТОД ПУТЬ [аргументы curl]. Печатает ответ, а последней строкой HTTP-код.
+jk_api() {
+    local m="$1" p="$2"; shift 2
+    curl -s --max-time 180 -X "$m" -b "$JK_JAR" -H 'Content-Type: application/json' -w '\n%{http_code}' \
+        "$@" "http://127.0.0.1:$(get_port)${p}" 2>/dev/null
+}
+
+# Ошибку Jackett превращает в понятную фразу (сам текст ошибки печатается рядом)
+tracker_error_hint() {
+    local m="$1"
+    if grep -qiE 'flaresolverr|challenge|cloudflare|timeout|timed out|canceled|cancelled' <<< "$m"; then
+        echo "Похоже на защиту Cloudflare или слишком долгий ответ сайта: у Jackett лимит 60 секунд. На слабом сервере (Micro) обходчик обычно не успевает; на Ampere или на домашнем устройстве получится."
+    elif grep -qiE 'password|login|логин|парол|auth|имя' <<< "$m"; then
+        echo "Сайт не принял логин или пароль. Проверьте их, зайдя на сайт в браузере."
+    fi
+}
+
+# Один трекер: спрашивает логин и пароль и передаёт их Jackett.
+# Коды возврата: 0 добавлен, 1 не получилось, 2 пропущен.
+add_login_tracker() {
+    local id="$1" label="$2" key="$3" resp code body st a user pw msg hint fsurl cap n_all n_mov n_tv err _x
+    echo -e "\n${YELLOW}── ${label} ──${NC}"
+
+    resp=$(jk_api GET "/api/v2.0/indexers"); code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
+    if [[ "$code" != "200" ]]; then
+        echo -e "${RED}Панель Jackett не отдала список трекеров (код ${code:-нет ответа}).${NC}"; return 1
+    fi
+    st=$(jq -r --arg i "$id" '[.[] | select(.id==$i)] | if length==0 then "missing" elif .[0].configured then "yes" else "no" end' <<< "$body" 2>/dev/null)
+    if [[ "$st" == "missing" || -z "$st" ]]; then
+        echo -e "${YELLOW}В этой версии Jackett нет трекера ${label} (id ${id}). Добавьте его вручную в панели: Add indexer.${NC}"; return 1
+    fi
+    if [[ "$st" == "yes" ]]; then
+        read -rp "«${label}» уже добавлен. Ввести логин и пароль заново? [y/N, Enter = N (оставить как есть)]: " a
+        [[ "$a" == "y" || "$a" == "Y" ]] || { echo "Оставляю как есть."; return 2; }
+    fi
+
+    if [[ "$id" == "kinozal" ]]; then
+        fsurl=$(jq -r '.FlareSolverrUrl // empty' "$(cfg_file)" 2>/dev/null)
+        if [[ -z "$fsurl" ]]; then
+            echo -e "${YELLOW}Kinozal закрыт защитой Cloudflare, а обходчик не установлен (пункт 4 → 1): вход, скорее всего, не пройдёт.${NC}"
+        elif (( $(ram_mb) < 1500 )); then
+            echo -e "${YELLOW}Kinozal закрыт защитой Cloudflare. На этом сервере (RAM $(ram_mb) МБ) обходчик обычно не успевает за 60 секунд (лимит Jackett), так что вход может не пройти.${NC}"
+        fi
+    fi
+
+    echo "Нужен ваш аккаунт на сайте ${label}. Enter без текста = пропустить этот трекер."
+    read -rp "Логин: " user
+    [[ -n "$user" ]] || { echo "Пропускаю ${label}."; return 2; }
+    read -rsp "Пароль (ввод не виден): " pw; echo
+    [[ -n "$pw" ]] || { echo "Пропускаю ${label}."; return 2; }
+
+    # Как и панель, сначала запрашиваем настройку: так RuTracker сообщает, нужна ли капча при входе
+    resp=$(jk_api GET "/api/v2.0/indexers/${id}/config"); code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
+    if [[ "$code" == "200" ]]; then
+        cap=$(jq -r '[.[] | select(.type=="displayimage") | select((.value // "") != "")] | length' <<< "$body" 2>/dev/null)
+        if [[ "$cap" =~ ^[0-9]+$ ]] && (( cap > 0 )); then
+            unset pw
+            echo -e "${YELLOW}${label} просит ввести капчу (картинку с буквами): так бывает после нескольких неудачных входов.${NC}"
+            echo "   В скрипте картинку ввести нельзя. Добавьте трекер один раз в панели Jackett: Add indexer → ${label}, там капча показывается картинкой."
+            return 1
+        fi
+    fi
+
+    echo "Передаю логин и пароль Jackett, он входит на сайт (до 3 минут)..."
+    resp=$(jq -n --arg u "$user" --arg p "$pw" '[{id:"username",value:$u},{id:"password",value:$p}]' \
+        | jk_api POST "/api/v2.0/indexers/${id}/config" --data-binary @-)
+    unset pw
+    code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
+    if [[ "$code" != "204" && "$code" != "200" ]]; then
+        msg=$(jq -r '.error // empty' <<< "$body" 2>/dev/null)
+        [[ -n "$msg" ]] || msg="HTTP ${code:-нет ответа}"
+        echo -e "${RED}❌ ${label} не добавлен.${NC}"
+        echo "   Ответ Jackett: ${msg:0:300}"
+        hint=$(tracker_error_hint "$msg")
+        [[ -n "$hint" ]] && echo "   ${hint}"
+        return 1
+    fi
+    echo -e "${GREEN}✓ ${label}: вход на сайт прошёл, трекер добавлен в Jackett.${NC}"
+
+    echo "Проверяю поиск «Matrix» в «${label}» (может занять до минуты)..."
+    IFS='|' read -r n_all err <<< "$(rl_count "$key" "" "$id")"
+    if [[ "$n_all" =~ ^[0-9]+$ ]] && (( n_all > 0 )); then
+        IFS='|' read -r n_mov _x <<< "$(rl_count "$key" 2000 "$id")"
+        IFS='|' read -r n_tv _x <<< "$(rl_count "$key" 5000 "$id")"
+        echo "   без категории:    ${n_all}"
+        echo "   Фильмы (2000):    ${n_mov}"
+        echo "   Сериалы (5000):   ${n_tv}"
+        if [[ "$n_mov" =~ ^[0-9]+$ && "$n_tv" =~ ^[0-9]+$ ]] && (( n_mov + n_tv > 0 )); then
+            echo -e "${GREEN}✅ ${label} работает и отдаёт раздачи для Lampa (фильмы и сериалы). В Lampa ничего менять не нужно.${NC}"
+        else
+            echo -e "${YELLOW}⚠️ Поиск работает, но с категориями Lampa результатов нет. Пришлите это сообщение целиком.${NC}"
+        fi
+    else
+        echo -e "${YELLOW}⚠️ ${label} добавлен, но поиск пока ничего не вернул${err:+ (ошибка индексера: ${err:0:200})}.${NC}"
+        [[ -n "$err" ]] && { hint=$(tracker_error_hint "$err"); [[ -n "$hint" ]] && echo "   ${hint}"; }
+        echo "   Подождите минуту и проверьте поиск в Lampa; если пусто, пришлите это сообщение и: tail -n 40 $(cfg_dir)/log.txt"
+    fi
+    return 0
+}
+
+add_login_trackers() {
+    local key
+    jk_need_installed || return 1
+    echo -e "\n${YELLOW}🔑 [RUTRACKER И KINOZAL] добавить трекеры с вашим логином и паролем${NC}"
+    echo "Нужны ваши аккаунты на сайтах RuTracker и Kinozal (регистрация бесплатная). Логин и пароль вводятся здесь,"
+    echo "в чат их присылать не нужно. Jackett сам проверит вход на сайте и сохранит пароль у себя в зашифрованном виде,"
+    echo "скрипт его нигде не хранит. Любой из двух трекеров можно пропустить, нажав Enter."
+    key=$(jq -r '.APIKey // empty' "$(cfg_file)" 2>/dev/null)
+    [[ -n "$key" ]] || { echo -e "${RED}Не нашёл API key в $(cfg_file).${NC}"; return 1; }
+    if ! systemctl is-active --quiet "$SVC"; then
+        echo "Jackett остановлен, запускаю..."
+        systemctl start "$SVC"; sleep 1
+    fi
+    if ! wait_for_panel; then
+        echo -e "${RED}Панель Jackett не отвечает. Смотрите: journalctl -u ${SVC} -n 30${NC}"
+        return 1
+    fi
+    if ! jk_api_login; then
+        echo -e "${RED}Не удалось войти в панель: пароль не подошёл. Забыли пароль: пункт 2 → 4 задаст новый.${NC}"
+        rm -f "$JK_JAR"; JK_JAR=""
+        return 1
+    fi
+    add_login_tracker rutracker "RuTracker.org" "$key"
+    add_login_tracker kinozal "Kinozal" "$key"
+    rm -f "$JK_JAR"; JK_JAR=""
+    echo -e "\n${YELLOW}Готово.${NC} Если что-то не добавилось, повторить можно в любой момент: пункт 3 → 4."
+    echo "   Пароли хранятся зашифрованными ключом этого сервера: при переносе папки Indexers на другой сервер их нужно ввести заново (пункт 3 → 4)."
 }
 
 # ---------------------------------------------------------------- FLARESOLVERR
@@ -1318,7 +1476,7 @@ print_home() {
             if [[ -z "$pw" ]]; then
                 hint="пункт 2 → 4 (задать пароль панели и API key)."
             elif (( n == 0 )); then
-                hint="добавить трекеры в панели Jackett (Add indexer) или пункт 3 → 1 (восстановить Indexers)."
+                hint="добавить трекеры в панели Jackett (Add indexer), пункт 3 → 4 (RuTracker и Kinozal) или пункт 3 → 1 (восстановить Indexers)."
             fi
         fi
         if [[ -z "$hint" ]]; then
@@ -1522,12 +1680,14 @@ indexers_menu() {
         echo "1. Восстановить папку Indexers (из папки или архива)"
         echo "2. Сохранить Indexers в архив (резервная копия)"
         echo "3. Добавить «${RL_NAME}» (чтобы Lampa видела раздачи rutor)"
+        echo "4. Добавить RuTracker и Kinozal (по логину и паролю от ваших аккаунтов)"
         echo "0. Назад"
-        read -rp "Выберите [0-3]: " c || return
+        read -rp "Выберите [0-4]: " c || return
         case "$c" in
             1) restore_indexers ;;
             2) backup_indexers ;;
             3) fix_rutor_lampa ;;
+            4) add_login_trackers ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
         esac
