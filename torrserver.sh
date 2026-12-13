@@ -40,8 +40,7 @@ WEB_PORT=8090
 SSL_PORT=""      # порт HTTPS (если HTTPS включён через ssl.sh), иначе пусто
 HTTPS_REMOVED_PORT=""   # порт HTTPS, правило UFW для которого удалено при удалении TorrServer (для напоминания про Oracle)
 TS_CONFIG="${TS_DIR}/torrserver.config"
-CACHE_DIR="/tmp/torrserver-cache"                       # кэш на диске во временной папке (Ubuntu очищает /tmp при каждой перезагрузке)
-TMPFILES_CONF="/etc/tmpfiles.d/torrserver-cache.conf"   # создаёт CACHE_DIR заново при загрузке сервера
+CACHE_DIR="/tmp/torrserver-cache"   # кэш на диске во временной папке (Ubuntu очищает /tmp при каждой перезагрузке; папку TorrServer создаёт сам)
 CERT_DIR="/etc/torrserver-cert"   # копия сертификата для TorrServer (кладёт ssl.sh)
 SSL_SCRIPT_URL="https://raw.githubusercontent.com/Joy096/server/refs/heads/main/ssl.sh"   # пункт 3 → 5 меню
 
@@ -494,7 +493,7 @@ fix_vpn_config() {
 # ---------------------------------------------------------------- ПРОФИЛИ НАСТРОЕК TORRSERVER
 #
 # Кэш в обоих профилях лежит на диске во временной папке ${CACHE_DIR}: оперативная память не занимается,
-# а Ubuntu сама очищает /tmp при каждой перезагрузке сервера (папку при загрузке создаёт tmpfiles.d).
+# а Ubuntu сама очищает /tmp при каждой перезагрузке сервера (папку TorrServer создаёт сам при запуске торрента).
 # weak   - слабая VPS (например, Oracle Micro, 1 ГБ RAM): кэш 2 ГБ, ConnectionsLimit=30
 # strong - мощная VPS: кэш 10 ГБ
 #
@@ -542,18 +541,6 @@ build_jq_filter() {
     fi
 }
 
-# Папка кэша во временной папке /tmp (на диске). Ubuntu очищает /tmp при перезагрузке, поэтому
-# правило tmpfiles.d создаёт папку заново при загрузке (до запуска TorrServer) с нужным владельцем.
-prepare_cache_dir() {
-    local owner="$1" u g
-    u="${owner%%:*}"
-    g="${owner##*:}"
-    mkdir -p "$CACHE_DIR"
-    chown "$owner" "$CACHE_DIR"
-    chmod 750 "$CACHE_DIR"
-    echo "d ${CACHE_DIR} 0750 ${u} ${g} -" > "$TMPFILES_CONF"
-}
-
 # Применяет профиль к settings.json (служба TorrServer в это время должна быть остановлена)
 apply_profile_settings() {
     local profile="$1" owner
@@ -564,7 +551,6 @@ apply_profile_settings() {
         return 1
     fi
 
-    prepare_cache_dir "$owner"
 
     # В новых версиях TorrServer файл плоский; если встретится секция BitTorr - учитываем и её
     local prefix="" filter tmp_file
@@ -1112,7 +1098,6 @@ remove_torrserver_parts() {
         rm -rf "$TS_DIR"
     fi
     rm -rf "$CACHE_DIR"
-    rm -f "$TMPFILES_CONF"
     systemctl daemon-reload
     systemctl reset-failed "$TS_SVC" 2>/dev/null
     PROFILE=""

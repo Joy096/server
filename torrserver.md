@@ -1,6 +1,6 @@
 # torrserver.sh (до 27.10.2026 назывался torrserver_full.sh) — TorrServer + WireGuard VPN с kill-switch
 
-Интерактивный скрипт для Ubuntu (Oracle Cloud). Ставит TorrServer и пускает через любой WireGuard VPN **только** трафик его пользователя. Запуск: `sudo bash torrserver.sh`. Раньше назывался `setup_all.sh`, затем `torrserver_full.sh`. 1510 строк, `bash -n` проходит. Старые имена `torrserver_full.sh` / `qbittorrent_full.sh` в комментариях и сообщениях заменены на `torrserver.sh` / `qbittorrent.sh` (24.11.2026). Рассчитан на свежий сервер после базовой настройки (`server_setup.sh`, его пункт меню 1), но умеет подхватывать уже существующую установку.
+Интерактивный скрипт для Ubuntu (Oracle Cloud). Ставит TorrServer и пускает через любой WireGuard VPN **только** трафик его пользователя. Запуск: `sudo bash torrserver.sh`. Раньше назывался `setup_all.sh`, затем `torrserver_full.sh`. 1495 строк, `bash -n` проходит. Старые имена `torrserver_full.sh` / `qbittorrent_full.sh` в комментариях и сообщениях заменены на `torrserver.sh` / `qbittorrent.sh` (24.11.2026). Рассчитан на свежий сервер после базовой настройки (`server_setup.sh`, его пункт меню 1), но умеет подхватывать уже существующую установку.
 
 Парные файлы: `qbittorrent.sh` / `qbittorrent.md` (та же схема для qBittorrent, они делят один WireGuard-туннель) и `ssl.sh` / `ssl.md` (сертификат и HTTPS).
 
@@ -33,7 +33,6 @@
 | пользователь / служба | `TS_USER=torrserver`, `TS_SVC=torrserver` |
 | каталог TorrServer | `/opt/torrserver` (настройки `settings.json`, `torrserver.config`) |
 | кэш | `/tmp/torrserver-cache` (`CACHE_DIR`, на диске; Ubuntu очищает `/tmp` при каждой перезагрузке) |
-| создание папки кэша при загрузке | `/etc/tmpfiles.d/torrserver-cache.conf` (`TMPFILES_CONF`): строка `d /tmp/torrserver-cache 0750 <владелец> <группа> -` |
 | kill-switch скрипт | `/usr/local/sbin/torrserver-ks.sh` (генерируется) |
 | скрипт маршрута VPN | `/usr/local/sbin/torrserver-vpn.sh up|down <интерфейс>` (генерируется) |
 | юнит kill-switch | `/etc/systemd/system/torrserver-killswitch.service` (oneshot, `Before=torrserver.service`) |
@@ -94,8 +93,8 @@
 - **Кэш в обоих профилях на диске во временной папке `/tmp/torrserver-cache`** (решение Vitalii 13.12.2026: оперативная память не занимается, папка очищается сама при перезагрузке сервера; постоянный кэш не нужен). В обоих: `UseDisk=true`, `TorrentsSavePath=/tmp/torrserver-cache`. Размер кэша выбран мной.
 - **weak** (по умолчанию при RAM < 4000 МБ, например Oracle Micro с 1 ГБ): кэш 2 ГБ (раньше было 200 МБ в памяти), `ConnectionsLimit=30`; предупреждение, если на диске свободно меньше 4 ГБ.
 - **strong** (от 4 ГБ RAM): кэш 10 ГБ (раньше на диске в `/opt/torrserver/cache`, теперь тоже в `/tmp/torrserver-cache`); предупреждение, если свободно меньше 15 ГБ. Старая папка `/opt/torrserver/cache` от прежнего профиля сама не удаляется.
-- `prepare_cache_dir` (вызывается из `apply_profile_settings`): создаёт папку (0750, владелец как у `/opt/torrserver`: `torrserver` при включённой защите, иначе root) и пишет правило `tmpfiles.d`, чтобы после перезагрузки (когда `/tmp` очищен) папка создавалась заново до запуска TorrServer.
-- Удаление TorrServer (`remove_torrserver_parts`) удаляет и `/tmp/torrserver-cache`, и `/etc/tmpfiles.d/torrserver-cache.conf`.
+- Папку кэша скрипт **не создаёт**: TorrServer сам создаёт её при запуске торрента (Vitalii проверил: указал путь в настройках, запустил торрент, папка появилась). Правило `tmpfiles.d` и `mkdir` были добавлены и убраны в тот же день по просьбе Vitalii («не надо пересоздавать папку»).
+- Удаление TorrServer (`remove_torrserver_parts`) удаляет `/tmp/torrserver-cache`.
 - В обоих: `ReaderReadAHead=95`, `PreloadCache=0`, `RemoveCacheOnDrop=true`, **`DisableUTP=true`** (uTP идёт по UDP, внутри UDP-туннеля WireGuard с MTU 1420 пакеты фрагментируются и теряются, раньше из-за этого бывало 0 пиров; через TCP стабильнее).
 - Правится `settings.json` через `jq` (учитывается и секция `BitTorr`, если она есть), только при остановленной службе.
 
@@ -144,4 +143,4 @@
 - Принятый отказ: `--force-https` не включаем («Нет, пусть пока так»).
 - Приложение «TS» (скорость/воспроизведение): адрес с `https://`, а не `http://` на порту 8091 (иначе «Temporary Redirect»).
 - 24.11.2026: старые имена файлов (`*_full.sh`) в комментариях и сообщениях заменены на актуальные (логика не менялась).
-- 13.12.2026: по просьбе Vitalii кэш обоих профилей переведён на диск в `/tmp/torrserver-cache` (временная папка, очищается при перезагрузке), размеры: weak 2 ГБ, strong 10 ГБ; добавлены `CACHE_DIR`, `TMPFILES_CONF`, `prepare_cache_dir`, очистка при удалении, проверка свободного места по `/tmp`. Vitalii до этого вручную поставил в веб-интерфейсе кэш на диск с этим путём: «всё работает». Чтобы новая схема применилась на сервере (и папка создавалась после перезагрузки), нужно заново выбрать профиль: пункт 3 → 4. Резервная копия: `torrserver.before_tmpcache.sh`. Проверено на заглушках (jq на плоском и `BitTorr` settings.json, оба профиля).
+- 13.12.2026: по просьбе Vitalii кэш обоих профилей переведён на диск в `/tmp/torrserver-cache` (временная папка, очищается при перезагрузке), размеры: weak 2 ГБ, strong 10 ГБ; добавлены `CACHE_DIR`, очистка при удалении, проверка свободного места по `/tmp`; создание папки скриптом (mkdir, tmpfiles.d) убрано: TorrServer создаёт её сам. Vitalii до этого вручную поставил в веб-интерфейсе кэш на диск с этим путём: «всё работает». Чтобы новая схема применилась на сервере, нужно заново выбрать профиль: пункт 3 → 4. Резервные копии: `torrserver.before_tmpcache.sh`, `torrserver.before_nodir.sh`. Проверено на заглушках (jq на плоском и `BitTorr` settings.json, оба профиля).
