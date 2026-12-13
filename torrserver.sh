@@ -40,6 +40,8 @@ WEB_PORT=8090
 SSL_PORT=""      # порт HTTPS (если HTTPS включён через ssl.sh), иначе пусто
 HTTPS_REMOVED_PORT=""   # порт HTTPS, правило UFW для которого удалено при удалении TorrServer (для напоминания про Oracle)
 TS_CONFIG="${TS_DIR}/torrserver.config"
+CACHE_DIR="/tmp/torrserver-cache"                       # кэш на диске во временной папке (Ubuntu очищает /tmp при каждой перезагрузке)
+TMPFILES_CONF="/etc/tmpfiles.d/torrserver-cache.conf"   # создаёт CACHE_DIR заново при загрузке сервера
 CERT_DIR="/etc/torrserver-cert"   # копия сертификата для TorrServer (кладёт ssl.sh)
 SSL_SCRIPT_URL="https://raw.githubusercontent.com/Joy096/server/refs/heads/main/ssl.sh"   # пункт 3 → 5 меню
 
@@ -491,8 +493,10 @@ fix_vpn_config() {
 
 # ---------------------------------------------------------------- ПРОФИЛИ НАСТРОЕК TORRSERVER
 #
-# weak   - слабая VPS (например, Oracle Micro, 1 ГБ RAM): кэш 200 МБ только в оперативной памяти
-# strong - мощная VPS: кэш 10 ГБ на диске (папка ${TS_DIR}/cache)
+# Кэш в обоих профилях лежит на диске во временной папке ${CACHE_DIR}: оперативная память не занимается,
+# а Ubuntu сама очищает /tmp при каждой перезагрузке сервера (папку при загрузке создаёт tmpfiles.d).
+# weak   - слабая VPS (например, Oracle Micro, 1 ГБ RAM): кэш 2 ГБ, ConnectionsLimit=30
+# strong - мощная VPS: кэш 10 ГБ
 #
 # DisableUTP = true в обоих профилях: uTP идёт по UDP, а внутри UDP-туннеля WireGuard (MTU 1420)
 # такие пакеты фрагментируются и теряются, из-за чего бывало 0 пиров. Через TCP стабильнее.
@@ -506,21 +510,23 @@ choose_profile() {
 
     echo -e "\n${YELLOW}=== Профиль настроек TorrServer ===${NC}"
     echo "Обнаружено: RAM ${ram_mb} МБ, ядер CPU: ${cpus}"
-    echo "1. Слабая VPS  - кэш 200 МБ в оперативной памяти (для 1 ГБ RAM)"
+    echo "1. Слабая VPS  - кэш 2 ГБ на диске (для 1 ГБ RAM)"
     echo "2. Мощная VPS  - кэш 10 ГБ на диске (нужно от 4 ГБ RAM и свободное место на диске)"
+    echo "   Кэш лежит в ${CACHE_DIR}: оперативную память не занимает, при перезагрузке сервера очищается сам."
     read -p "Выберите профиль [1/2] (Enter - рекомендуемый: ${rec}): " answer
     [[ "$answer" != "1" && "$answer" != "2" ]] && answer=$rec
 
+    local free_gb need_gb
     if [[ "$answer" == "2" ]]; then
         PROFILE="strong"
-        local free_gb
-        free_gb=$(df -BG --output=avail "$TS_DIR" 2>/dev/null | tail -n 1 | tr -dc '0-9')
-        [[ -z "$free_gb" ]] && free_gb=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
-        if [[ -n "$free_gb" && "$free_gb" -lt 15 ]]; then
-            echo -e "${YELLOW}⚠️ Свободно на диске всего ${free_gb} ГБ, а кэшу нужно 10 ГБ. Лучше выбрать слабый профиль или освободить место.${NC}"
-        fi
+        need_gb=15
     else
         PROFILE="weak"
+        need_gb=4
+    fi
+    free_gb=$(df -BG --output=avail /tmp 2>/dev/null | tail -n 1 | tr -dc '0-9')
+    if [[ -n "$free_gb" && "$free_gb" -lt "$need_gb" ]]; then
+        echo -e "${YELLOW}⚠️ Свободно на диске всего ${free_gb} ГБ, а для кэша этого профиля лучше иметь хотя бы ${need_gb} ГБ. Освободите место или выберите другой профиль.${NC}"
     fi
     save_state
     echo -e "${GREEN}Выбран профиль: ${PROFILE}${NC}"
@@ -532,8 +538,20 @@ build_jq_filter() {
     if [[ "$2" == "strong" ]]; then
         echo "${p}.CacheSize = 10485760000 | ${p}.ReaderReadAHead = 95 | ${p}.PreloadCache = 0 | ${p}.RemoveCacheOnDrop = true | ${p}.UseDisk = true | ${p}.TorrentsSavePath = \$path | ${p}.DisableUTP = true"
     else
-        echo "${p}.CacheSize = 209715200 | ${p}.ReaderReadAHead = 95 | ${p}.PreloadCache = 0 | ${p}.RemoveCacheOnDrop = true | ${p}.UseDisk = false | ${p}.ConnectionsLimit = 30 | ${p}.DisableUTP = true"
+        echo "${p}.CacheSize = 2147483648 | ${p}.ReaderReadAHead = 95 | ${p}.PreloadCache = 0 | ${p}.RemoveCacheOnDrop = true | ${p}.UseDisk = true | ${p}.TorrentsSavePath = \$path | ${p}.ConnectionsLimit = 30 | ${p}.DisableUTP = true"
     fi
+}
+
+# Папка кэша во временной папке /tmp (на диске). Ubuntu очищает /tmp при перезагрузке, поэтому
+# правило tmpfiles.d создаёт папку заново при загрузке (до запуска TorrServer) с нужным владельцем.
+prepare_cache_dir() {
+    local owner="$1" u g
+    u="${owner%%:*}"
+    g="${owner##*:}"
+    mkdir -p "$CACHE_DIR"
+    chown "$owner" "$CACHE_DIR"
+    chmod 750 "$CACHE_DIR"
+    echo "d ${CACHE_DIR} 0750 ${u} ${g} -" > "$TMPFILES_CONF"
 }
 
 # Применяет профиль к settings.json (служба TorrServer в это время должна быть остановлена)
@@ -546,10 +564,7 @@ apply_profile_settings() {
         return 1
     fi
 
-    if [[ "$profile" == "strong" ]]; then
-        mkdir -p "${TS_DIR}/cache"
-        chown "$owner" "${TS_DIR}/cache"
-    fi
+    prepare_cache_dir "$owner"
 
     # В новых версиях TorrServer файл плоский; если встретится секция BitTorr - учитываем и её
     local prefix="" filter tmp_file
@@ -557,7 +572,7 @@ apply_profile_settings() {
     filter=$(build_jq_filter "$prefix" "$profile")
 
     tmp_file=$(mktemp)
-    if jq --arg path "${TS_DIR}/cache" "$filter" "$SETTINGS_FILE" > "$tmp_file"; then
+    if jq --arg path "$CACHE_DIR" "$filter" "$SETTINGS_FILE" > "$tmp_file"; then
         mv "$tmp_file" "$SETTINGS_FILE"
         chown "$owner" "$SETTINGS_FILE"
         chmod 644 "$SETTINGS_FILE"
@@ -1096,6 +1111,8 @@ remove_torrserver_parts() {
     if [[ -n "$TS_DIR" && "$TS_DIR" != "/" ]]; then
         rm -rf "$TS_DIR"
     fi
+    rm -rf "$CACHE_DIR"
+    rm -f "$TMPFILES_CONF"
     systemctl daemon-reload
     systemctl reset-failed "$TS_SVC" 2>/dev/null
     PROFILE=""
