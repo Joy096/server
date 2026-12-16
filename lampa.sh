@@ -863,12 +863,27 @@ notify_cub_paste() {
     return 1
 }
 
-# Файл настроек: write_notify_conf путь
+# Файл настроек: write_notify_conf путь (REL_ON: 1 = слать релизы фильмов; N_REL_ON по умолчанию 0)
 write_notify_conf() {
     ( umask 077
-      printf 'TG_TOKEN=%q\nTG_CHAT=%q\nCUB_TOKEN=%q\nCUB_PROFILE=%q\n' \
-          "$N_TG_TOKEN" "$N_TG_CHAT" "$N_CUB_TOKEN" "$N_CUB_PROFILE" > "$1" )
+      printf 'TG_TOKEN=%q\nTG_CHAT=%q\nCUB_TOKEN=%q\nCUB_PROFILE=%q\nREL_ON=%q\n' \
+          "$N_TG_TOKEN" "$N_TG_CHAT" "$N_CUB_TOKEN" "$N_CUB_PROFILE" "${N_REL_ON:-0}" > "$1" )
     chmod 600 "$1"
+}
+
+# Изменить одну строку в настройках: notify_conf_set ИМЯ значение (остальное не трогается)
+notify_conf_set() {
+    local tmp
+    tmp=$(mktemp)
+    ( umask 077; grep -v "^${1}=" "$NOTIFY_CONF" > "$tmp"; printf '%s=%q\n' "$1" "$2" >> "$tmp" )
+    cat "$tmp" > "$NOTIFY_CONF"
+    rm -f "$tmp"
+    chmod 600 "$NOTIFY_CONF"
+}
+
+# Включены ли релизы фильмов (REL_ON=1 в настройках)
+notify_rel_on() {
+    [[ -f "$NOTIFY_CONF" ]] && [[ "$(bash -c 'source "$1" 2>/dev/null; echo "${REL_ON:-0}"' _ "$NOTIFY_CONF")" == 1 ]]
 }
 
 # Рабочий скрипт: создаётся на сервере (из интернета не скачивается), его запускает таймер systemd
@@ -878,6 +893,7 @@ write_notify_worker() {
 # Lampa: пересылает уведомления колокольчика (аккаунт CUB) в Telegram.
 # Запускает таймер systemd. Ключ --check: только показать ответ CUB, ничего не отправлять и не запоминать.
 # Ключ --last: прислать в Telegram последнее уведомление из колокольчика (для проверки), ничего не запоминая.
+# Ключи --rel-check и --rel-last: то же для релизов фильмов (список «Цифровые релизы» из Lampa).
 CONF="${LAMPA_NOTIFY_CONF:-/etc/lampa-notify.conf}"
 STATE_DIR="${LAMPA_NOTIFY_STATE:-/var/lib/lampa-notify}"
 LOG="${LAMPA_NOTIFY_LOG:-/var/log/lampa-notify.log}"
@@ -886,10 +902,13 @@ MAX_SEND=10          # больше за один раз не шлём, оста
 AUTH_ALERT_AFTER=3   # сколько проверок подряд CUB должен отказать, прежде чем написать в Telegram
 CHECK=0; [[ "$1" == "--check" ]] && CHECK=1
 LAST=0; [[ "$1" == "--last" ]] && LAST=1
+REL_CHECK=0; [[ "$1" == "--rel-check" ]] && REL_CHECK=1
+REL_LAST=0; [[ "$1" == "--rel-last" ]] && REL_LAST=1
 source "$CONF" || exit 2
 mkdir -p "$STATE_DIR"
 SEEN="$STATE_DIR/seen"
-BODY=$(mktemp); trap 'rm -f "$BODY"' EXIT
+BODY=$(mktemp); RBODY=$(mktemp); RALL=$(mktemp); trap 'rm -f "$BODY" "$RBODY" "$RALL"' EXIT
+RSEEN="$STATE_DIR/rel_seen"
 
 log() {
     echo "$(date '+%F %T') $*" | tee -a "$LOG"
@@ -969,23 +988,122 @@ JQ_POSTER='try (
   | if test("^https?://") then . elif startswith("/") then "https://image.tmdb.org/t/p/w500" + . else "" end
 ) catch ""'
 
-# Отправка одной записи в Telegram: send_item запись [строка перед текстом]. С постером, если он есть
-# и Telegram его принял, иначе обычным текстом. Возврат 0 = Telegram принял.
-# SENT_AS после отправки: photo (с постером), text_noposter (постера нет), text_posterfail (постер есть, но Telegram его не взял).
+# Отправка в Telegram: send_with_poster текст адрес_постера [строка перед текстом]. С постером, если он есть
+# и получилось его загрузить, иначе обычным текстом. Возврат 0 = Telegram принял.
+# SENT_AS после отправки: photo (с постером), text_noposter (постера нет), text_posterfail (постер есть, но не загрузился).
 SENT_AS=""
-send_item() {
-    local msg poster
+send_with_poster() {
+    local msg="$1" poster="$2"
     SENT_AS=""
-    msg=$(jq -r "$JQ_DEFS $JQ_MSG" <<< "$1" 2>/dev/null)
-    [[ -z "$msg" ]] && msg="🔔 Уведомление Lampa"
-    poster=$(jq -r "$JQ_DEFS $JQ_POSTER" <<< "$1" 2>/dev/null)
-    [[ -n "$2" ]] && msg="$2"$'\n\n'"$msg"
+    [[ -n "$3" ]] && msg="$3"$'\n\n'"$msg"
     if [[ -n "$poster" ]] && tgphoto "$poster" "$msg"; then SENT_AS="photo"; return 0; fi
     if tg "$msg"; then
         if [[ -n "$poster" ]]; then SENT_AS="text_posterfail"; else SENT_AS="text_noposter"; fi
         return 0
     fi
     return 1
+}
+
+# Отправка одной записи колокольчика: send_item запись [строка перед текстом]
+send_item() {
+    local msg poster
+    msg=$(jq -r "$JQ_DEFS $JQ_MSG" <<< "$1" 2>/dev/null)
+    [[ -z "$msg" ]] && msg="🔔 Уведомление Lampa"
+    poster=$(jq -r "$JQ_DEFS $JQ_POSTER" <<< "$1" 2>/dev/null)
+    send_with_poster "$msg" "$poster" "$2"
+}
+
+# ---- Релизы фильмов: список «Цифровые релизы» из Lampa (его отдаёт CUB, раздел меню Lampa «Релизы»)
+# Хорошее качество = WEBDL и выше (WEBDL, BDRip, BluRay, Remux, 4K). WEBRIP, TS и подобное не считаются.
+JQ_RDEFS='def qn: ((.release_quality // "") | tostring | ascii_downcase | gsub("[^a-z0-9]"; ""));
+def good: qn | test("webdl|bdrip|brrip|bluray|remux|4k|uhd|2160");
+def rid: ((.id // .imdb_id // "") | tostring);
+'
+JQ_RMSG='try (
+  ((.title // .name // .original_title // .original_name // "") | tostring) as $t
+  | (((.release_date // .first_air_date // "") | tostring)[0:4]) as $y
+  | ((.overview // "") | tostring) as $o
+  | "🎬 Новый релиз: " + $t + (if $y != "" then " (" + $y + ")" else "" end)
+    + "\nКачество: " + ((.release_quality // "") | tostring)
+    + (if (((.vote_average // 0) | tonumber? // 0) > 0) then "\nРейтинг TMDB: " + ((.vote_average | tonumber * 10 | round / 10) | tostring) else "" end)
+    + (if (((.imdb_rating // 0) | tonumber? // 0) > 0) then "\nIMDb: " + (.imdb_rating | tostring) else "" end)
+    + (if $o != "" then "\n\n" + $o[0:250] + (if ($o | length) > 250 then "…" else "" end) else "" end)
+) catch "🎬 Новый релиз"'
+JQ_RPOSTER='try (
+  [.poster_path, .poster, .img] | map(select(. != null and . != "") | tostring) | (.[0] // "")
+  | if test("^https?://") then . elif startswith("/") then "https://image.tmdb.org/t/p/w500" + . else "" end
+) catch ""'
+
+# Один запрос списка релизов (страница $1) в $RBODY. Зеркала те же, что у CUB, адрес tmdb.<зеркало>.
+fetch_rel() {
+    local d code tried=" " list=()
+    [[ -s "$STATE_DIR/rel_domain" ]] && list+=("$(head -n1 "$STATE_DIR/rel_domain")")
+    list+=("${MIRRORS[@]}")
+    for d in "${list[@]}"; do
+        [[ "$tried" == *" $d "* ]] && continue
+        tried+="$d "
+        code=$(curl -s -m 25 -o "$RBODY" -w '%{http_code}' \
+            "https://tmdb.${d}/?sort=releases&results=20&page=${1}" 2>/dev/null </dev/null)
+        if [[ "$code" == 200 ]] && jq -e '(.results | type) == "array"' "$RBODY" >/dev/null 2>&1; then
+            echo "$d" > "$STATE_DIR/rel_domain"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Первые 3 страницы списка (60 фильмов, новые сверху) без повторов в $RJSON. Возврат 1 = первая страница не получена.
+RJSON="[]"
+rel_collect() {
+    local p
+    : > "$RALL"
+    for p in 1 2 3; do
+        if ! fetch_rel "$p"; then (( p == 1 )) && return 1; break; fi
+        jq -c '.results[]?' "$RBODY" >> "$RALL" 2>/dev/null
+    done
+    RJSON=$(jq -cs "$JQ_RDEFS"'reduce .[] as $x ([]; if ($x | rid) == "" or any(.[]; rid == ($x | rid)) then . else . + [$x] end)' "$RALL" 2>/dev/null)
+    [[ -n "$RJSON" ]] || RJSON="[]"
+    return 0
+}
+
+# Основной проход по релизам (вызывается при каждой проверке, если включено REL_ON=1)
+releases_run() {
+    local goods it k msg poster sent=0 skipped=0 i n
+    rel_collect || { log "Релизы: CUB не отдал список, повторю при следующей проверке"; return 0; }
+    mapfile -t goods < <(jq -c "$JQ_RDEFS"'.[] | select(good)' <<< "$RJSON" 2>/dev/null)
+    n=${#goods[@]}
+    if [[ ! -f "$RSEEN" ]]; then
+        : > "$RSEEN"
+        for it in "${goods[@]}"; do jq -r "$JQ_RDEFS rid" <<< "$it" >> "$RSEEN"; done
+        log "Релизы: первый запуск, фильмов в хорошем качестве уже ${n}: пропущены, дальше пришлю только новые"
+        tg "✅ Lampa: релизы фильмов подключены. Сейчас в списке «Цифровые релизы» фильмов в хорошем качестве (WEBDL и выше): ${n}. Их пропускаю, дальше пришлю только новые." || log "Telegram не принял сообщение о подключении релизов"
+        if (( n > 0 )); then
+            msg=$(jq -r "$JQ_RMSG" <<< "${goods[0]}" 2>/dev/null)
+            poster=$(jq -r "$JQ_RPOSTER" <<< "${goods[0]}" 2>/dev/null)
+            send_with_poster "$msg" "$poster" "🧪 Пример: так будут приходить релизы. Сейчас в списке самый свежий в хорошем качестве:" || log "Telegram не принял пример релиза"
+        fi
+        return 0
+    fi
+    # от старых к новым, чтобы в Telegram они шли в порядке выхода
+    for (( i = n - 1; i >= 0; i-- )); do
+        it="${goods[$i]}"
+        k=$(jq -r "$JQ_RDEFS rid" <<< "$it" 2>/dev/null)
+        [[ -z "$k" ]] && continue
+        grep -qxF "$k" "$RSEEN" && continue
+        if (( sent >= MAX_SEND )); then echo "$k" >> "$RSEEN"; skipped=$((skipped + 1)); continue; fi
+        msg=$(jq -r "$JQ_RMSG" <<< "$it" 2>/dev/null); [[ -z "$msg" ]] && msg="🎬 Новый релиз"
+        poster=$(jq -r "$JQ_RPOSTER" <<< "$it" 2>/dev/null)
+        if send_with_poster "$msg" "$poster"; then
+            echo "$k" >> "$RSEEN"; sent=$((sent + 1))
+        else
+            log "Релизы: Telegram не принял сообщение, повторю при следующей проверке"
+            break
+        fi
+    done
+    (( skipped )) && tg "🎬 Lampa: и ещё ${skipped} новых релизов в хорошем качестве, смотрите раздел «Релизы» в приложении."
+    (( sent + skipped )) && log "Релизы: отправлено в Telegram ${sent}$( (( skipped )) && echo ", ещё ${skipped} одной строкой")"
+    [[ $(wc -l < "$RSEEN") -gt 3000 ]] && tail -n 2000 "$RSEEN" > "${RSEEN}.tmp" && cat "${RSEEN}.tmp" > "$RSEEN" && rm -f "${RSEEN}.tmp"
+    return 0
 }
 
 # ---- Режим --check: что отвечает CUB (ничего не отправляется и не запоминается)
@@ -1042,7 +1160,58 @@ if (( LAST )); then
     exit 1
 fi
 
+# ---- Режим --rel-check: что отдаёт CUB в списке релизов (ничего не отправляется и не запоминается)
+if (( REL_CHECK )); then
+    if ! rel_collect; then
+        echo "❌ CUB не отдал список релизов ни на одном зеркале."
+        echo "   Бывает временно: попробуйте позже. Если так всегда, формат запроса мог измениться: напишите мне."
+        exit 1
+    fi
+    total=$(jq 'length' <<< "$RJSON")
+    ngood=$(jq "$JQ_RDEFS"'[.[] | select(good)] | length' <<< "$RJSON")
+    labels=$(jq -r '[.[] | ((.release_quality // "нет") | tostring)] | group_by(.) | map("\(.[0]): \(length)") | join(", ")' <<< "$RJSON")
+    ntitle=$(jq '[.[] | select(((.title // .name // .original_title // "") | tostring) != "")] | length' <<< "$RJSON")
+    nover=$(jq '[.[] | select(((.overview // "") | tostring) != "")] | length' <<< "$RJSON")
+    nposter=$(jq "[.[] | ($JQ_RPOSTER) | select(. != \"\")] | length" <<< "$RJSON")
+    echo "✅ CUB отдал список релизов: фильмов в первых 3 страницах: ${total}"
+    echo "   Качество в списке: ${labels:-нет данных}"
+    echo "   В хорошем качестве (WEBDL и выше): ${ngood}"
+    echo "   Есть название: ${ntitle}, описание: ${nover}, постер: ${nposter} (из ${total})"
+    first=$(jq -c "$JQ_RDEFS"'[.[] | select(good)] | .[0] // empty' <<< "$RJSON")
+    if [[ -n "$first" ]]; then
+        echo "   Самый свежий в хорошем качестве придёт в Telegram в таком виде:"
+        jq -r "$JQ_RMSG" <<< "$first" | sed 's/^/     | /'
+    fi
+    exit 0
+fi
+
+# ---- Режим --rel-last: прислать в Telegram самый свежий релиз в хорошем качестве (проверка), ничего не запоминая
+if (( REL_LAST )); then
+    if ! rel_collect; then
+        echo "❌ CUB не отдал список релизов ни на одном зеркале. Попробуйте позже."
+        exit 1
+    fi
+    first=$(jq -c "$JQ_RDEFS"'[.[] | select(good)] | .[0] // empty' <<< "$RJSON")
+    if [[ -z "$first" ]]; then
+        echo "ℹ️ В первых 3 страницах списка нет фильмов в хорошем качестве (WEBDL и выше), присылать нечего."
+        exit 3
+    fi
+    msg=$(jq -r "$JQ_RMSG" <<< "$first" 2>/dev/null); [[ -z "$msg" ]] && msg="🎬 Новый релиз"
+    poster=$(jq -r "$JQ_RPOSTER" <<< "$first" 2>/dev/null)
+    if send_with_poster "$msg" "$poster" "🧪 Проверка: так выглядит релиз в хорошем качестве"; then
+        case "$SENT_AS" in
+            photo) echo "✅ Отправлено в Telegram с постером." ;;
+            text_posterfail) echo "✅ Отправлено в Telegram текстом: постер есть, но его не удалось скачать или Telegram не принял картинку." ;;
+            *) echo "✅ Отправлено в Telegram текстом: у этого фильма нет постера." ;;
+        esac
+        exit 0
+    fi
+    echo "❌ Telegram не принял сообщение."
+    exit 1
+fi
+
 # ---- Обычный запуск
+(( ${REL_ON:-0} == 1 )) && releases_run
 fetch; rc=$?
 if (( rc == 2 )); then
     n=$(( $(cat "$STATE_DIR/auth_fail" 2>/dev/null || echo 0) + 1 ))
@@ -1174,6 +1343,7 @@ notify_setup() {
 
     echo ""
     echo "Включаю уведомления..."
+    N_REL_ON=0; notify_rel_on && N_REL_ON=1    # выбор по релизам фильмов при повторной настройке сохраняется
     systemctl disable --now "${NOTIFY_UNIT}.timer" &> /dev/null
     rm -rf "$NOTIFY_STATE_DIR"; mkdir -p "$NOTIFY_STATE_DIR"
     write_notify_conf "$NOTIFY_CONF"
@@ -1195,7 +1365,7 @@ notify_setup() {
 # Пункт 2: состояние и журнал
 notify_status() {
     if ! notify_installed; then echo "ℹ️ Уведомления не настроены (пункт 1)."; return 0; fi
-    local tok chat n
+    local tok chat n nr
     tok=$(bash -c 'source "$1" 2>/dev/null; echo "$TG_TOKEN"' _ "$NOTIFY_CONF")
     chat=$(bash -c 'source "$1" 2>/dev/null; echo "$TG_CHAT"' _ "$NOTIFY_CONF")
     echo ""
@@ -1204,6 +1374,12 @@ notify_status() {
     systemctl list-timers --no-pager "${NOTIFY_UNIT}.timer" 2>/dev/null | head -n 3
     n=0; [[ -f "$NOTIFY_STATE_DIR/seen" ]] && n=$(wc -l < "$NOTIFY_STATE_DIR/seen")
     echo "Уведомлений уже учтено: ${n}"
+    if notify_rel_on; then
+        nr=0; [[ -f "$NOTIFY_STATE_DIR/rel_seen" ]] && nr=$(wc -l < "$NOTIFY_STATE_DIR/rel_seen")
+        echo "Релизы фильмов (WEBDL и выше): включены, уже учтено ${nr}"
+    else
+        echo "Релизы фильмов (WEBDL и выше): выключены (пункт 6)"
+    fi
     [[ -f "$NOTIFY_STATE_DIR/auth_fail" ]] && echo "⚠️ CUB отказывает во входе (подряд: $(cat "$NOTIFY_STATE_DIR/auth_fail")). Если не пройдёт само, повторите настройку (пункт 1)."
     echo ""
     echo "Последние строки журнала (${NOTIFY_LOG}):"
@@ -1235,7 +1411,7 @@ notify_check() {
     "$NOTIFY_WORKER" --check
 }
 
-# Пункт 6: выключить и удалить
+# Пункт 7: выключить и удалить
 notify_uninstall() {
     if ! notify_installed; then echo "ℹ️ Уведомления не настроены."; return 0; fi
     echo ""
@@ -1244,6 +1420,75 @@ notify_uninstall() {
     rm_notify
     notify_offer_purge_pkgs
     echo "✅ Уведомления удалены. Сам бот в Telegram остался: при желании удалите его у @BotFather командой /deletebot."
+}
+
+# Пункт 6: релизы фильмов (WEBDL и выше)
+notify_rel_toggle() {
+    if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
+    local rc before
+    if notify_rel_on; then
+        ask_no "Выключить уведомления о релизах фильмов?" || { echo "Отменено."; return 0; }
+        notify_conf_set REL_ON 0
+        rm -f "$NOTIFY_STATE_DIR/rel_seen"
+        echo "✅ Релизы фильмов выключены. Уведомления о сериях работают как раньше."
+        return 0
+    fi
+    echo ""
+    echo "Релизы фильмов: когда в разделе Lampa «Релизы» (цифровые релизы) фильм появляется в качестве WEBDL или выше"
+    echo "(WEBDL, BDRip, BluRay, Remux, 4K), вы получите уведомление с постером. WEBRIP и TS не считаются."
+    echo "Фильм, который сначала был TS, а потом стал WEBDL, придёт в тот момент, когда стал WEBDL. Каждый фильм один раз."
+    echo "Что уже есть в хорошем качестве сейчас, будет пропущено."
+    echo ""
+    echo "Спрашиваю у CUB список релизов..."
+    "$NOTIFY_WORKER" --rel-check
+    rc=$?
+    if (( rc != 0 )); then
+        ask_no "Всё равно включить (CUB мог ответить временно)?" || { echo "Отменено, ничего не изменено."; return 0; }
+    fi
+    notify_conf_set REL_ON 1
+    rm -f "$NOTIFY_STATE_DIR/rel_seen"
+    echo ""
+    echo "Включаю релизы фильмов..."
+    before=$(notify_log_lines)
+    systemctl start "${NOTIFY_UNIT}.service"   # первая проверка: запоминает текущее и присылает «релизы подключены»
+    notify_log_since "$before"
+    echo "✅ Релизы фильмов включены. В Telegram должно прийти сообщение «релизы подключены» и пример."
+}
+
+notify_rel_last() {
+    if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
+    echo "Беру самый свежий релиз в хорошем качестве и отправляю в Telegram..."
+    "$NOTIFY_WORKER" --rel-last
+}
+
+notify_rel_check() {
+    if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
+    echo "Спрашиваю CUB список релизов..."
+    "$NOTIFY_WORKER" --rel-check
+}
+
+notify_rel_menu() {
+    local c
+    while true; do
+        echo ""
+        echo " ===== Релизы фильмов (WEBDL и выше) ====="
+        if notify_rel_on; then echo "  Состояние: включено"; else echo "  Состояние: выключено"; fi
+        echo " 1. Включить / выключить"
+        echo " 2. Прислать самый свежий релиз в Telegram (проверка)"
+        echo " 3. Что в списке релизов (диагностика, ничего не отправляет)"
+        echo " 0. Назад"
+        echo ""
+        read -rp "Введите номер действия (0-3): " c || return 0
+        case $c in
+            1) notify_rel_toggle ;;
+            2) notify_rel_last ;;
+            3) notify_rel_check ;;
+            0) return 0 ;;
+            *) echo "❌ Некорректный ввод. Попробуйте снова." ;;
+        esac
+        echo ""
+        read -rp "Нажмите Enter для продолжения..." _
+    done
 }
 
 notify_menu() {
@@ -1263,17 +1508,19 @@ notify_menu() {
         echo " 3. Проверить колокольчик сейчас (новое придёт в Telegram)"
         echo " 4. Прислать последнее уведомление в Telegram (проверка)"
         echo " 5. Что отвечает CUB (диагностика, ничего не отправляет)"
-        echo " 6. Выключить и удалить уведомления"
+        if notify_rel_on; then echo " 6. Релизы фильмов (WEBDL и выше): включены"; else echo " 6. Релизы фильмов (WEBDL и выше): выключены"; fi
+        echo " 7. Выключить и удалить уведомления"
         echo " 0. Назад"
         echo ""
-        read -rp "Введите номер действия (0-6): " c || return 0
+        read -rp "Введите номер действия (0-7): " c || return 0
         case $c in
             1) notify_setup ;;
             2) notify_status ;;
             3) notify_run_now ;;
             4) notify_send_last ;;
             5) notify_check ;;
-            6) notify_uninstall ;;
+            6) notify_rel_menu ;;
+            7) notify_uninstall ;;
             0) return 0 ;;
             *) echo "❌ Некорректный ввод. Попробуйте снова." ;;
         esac
