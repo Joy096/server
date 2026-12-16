@@ -877,6 +877,7 @@ write_notify_worker() {
 #!/bin/bash
 # Lampa: пересылает уведомления колокольчика (аккаунт CUB) в Telegram.
 # Запускает таймер systemd. Ключ --check: только показать ответ CUB, ничего не отправлять и не запоминать.
+# Ключ --last: прислать в Telegram последнее уведомление из колокольчика (для проверки), ничего не запоминая.
 CONF="${LAMPA_NOTIFY_CONF:-/etc/lampa-notify.conf}"
 STATE_DIR="${LAMPA_NOTIFY_STATE:-/var/lib/lampa-notify}"
 LOG="${LAMPA_NOTIFY_LOG:-/var/log/lampa-notify.log}"
@@ -884,6 +885,7 @@ MIRRORS=(cub.best cub.black durex.monster cubnotrip.top)   # зеркала CUB 
 MAX_SEND=10          # больше за один раз не шлём, остальное одной строкой
 AUTH_ALERT_AFTER=3   # сколько проверок подряд CUB должен отказать, прежде чем написать в Telegram
 CHECK=0; [[ "$1" == "--check" ]] && CHECK=1
+LAST=0; [[ "$1" == "--last" ]] && LAST=1
 source "$CONF" || exit 2
 mkdir -p "$STATE_DIR"
 SEEN="$STATE_DIR/seen"
@@ -898,6 +900,15 @@ tg() {
     local r
     r=$(curl -s -m 20 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
         -d "chat_id=${TG_CHAT}" --data-urlencode "text=$1" 2>/dev/null </dev/null)
+    [[ "$r" == *'"ok":true'* ]]
+}
+
+# Фото с подписью: tgphoto адрес_картинки подпись (подпись в Telegram не длиннее 1024 знаков)
+tgphoto() {
+    local r cap
+    cap=$(printf '%s' "$2" | jq -Rrs '.[0:1000]' 2>/dev/null) || cap="$2"
+    r=$(curl -s -m 30 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendPhoto" \
+        -d "chat_id=${TG_CHAT}" --data-urlencode "photo=$1" --data-urlencode "caption=${cap}" 2>/dev/null </dev/null)
     [[ "$r" == *'"ok":true'* ]]
 }
 
@@ -943,6 +954,33 @@ JQ_MSG='try (
     else "🔔 Уведомление Lampa" + $tt end
 ) catch "🔔 Уведомление Lampa"'
 
+# Постер уведомления: адрес картинки или пусто (как берёт сама Lampa: poster, img, poster_path; путь TMDB дополняем до адреса)
+JQ_POSTER='try (
+  dd as $d | ($d.card // {}) as $c
+  | [$c.poster, $c.img, $c.poster_path, $d.poster_path]
+  | map(select(. != null and . != "") | tostring) | (.[0] // "")
+  | if test("^https?://") then . elif startswith("/") then "https://image.tmdb.org/t/p/w500" + . else "" end
+) catch ""'
+
+# Отправка одной записи в Telegram: send_item запись [строка перед текстом]. С постером, если он есть
+# и Telegram его принял, иначе обычным текстом. Возврат 0 = Telegram принял.
+# SENT_AS после отправки: photo (с постером), text_noposter (постера нет), text_posterfail (постер есть, но Telegram его не взял).
+SENT_AS=""
+send_item() {
+    local msg poster
+    SENT_AS=""
+    msg=$(jq -r "$JQ_DEFS $JQ_MSG" <<< "$1" 2>/dev/null)
+    [[ -z "$msg" ]] && msg="🔔 Уведомление Lampa"
+    poster=$(jq -r "$JQ_DEFS $JQ_POSTER" <<< "$1" 2>/dev/null)
+    [[ -n "$2" ]] && msg="$2"$'\n\n'"$msg"
+    if [[ -n "$poster" ]] && tgphoto "$poster" "$msg"; then SENT_AS="photo"; return 0; fi
+    if tg "$msg"; then
+        if [[ -n "$poster" ]]; then SENT_AS="text_posterfail"; else SENT_AS="text_noposter"; fi
+        return 0
+    fi
+    return 1
+}
+
 # ---- Режим --check: что отвечает CUB (ничего не отправляется и не запоминается)
 if (( CHECK )); then
     fetch; rc=$?
@@ -958,14 +996,43 @@ if (( CHECK )); then
     eps=$(jq "$JQ_DEFS [.notice[]? | dd | select(try ((.card.seasons|type)==\"object\") catch false)] | length" "$BODY" 2>/dev/null || echo 0)
     withvoice=$(jq "$JQ_DEFS [.notice[]? | dd | select(try ((.card.seasons|type)==\"object\") catch false) | select(try ((.voice // \"\") != \"\") catch false)] | length" "$BODY" 2>/dev/null || echo 0)
     sample=$(jq -r "$JQ_DEFS [.notice[]?] | sort_by(.time // 0) | last | select(. != null) | ($JQ_MSG)" "$BODY" 2>/dev/null)
+    withposter=$(jq "$JQ_DEFS [.notice[]? | ($JQ_POSTER) | select(. != \"\")] | length" "$BODY" 2>/dev/null || echo 0)
     echo "✅ CUB ответил: ${FETCH_DOMAIN} (HTTP ${FETCH_CODE})"
     echo "   Уведомлений в колокольчике: ${total}"
     echo "   Из них о новых сериях: ${eps}, озвучка указана в: ${withvoice}"
+    echo "   С постером (придут картинкой): ${withposter} из ${total}"
     if [[ -n "$sample" ]]; then
         echo "   Последнее уведомление придёт в Telegram в таком виде:"
         sed 's/^/     | /' <<< "$sample"
     fi
     exit 0
+fi
+
+# ---- Режим --last: прислать в Telegram последнее уведомление (проверка), ничего не запоминая
+if (( LAST )); then
+    fetch; rc=$?
+    if (( rc == 2 )); then
+        echo "❌ CUB не принял токен (ответ HTTP ${AUTH_CODE}, зеркало ${AUTH_DOMAIN}). Войдите в аккаунт CUB заново и повторите настройку."
+        exit 2
+    elif (( rc == 1 )); then
+        echo "❌ CUB не отвечает ни на одном зеркале (последний ответ HTTP ${FETCH_CODE:-нет}). Попробуйте позже."
+        exit 1
+    fi
+    last=$(jq -c '[.notice[]?] | sort_by(.time // 0) | last // empty' "$BODY" 2>/dev/null)
+    if [[ -z "$last" ]]; then
+        echo "ℹ️ В колокольчике пока нет уведомлений, присылать нечего."
+        exit 3
+    fi
+    if send_item "$last" "🧪 Проверка: так выглядит последнее уведомление из колокольчика"; then
+        case "$SENT_AS" in
+            photo) echo "✅ Отправлено в Telegram с постером." ;;
+            text_posterfail) echo "✅ Отправлено в Telegram текстом: постер у уведомления есть, но Telegram не смог его загрузить." ;;
+            *) echo "✅ Отправлено в Telegram текстом: у этого уведомления нет постера." ;;
+        esac
+        exit 0
+    fi
+    echo "❌ Telegram не принял сообщение. Проверьте, что не заблокировали бота (пункт 2 покажет бота и чат)."
+    exit 1
 fi
 
 # ---- Обычный запуск
@@ -993,6 +1060,9 @@ if [[ ! -f "$SEEN" ]]; then
     for it in "${ITEMS[@]}"; do keyof "$it" >> "$SEEN"; done
     log "Первый запуск: ${#ITEMS[@]} старых уведомлений пропущено, дальше буду присылать только новые"
     tg "✅ Lampa: уведомления подключены. Старые уведомления (${#ITEMS[@]}) пропущены, дальше буду присылать только новые." || log "Telegram не принял сообщение о подключении"
+    if (( ${#ITEMS[@]} > 0 )); then
+        send_item "${ITEMS[$(( ${#ITEMS[@]} - 1 ))]}" "🧪 Пример: так будут приходить уведомления. Сейчас в колокольчике последнее такое:" || log "Telegram не принял пример уведомления"
+    fi
     exit 0
 fi
 
@@ -1001,9 +1071,7 @@ for it in "${ITEMS[@]}"; do
     k=$(keyof "$it")
     grep -qxF "$k" "$SEEN" && continue
     if (( sent >= MAX_SEND )); then echo "$k" >> "$SEEN"; skipped=$((skipped + 1)); continue; fi
-    msg=$(jq -r "$JQ_DEFS $JQ_MSG" <<< "$it" 2>/dev/null)
-    [[ -z "$msg" ]] && msg="🔔 Уведомление Lampa"
-    if tg "$msg"; then
+    if send_item "$it"; then
         echo "$k" >> "$SEEN"; sent=$((sent + 1))
     else
         log "Telegram не принял сообщение, повторю при следующей проверке"
@@ -1111,7 +1179,7 @@ notify_setup() {
     echo ""
     notify_log_since "$before"
     echo ""
-    echo "✅ Готово. В Telegram должно прийти сообщение «уведомления подключены»."
+    echo "✅ Готово. В Telegram должно прийти сообщение «уведомления подключены» и пример последнего уведомления."
     echo "   Дальше скрипт проверяет колокольчик раз в ${NOTIFY_EVERY_TXT} и присылает только новое."
     echo "   Посмотреть состояние: пункт 2 этого меню."
     return 0
@@ -1146,14 +1214,21 @@ notify_run_now() {
     if [[ -n "$out" ]]; then echo "$out"; else echo "✅ Проверка прошла, новых уведомлений нет."; fi
 }
 
-# Пункт 4: что отвечает CUB (ничего не отправляет и не запоминает)
+# Пункт 4: прислать последнее уведомление в Telegram (проверка, как выглядят сообщения; ничего не запоминается)
+notify_send_last() {
+    if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
+    echo "Беру последнее уведомление из колокольчика и отправляю его в Telegram..."
+    "$NOTIFY_WORKER" --last
+}
+
+# Пункт 5: что отвечает CUB (ничего не отправляет и не запоминает)
 notify_check() {
     if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
     echo "Спрашиваю CUB..."
     "$NOTIFY_WORKER" --check
 }
 
-# Пункт 5: выключить и удалить
+# Пункт 6: выключить и удалить
 notify_uninstall() {
     if ! notify_installed; then echo "ℹ️ Уведомления не настроены."; return 0; fi
     echo ""
@@ -1166,6 +1241,8 @@ notify_uninstall() {
 
 notify_menu() {
     local c
+    # Рабочий скрипт обновляем до версии этого lampa.sh (чтобы новые возможности работали без повторной настройки)
+    [[ -f "$NOTIFY_WORKER" ]] && write_notify_worker
     while true; do
         echo ""
         echo " ===== Уведомления Lampa в Telegram ====="
@@ -1177,17 +1254,19 @@ notify_menu() {
         echo " 1. Настроить (бот Telegram и вход в CUB)"
         echo " 2. Статус и журнал"
         echo " 3. Проверить колокольчик сейчас (новое придёт в Telegram)"
-        echo " 4. Что отвечает CUB (диагностика, ничего не отправляет)"
-        echo " 5. Выключить и удалить уведомления"
+        echo " 4. Прислать последнее уведомление в Telegram (проверка)"
+        echo " 5. Что отвечает CUB (диагностика, ничего не отправляет)"
+        echo " 6. Выключить и удалить уведомления"
         echo " 0. Назад"
         echo ""
-        read -rp "Введите номер действия (0-5): " c || return 0
+        read -rp "Введите номер действия (0-6): " c || return 0
         case $c in
             1) notify_setup ;;
             2) notify_status ;;
             3) notify_run_now ;;
-            4) notify_check ;;
-            5) notify_uninstall ;;
+            4) notify_send_last ;;
+            5) notify_check ;;
+            6) notify_uninstall ;;
             0) return 0 ;;
             *) echo "❌ Некорректный ввод. Попробуйте снова." ;;
         esac
