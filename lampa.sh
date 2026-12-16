@@ -721,13 +721,105 @@ notify_ask_bot() {
     return 1
 }
 
+# Пауза N секунд. Возврат 1, если нажата клавиша (отмена). Без терминала (тесты) просто ждёт.
+notify_wait() {
+    local k rc
+    if [[ -t 0 ]]; then
+        read -rsn1 -t "$1" k; rc=$?
+        (( rc > 128 )) && return 0
+        return 1
+    fi
+    sleep "$1"
+    return 0
+}
+
+# Вход в CUB по коду на экране, как делает сама Lampa на ТВ (запросы device/code и device/token).
+# Пароль на сервер не попадает: вход подтверждается на сайте CUB. Возврат 0 = токен получен
+# (N_CUB_TOKEN, N_CUB_PROFILE), 1 = не получилось или отмена.
+notify_cub_login_code() {
+    N_CUB_TOKEN=""; N_CUB_PROFILE=""
+    local mirrors=(cub.best cub.black durex.monster cubnotrip.top) site="cub.best"
+    local d="" resp user_code device_code interval expires_in deadline code ni email tries tmp
+    tmp=$(mktemp)
+    for tries in 1 2 3; do    # код может устареть: тогда просим новый, но не больше трёх раз
+        resp=""
+        for d in "${mirrors[@]}"; do
+            resp=$(curl -s -m 20 -X POST -d "client=lampa" "https://${d}/api/device/code" 2>/dev/null </dev/null)
+            jq -e '.user_code and .device_code' >/dev/null 2>&1 <<< "$resp" && break
+            resp=""
+        done
+        if [[ -z "$resp" ]]; then
+            echo "❌ CUB не выдал код для входа (нет ответа ни на одном зеркале или ответ в другом формате)."
+            rm -f "$tmp"; return 1
+        fi
+        user_code=$(jq -r '.user_code' <<< "$resp")
+        device_code=$(jq -r '.device_code' <<< "$resp")
+        interval=$(jq -r '.interval // 5' <<< "$resp" 2>/dev/null)
+        expires_in=$(jq -r '.expires_in // 600' <<< "$resp" 2>/dev/null)
+        [[ "$interval" =~ ^[0-9]+$ ]] || interval=5
+        (( interval < 1 )) && interval=1; (( interval > 30 )) && interval=30
+        [[ "$expires_in" =~ ^[0-9]+$ ]] || expires_in=600
+
+        echo ""
+        echo "  Ваш код:  ${user_code}"
+        echo "  1) Откройте на телефоне или компьютере:  https://${site}/activate?code=${user_code}"
+        echo "     (или откройте ${site}/activate и введите код вручную; если сайт не открывается, попробуйте cub.black/activate)"
+        echo "  2) Войдите в свой аккаунт CUB (логин и пароль, как обычно) и подтвердите вход."
+        echo "  3) Возвращайтесь сюда: скрипт сам увидит подтверждение. Код действует около $(( expires_in / 60 )) мин."
+        echo "     Отменить ожидание: нажмите любую клавишу."
+        deadline=$(( $(date +%s) + expires_in ))
+        while (( $(date +%s) < deadline )); do
+            notify_wait "$interval" || { echo "Отменено."; rm -f "$tmp"; return 1; }
+            : > "$tmp"
+            code=$(curl -s -m 20 -o "$tmp" -w '%{http_code}' -X POST -d "device_code=${device_code}" "https://${d}/api/device/token" 2>/dev/null </dev/null)
+            if jq -e '.status == "approved"' "$tmp" >/dev/null 2>&1; then
+                N_CUB_TOKEN=$(jq -r '.token // empty' "$tmp" 2>/dev/null)
+                N_CUB_PROFILE=$(jq -r '.profile.id? // empty' "$tmp" 2>/dev/null)
+                email=$(jq -r '.email // empty' "$tmp" 2>/dev/null)
+                rm -f "$tmp"
+                if [[ -z "$N_CUB_TOKEN" ]]; then echo "❌ CUB подтвердил вход, но не прислал токен."; return 1; fi
+                echo "✅ Вход подтверждён${email:+: аккаунт ${email}}. Профиль: ${N_CUB_PROFILE:-без номера}."
+                return 0
+            fi
+            case "$(jq -r '.code // empty' "$tmp" 2>/dev/null)" in
+                803) echo "❌ Вход отклонён на сайте CUB."; rm -f "$tmp"; return 1 ;;
+                804) echo "⚠️ Код устарел, запрашиваю новый..."; continue 2 ;;
+            esac
+            ni=$(jq -r '.interval // empty' "$tmp" 2>/dev/null)
+            if [[ "$ni" =~ ^[0-9]+$ ]] && (( ni >= 1 && ni <= 30 )); then interval=$ni; fi
+        done
+        echo "⚠️ Время кода вышло, запрашиваю новый..."
+    done
+    echo "❌ Вход по коду не подтверждён."
+    rm -f "$tmp"
+    return 1
+}
+
 # Шаг 4: вход в аккаунт CUB. Заполняет N_CUB_TOKEN и N_CUB_PROFILE. Возврат 1 = отмена.
 notify_ask_cub() {
     N_CUB_TOKEN=""; N_CUB_PROFILE=""
-    local raw acc prof attempt port
+    local c
     echo ""
     echo "━━━ Шаг 4 из 4. Вход в аккаунт CUB ━━━"
-    echo "  Уведомления лежат в вашем аккаунте CUB (там же закладки с сериалами)."
+    echo "  Уведомления лежат в вашем аккаунте CUB (там же закладки с сериалами). Как войти:"
+    echo "  1. По коду, как на ТВ (рекомендую): скрипт покажет код, а вход вы подтвердите на сайте CUB своими логином и паролем."
+    echo "     Пароль на сервер не попадает."
+    echo "  2. Запасной способ: вставить строку со входом из браузера (F12)."
+    read -rp "Выберите [1-2, Enter = 1]: " c || return 1
+    if [[ "$c" != "2" ]]; then
+        notify_cub_login_code && return 0
+        echo ""
+        echo "Вход по коду не получился."
+        ask_yes "Попробовать запасной способ (вставить строку из браузера)?" || return 1
+    fi
+    notify_cub_paste
+}
+
+# Запасной способ входа в CUB: строка со входом из браузера. Заполняет N_CUB_TOKEN и N_CUB_PROFILE. Возврат 1 = отмена.
+notify_cub_paste() {
+    N_CUB_TOKEN=""; N_CUB_PROFILE=""
+    local raw acc prof attempt port
+    echo ""
     echo "  Скрипту нужна строка со входом: та же, что хранит Lampa на ТВ. Проще всего взять её в веб-версии Lampa на компьютере:"
     port=$(lampa_port)
     if [[ -n "$port" ]]; then
@@ -883,7 +975,7 @@ if (( rc == 2 )); then
     echo "$n" > "$STATE_DIR/auth_fail"
     log "CUB не принял токен (HTTP ${AUTH_CODE}, зеркало ${AUTH_DOMAIN}), подряд: ${n}"
     if (( n >= AUTH_ALERT_AFTER )) && [[ ! -f "$STATE_DIR/auth_alerted" ]]; then
-        tg "⚠️ Lampa: CUB перестал принимать вход в аккаунт. Уведомления о сериях не приходят. Запустите lampa.sh, пункт 5 (Уведомления в Telegram), пункт 1 и вставьте строку входа заново." && touch "$STATE_DIR/auth_alerted"
+        tg "⚠️ Lampa: CUB перестал принимать вход в аккаунт. Уведомления о сериях не приходят. Запустите lampa.sh, пункт 5 (Уведомления в Telegram), пункт 1 и войдите в CUB заново." && touch "$STATE_DIR/auth_alerted"
     fi
     exit 0
 elif (( rc == 1 )); then
@@ -974,7 +1066,7 @@ notify_setup() {
     echo ""
     echo "Уведомления Lampa в Telegram"
     echo "Сервер раз в ${NOTIFY_EVERY_TXT} спрашивает у CUB ваши уведомления (те же, что в колокольчике Lampa) и присылает новые"
-    echo "в Telegram отдельным ботом. Работает и при выключенном ТВ. Понадобятся: Telegram и вход в аккаунт CUB в браузере."
+    echo "в Telegram отдельным ботом. Работает и при выключенном ТВ. Понадобятся: Telegram и вход в свой аккаунт CUB."
     if notify_installed; then
         echo ""
         echo "ℹ️ Уведомления уже настроены. Если продолжить, бот и вход в CUB нужно ввести заново."
@@ -994,6 +1086,10 @@ notify_setup() {
     LAMPA_NOTIFY_CONF="$tmpconf" LAMPA_NOTIFY_STATE="$tmpstate" LAMPA_NOTIFY_LOG=/dev/null "$NOTIFY_WORKER" --check
     rc=$?
     rm -rf "$tmpconf" "$tmpstate"
+    if (( rc == 0 )); then
+        echo "   Если число уведомлений не похоже на колокольчик на ТВ, возможно, там выбран другой профиль CUB:"
+        echo "   повторите настройку запасным способом (строка из браузера после выбора нужного профиля)."
+    fi
     if (( rc == 2 )); then
         echo "Настройка остановлена, ничего не изменено."
         return 1
