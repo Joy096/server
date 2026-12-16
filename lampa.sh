@@ -620,7 +620,7 @@ notify_ask_lang() {
     local cur="${1:-ru}" c
     echo ""
     echo "Язык сообщений бота в Telegram (сообщения, кнопки и меню). Меню этого скрипта остаётся русским."
-    echo "Названия и описания фильмов приходят такими, какие отдаёт CUB; на языке бота они будут, если указать ключ TMDB (пункт 6 → 4)."
+    echo "Названия и описания фильмов приходят такими, какие отдаёт CUB; на языке бота они будут, если указать ключ TMDB (в боте: ⚙️ Настройки → 🔑 Ключ TMDB, или пункт 6 → 4)."
     echo "  1. Русский"
     echo "  2. Українська"
     local def=1; [[ "$cur" == uk ]] && def=2
@@ -633,6 +633,36 @@ notify_ask_lang() {
             *) echo "❌ Введите 1 или 2." ;;
         esac
     done
+}
+
+# Шаг при выборе украинского: личный ключ TMDB (названия и описания на украинском, настоящий трейлер). Необязательный: Enter = пропустить.
+# Результат в N_TMDB_KEY (пусто, если пропущено).
+notify_ask_tmdb_setup() {
+    local k code attempt
+    N_TMDB_KEY=""
+    echo ""
+    echo "Ключ TMDB (необязательно). Чтобы названия и описания фильмов были на украинском, а не такими, как отдаёт CUB,"
+    echo "бот берёт их с TMDB и по ключу же находит настоящий трейлер. Нужен личный бесплатный ключ."
+    echo "Как получить (2 минуты): themoviedb.org → войти или зарегистрироваться → Settings → API → запросить ключ"
+    echo "(тип Developer, для личного использования). Нужен «API Key» (32 буквы и цифры), а не «Read Access Token»."
+    echo "Позже ключ можно добавить в боте (⚙️ Настройки → 🔑 Ключ TMDB) или в пункте 6 → 4 этого меню."
+    for attempt in 1 2 3; do
+        read -rsp "Вставьте ключ (ввод скрыт) или нажмите Enter, чтобы пропустить: " k || return 0
+        echo ""
+        k="${k//[[:space:]]/}"
+        if [[ -z "$k" ]]; then echo "Пропущено: ключ можно добавить позже."; return 0; fi
+        if ! [[ "$k" =~ ^[0-9a-fA-F]{32}$ ]]; then echo "❌ Это не похоже на API Key TMDB (32 символа: цифры и буквы a-f). Попытка ${attempt}/3."; continue; fi
+        code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' "https://api.themoviedb.org/3/configuration?api_key=${k}" 2>/dev/null </dev/null)
+        if [[ "$code" == 401 ]]; then echo "❌ TMDB не принял ключ (ответ 401). Проверьте, что скопирован «API Key». Попытка ${attempt}/3."; continue; fi
+        if [[ "$code" != 200 ]]; then
+            ask_no "TMDB не ответил (HTTP ${code:-нет}), ключ не проверен. Всё равно сохранить?" || { echo "Пропущено: ключ можно добавить позже."; return 0; }
+        fi
+        N_TMDB_KEY="$k"
+        echo "✅ Ключ TMDB принят."
+        return 0
+    done
+    echo "Ключ не введён: добавить его можно позже."
+    return 0
 }
 
 # Нужны jq и curl. Если jq поставил этот скрипт, запоминаем (чтобы предложить убрать при удалении).
@@ -971,9 +1001,16 @@ I18N='{
  "more_rel":"🎬 Lampa: и ещё %s новых релизов в хорошем качестве, смотрите раздел «Релизы» в приложении.",
  "auth_alert":"⚠️ Lampa: CUB перестал принимать вход в аккаунт. Уведомления о сериях не приходят. Запустите lampa.sh, пункт 5 (Уведомления в Telegram), пункт 1 и войдите в CUB заново.",
  "btn_last":"🔔 Последнее уведомление","btn_rel":"🎬 Последний релиз","btn_status":"📊 Статус","btn_check":"🔄 Проверить сейчас","btn_settings":"⚙️ Настройки",
- "menu_ready":"✅ Меню бота включено. Кнопки внизу экрана; если их не видно, нажмите значок из четырёх квадратов рядом со скрепкой.",
+ "menu_ready":"Меню бота включено",
  "set_title":"⚙️ Настройки","s_lang":"🌐 Язык","s_rel":"🎬 Релизы фильмов","s_min":"🎚 Мин. качество релизов","s_quiet":"🌙 Без звука ночью (23:00–08:00)","s_pause":"⏸ Пауза уведомлений",
- "set_hint":"Меняйте кнопками ниже.","on":"включено","off":"выключено","lang_name":"Русский",
+ "set_hint":"Меняйте кнопками ниже.","s_tmdb":"🔑 Ключ TMDB","key_set":"задан","key_none":"не задан",
+ "tmdb_ask":"🔑 Отправьте ключ TMDB (API Key, 32 символа) следующим сообщением. Я проверю его, сохраню и удалю ваше сообщение из чата. Чтобы удалить сохранённый ключ, отправьте -. Отмена: /cancel",
+ "tmdb_ok":"✅ Ключ TMDB сохранён: названия, описания и трейлеры релизов берутся с TMDB на языке бота.",
+ "tmdb_bad":"❌ Это не похоже на API Key TMDB (нужно 32 символа: цифры и буквы a-f). Ничего не изменено.",
+ "tmdb_401":"❌ TMDB не принял этот ключ. Проверьте, что отправили API Key, а не Read Access Token. Ничего не изменено.",
+ "tmdb_down":"⚠️ TMDB не ответил: ключ не проверен и не сохранён. Попробуйте позже.",
+ "tmdb_del":"✅ Ключ TMDB удалён.","tmdb_cancel":"Отменено.",
+ "tmdb_keep":" Сообщение с ключом удалить не получилось: удалите его из чата вручную.","on":"включено","off":"выключено","lang_name":"Русский",
  "status_title":"📊 Статус","st_check":"Проверка: раз в %s мин, последняя: %s","st_never":"ещё не было","min_ago":"%s мин назад","just_now":"только что",
  "st_seen":"Уведомлений учтено: %s","st_rel":"Релизы фильмов: %s","st_relseen":"%s (учтено %s)",
  "st_cub_bad":"⚠️ CUB не принимает вход в аккаунт. Повторите настройку в lampa.sh (пункт 5 → 1).",
@@ -995,9 +1032,16 @@ I18N='{
  "more_rel":"🎬 Lampa: і ще %s нових релізів у хорошій якості, дивіться розділ «Релізи» в застосунку.",
  "auth_alert":"⚠️ Lampa: CUB перестав приймати вхід в обліковий запис. Сповіщення про серії не надходять. Запустіть lampa.sh, пункт 5 (Сповіщення в Telegram), пункт 1 і увійдіть у CUB знову.",
  "btn_last":"🔔 Останнє сповіщення","btn_rel":"🎬 Останній реліз","btn_status":"📊 Стан","btn_check":"🔄 Перевірити зараз","btn_settings":"⚙️ Налаштування",
- "menu_ready":"✅ Меню бота ввімкнено. Кнопки внизу екрана; якщо їх не видно, натисніть значок із чотирьох квадратів поруч зі скрепкою.",
+ "menu_ready":"Меню бота увімкнено",
  "set_title":"⚙️ Налаштування","s_lang":"🌐 Мова","s_rel":"🎬 Релізи фільмів","s_min":"🎚 Мін. якість релізів","s_quiet":"🌙 Без звуку вночі (23:00–08:00)","s_pause":"⏸ Пауза сповіщень",
- "set_hint":"Змінюйте кнопками нижче.","on":"увімкнено","off":"вимкнено","lang_name":"Українська",
+ "set_hint":"Змінюйте кнопками нижче.","s_tmdb":"🔑 Ключ TMDB","key_set":"заданий","key_none":"не заданий",
+ "tmdb_ask":"🔑 Надішліть ключ TMDB (API Key, 32 символи) наступним повідомленням. Я перевірю його, збережу і видалю ваше повідомлення з чату. Щоб видалити збережений ключ, надішліть -. Скасувати: /cancel",
+ "tmdb_ok":"✅ Ключ TMDB збережено: назви, описи і трейлери релізів беруться з TMDB мовою бота.",
+ "tmdb_bad":"❌ Це не схоже на API Key TMDB (потрібно 32 символи: цифри та літери a-f). Нічого не змінено.",
+ "tmdb_401":"❌ TMDB не прийняв цей ключ. Перевірте, що надіслали API Key, а не Read Access Token. Нічого не змінено.",
+ "tmdb_down":"⚠️ TMDB не відповів: ключ не перевірено і не збережено. Спробуйте пізніше.",
+ "tmdb_del":"✅ Ключ TMDB видалено.","tmdb_cancel":"Скасовано.",
+ "tmdb_keep":" Повідомлення з ключем видалити не вдалося: видаліть його з чату вручну.","on":"увімкнено","off":"вимкнено","lang_name":"Українська",
  "status_title":"📊 Стан","st_check":"Перевірка: раз на %s хв, остання: %s","st_never":"ще не було","min_ago":"%s хв тому","just_now":"щойно",
  "st_seen":"Сповіщень враховано: %s","st_rel":"Релізи фільмів: %s","st_relseen":"%s (враховано %s)",
  "st_cub_bad":"⚠️ CUB не приймає вхід в обліковий запис. Повторіть налаштування в lampa.sh (пункт 5 → 1).",
@@ -1315,18 +1359,21 @@ bot_send() {   # bot_send текст [клавиатура JSON]
     api sendMessage "${a[@]}" > /dev/null
 }
 onoff() { if [[ "$1" == 1 ]]; then t on; else t off; fi; }
+tmdb_flag() { if [[ -n "${TMDB_KEY:-}" ]]; then echo 1; else echo 0; fi; }
 settings_text() {
-    printf '%s\n\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n\n%s' "$(t set_title)" \
-        "$(t s_lang)" "$(t lang_name)" "$(t s_rel)" "$(onoff "${REL_ON:-0}")" "$(t s_min)" "$MINLABEL" \
+    printf '%s\n\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n\n%s' "$(t set_title)" \
+        "$(t s_lang)" "$(t lang_name)" "$(t s_tmdb)" "$(if [[ "$(tmdb_flag)" == 1 ]]; then t key_set; else t key_none; fi)" \
+        "$(t s_rel)" "$(onoff "${REL_ON:-0}")" "$(t s_min)" "$MINLABEL" \
         "$(t s_quiet)" "$(onoff "${QUIET:-0}")" "$(t s_pause)" "$(onoff "${PAUSED:-0}")" "$(t set_hint)"
 }
 settings_kb() {
-    jq -nc --argjson L "$LJSON" --arg lang "$LANG_UI" --arg rel "${REL_ON:-0}" --arg min "${REL_MIN:-webdl}" --arg q "${QUIET:-0}" --arg p "${PAUSED:-0}" '
+    jq -nc --argjson L "$LJSON" --arg lang "$LANG_UI" --arg rel "${REL_ON:-0}" --arg min "${REL_MIN:-webdl}" --arg q "${QUIET:-0}" --arg p "${PAUSED:-0}" --arg k "$(tmdb_flag)" '
       def ck($c): if $c then "✅ " else "" end;
       def sw($v): if $v == "1" then "✅" else "⬜" end;
       def flip($v): if $v == "1" then "0" else "1" end;
       {inline_keyboard: [
         [{text: (ck($lang == "ru") + "Русский"), callback_data: "lang:ru"}, {text: (ck($lang == "uk") + "Українська"), callback_data: "lang:uk"}],
+        [{text: ($L.s_tmdb + " " + sw($k)), callback_data: "tmdb:set"}],
         [{text: ($L.s_rel + " " + sw($rel)), callback_data: ("rel:" + flip($rel))}],
         [{text: (ck($min == "webdl" or ($min != "bluray" and $min != "4k")) + "WEB-DL"), callback_data: "min:webdl"},
          {text: (ck($min == "bluray") + "BluRay"), callback_data: "min:bluray"}, {text: (ck($min == "4k") + "4K"), callback_data: "min:4k"}],
@@ -1356,19 +1403,21 @@ bot_status_text() {
 }
 LOG_LINES() { if [[ -f "$LOG" ]]; then wc -l < "$LOG"; else echo 0; fi; }
 bot_callback() {   # bot_callback id_запроса данные id_сообщения
-    local cbid="$1" k="${2%%:*}" v="${2#*:}" mid="$3" langchg=0 relchg=0 resume=0
+    local cbid="$1" k="${2%%:*}" v="${2#*:}" mid="$3" langchg=0 relchg=0 resume=0 ask=0
     case "$k" in
         lang) if [[ "$v" == ru || "$v" == uk ]]; then conf_set LANG_UI "$v"; langchg=1; fi ;;
         rel) if [[ "$v" == 0 || "$v" == 1 ]]; then conf_set REL_ON "$v"; rm -f "$RSEEN"; relchg=1; fi ;;
         min) case "$v" in webdl|bluray|4k) conf_set REL_MIN "$v"; rm -f "$RSEEN"; relchg=1 ;; esac ;;
         quiet) [[ "$v" == 0 || "$v" == 1 ]] && conf_set QUIET "$v" ;;
         pause) if [[ "$v" == 0 || "$v" == 1 ]]; then conf_set PAUSED "$v"; [[ "$v" == 0 ]] && resume=1; fi ;;
+        tmdb) if [[ "$v" == set ]]; then echo "tmdb $(date +%s)" > "$STATE_DIR/bot_wait"; ask=1; fi ;;
     esac
     load_conf; set_minlvl
     api answerCallbackQuery -d "callback_query_id=${cbid}" > /dev/null
     api editMessageText -d "chat_id=${TG_CHAT}" -d "message_id=${mid}" --data-urlencode "text=$(settings_text)" \
         --data-urlencode "reply_markup=$(settings_kb)" > /dev/null
     (( langchg )) && bot_send "$(t menu_ready)" "$(menu_kb)"
+    (( ask )) && bot_send "$(t tmdb_ask)"
     # новая точка отсчёта для релизов / снятая пауза: запускаем проверку сразу, не ждём таймер
     if (( (relchg && ${REL_ON:-0} == 1) || resume )); then systemctl start --no-block "$CHECK_UNIT" > /dev/null 2>&1; fi
 }
@@ -1390,6 +1439,33 @@ bot_action() {   # bot_action последнее|релиз|статус|про�
             if [[ "$out" == *"недоступен"* || "$out" == *"не принял"* || "$out" == *"не отдал"* ]]; then bot_send "$(t err_cub)"
             elif [[ "$out" != *"тправлено"* && "$out" != *"ервый запуск"* ]]; then bot_send "$(t check_done)"; fi ;;
         settings) bot_send "$(settings_text)" "$(settings_kb)" ;;
+        cancel) bot_send "$(t tmdb_cancel)" ;;
+    esac
+}
+# Бот ждёт ключ TMDB, если нажата кнопка «Ключ TMDB» не больше 10 минут назад
+tmdb_waiting() {
+    local w
+    w=$(cat "$STATE_DIR/bot_wait" 2>/dev/null) || return 1
+    [[ "$w" =~ ^tmdb\ ([0-9]+)$ ]] || return 1
+    (( $(date +%s) - ${BASH_REMATCH[1]} < 600 ))
+}
+# Ключ из чата: сообщение с ним сразу удаляется из чата, ключ проверяется (формат и запрос к TMDB) и сохраняется. «-» удаляет ключ.
+tmdb_receive() {   # tmdb_receive текст id_сообщения
+    local k="${1//[[:space:]]/}" mid="$2" kept="" code r
+    rm -f "$STATE_DIR/bot_wait"
+    if [[ "$mid" =~ ^[0-9]+$ ]]; then
+        r=$(api deleteMessage -d "chat_id=${TG_CHAT}" -d "message_id=${mid}")
+        [[ "$r" == *'"ok":true'* ]] || kept=$(t tmdb_keep)
+    else
+        kept=$(t tmdb_keep)
+    fi
+    if [[ "$k" == "-" ]]; then conf_set TMDB_KEY ""; load_conf; bot_send "$(t tmdb_del)$kept"; return 0; fi
+    if ! [[ "$k" =~ ^[0-9a-fA-F]{32}$ ]]; then bot_send "$(t tmdb_bad)$kept"; return 0; fi
+    code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' "https://api.themoviedb.org/3/configuration?api_key=${k}" 2>/dev/null </dev/null)
+    case "$code" in
+        200) conf_set TMDB_KEY "$k"; load_conf; bot_send "$(t tmdb_ok)$kept" ;;
+        401) bot_send "$(t tmdb_401)$kept" ;;
+        *) bot_send "$(t tmdb_down)$kept" ;;
     esac
 }
 handle_update() {
@@ -1408,10 +1484,17 @@ handle_update() {
         /start|/start*|/menu|/menu*) act=menu ;;
         /status|/status*) act=status ;;
         /settings|/settings*) act=settings ;;
+        /cancel|/cancel*) act=cancel ;;
         *) act=$(jq -r --arg x "$text" '[.[] | (if .btn_last == $x then "last" elif .btn_rel == $x then "rel" elif .btn_status == $x then "status"
                  elif .btn_check == $x then "check" elif .btn_settings == $x then "settings" else empty end)] | .[0] // empty' <<< "$I18N") ;;
     esac
-    [[ -n "$act" ]] && bot_action "$act"
+    if [[ -z "$act" ]]; then
+        # обычный текст: это ключ TMDB, только если перед этим нажата кнопка «Ключ TMDB»; иначе игнорируем
+        tmdb_waiting && tmdb_receive "$text" "$(jq -r '.message.message_id // empty' <<< "$u")"
+        return 0
+    fi
+    rm -f "$STATE_DIR/bot_wait"    # кнопка меню или команда отменяет ожидание ключа
+    bot_action "$act"
     return 0
 }
 bot_main() {
@@ -1706,6 +1789,8 @@ notify_setup() {
     notify_ask_bot || { echo "Настройка остановлена, ничего не изменено."; return 1; }
     notify_ask_cub || { echo "Настройка остановлена, ничего не изменено."; return 1; }
     notify_ask_lang "$(notify_conf_get LANG_UI ru)"
+    N_TMDB_KEY=$(notify_conf_get TMDB_KEY "")
+    if [[ "$N_LANG_UI" == uk && -z "$N_TMDB_KEY" ]]; then notify_ask_tmdb_setup; fi
 
     # Проверка на временных файлах: старые настройки не трогаем, пока новые не проверены
     echo ""
@@ -1732,7 +1817,7 @@ notify_setup() {
     echo "Включаю уведомления..."
     # остальные настройки (релизы, минимум качества, тихий режим, пауза, ключ TMDB) при повторной настройке сохраняются
     N_REL_ON=$(notify_conf_get REL_ON 0); N_REL_MIN=$(notify_conf_get REL_MIN webdl); N_QUIET=$(notify_conf_get QUIET 0)
-    N_PAUSED=$(notify_conf_get PAUSED 0); N_TMDB_KEY=$(notify_conf_get TMDB_KEY "")
+    N_PAUSED=$(notify_conf_get PAUSED 0)
     systemctl disable --now "${NOTIFY_BOT_UNIT}.service" &> /dev/null
     systemctl disable --now "${NOTIFY_UNIT}.timer" &> /dev/null
     rm -rf "$NOTIFY_STATE_DIR"; mkdir -p "$NOTIFY_STATE_DIR"
@@ -1877,6 +1962,7 @@ notify_tmdb_key() {
     echo "Ключ TMDB нужен, чтобы в релизах были название и описание на языке бота (русский или украинский) и ссылка на трейлер."
     echo "Как получить (бесплатно, 2 минуты): themoviedb.org → войти или зарегистрироваться → Settings → API → запросить ключ"
     echo "(тип Developer, для личного использования). Нужен «API Key» (короткая строка из 32 букв и цифр), а не «Read Access Token»."
+    echo "Ключ можно задать и в боте: ⚙️ Настройки → 🔑 Ключ TMDB."
     if [[ -n "$cur" ]]; then
         echo "Сейчас ключ задан (${cur:0:4}...)."
         echo "Введите новый ключ, или - чтобы удалить ключ, или Enter, чтобы ничего не менять."
