@@ -903,12 +903,19 @@ tg() {
     [[ "$r" == *'"ok":true'* ]]
 }
 
-# Фото с подписью: tgphoto адрес_картинки подпись (подпись в Telegram не длиннее 1024 знаков)
+# Фото с подписью: tgphoto адрес_картинки подпись. Картинку сначала скачиваем сами (быстро, с коротким таймаутом) и
+# загружаем в Telegram файлом: если просить Telegram скачать её по ссылке, он может думать десятки секунд, ответ не
+# успевает вернуться, и мы повторили бы уже доставленное. Подпись в Telegram не длиннее 1024 знаков.
 tgphoto() {
-    local r cap
+    local r cap img hc sz
     cap=$(printf '%s' "$2" | jq -Rrs '.[0:1000]' 2>/dev/null) || cap="$2"
+    img=$(mktemp)
+    hc=$(curl -sL -m 15 --max-filesize 8000000 -o "$img" -w '%{http_code}' "$1" 2>/dev/null </dev/null)
+    sz=$(stat -c %s "$img" 2>/dev/null || echo 0)
+    if [[ "$hc" != 200 || "$sz" -lt 1000 ]]; then rm -f "$img"; return 1; fi
     r=$(curl -s -m 30 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendPhoto" \
-        -d "chat_id=${TG_CHAT}" --data-urlencode "photo=$1" --data-urlencode "caption=${cap}" 2>/dev/null </dev/null)
+        --form-string "chat_id=${TG_CHAT}" -F "photo=@${img};filename=poster.jpg" --form-string "caption=${cap}" 2>/dev/null </dev/null)
+    rm -f "$img"
     [[ "$r" == *'"ok":true'* ]]
 }
 
@@ -1026,7 +1033,7 @@ if (( LAST )); then
     if send_item "$last" "🧪 Проверка: так выглядит последнее уведомление из колокольчика"; then
         case "$SENT_AS" in
             photo) echo "✅ Отправлено в Telegram с постером." ;;
-            text_posterfail) echo "✅ Отправлено в Telegram текстом: постер у уведомления есть, но Telegram не смог его загрузить." ;;
+            text_posterfail) echo "✅ Отправлено в Telegram текстом: постер у уведомления есть, но его не удалось скачать или Telegram не принял картинку." ;;
             *) echo "✅ Отправлено в Telegram текстом: у этого уведомления нет постера." ;;
         esac
         exit 0
