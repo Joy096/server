@@ -1093,7 +1093,11 @@ fetch() {
 }
 
 # Как читать запись уведомления: data лежит строкой JSON (так её читает и сама Lampa). Тексты берутся из $L (язык бота).
-JQ_DEFS='def dd: (.data | if type=="string" then (fromjson? // {}) else (. // {}) end);'
+JQ_DEFS='def dd: (.data | if type=="string" then (fromjson? // {}) else (. // {}) end);
+def qfmt: tostring as $o | ($o | ascii_downcase | gsub("[^a-z0-9]"; "")) as $q
+  | if ($q|test("4k|uhd|2160")) then "4K" elif ($q|test("remux")) then "Remux" elif ($q|test("bluray")) then "BluRay"
+    elif ($q|test("bdrip|brrip")) then "BDRip" elif ($q|test("webdl")) then "WEB-DL" elif ($q|test("webrip")) then "WEBRip"
+    else $o end;'
 JQ_MSG='try (
   dd as $d | ($d.card // {}) as $c
   | ($c.title // $c.name // $c.original_title // $c.original_name // "") as $t
@@ -1105,7 +1109,7 @@ JQ_MSG='try (
       ($c.seasons | keys_unsorted | .[-1]) as $s
       | "📺 " + $L.ep + $tt + "\n" + $L.season + " " + $s + ", " + $L.episode + " " + ($c.seasons[$s] | tostring)
         + (if (($d.voice // "")|tostring) != "" then "\n" + $L.voice + ": " + ($d.voice|tostring) else "" end)
-    elif (($c.quality // "")|tostring) != "" then "🎞 " + $L.qnew + $tt + "\n" + $L.quality + ": " + ($c.quality|tostring)
+    elif (($c.quality // "")|tostring) != "" then "🎞 " + $L.qnew + $tt + "\n" + $L.quality + ": " + ($c.quality|qfmt)
     else "🔔 " + $L.generic + $tt end
 ) catch ("🔔 " + $L.generic)'
 
