@@ -30,6 +30,8 @@ NOTIFY_UNIT_DIR="/etc/systemd/system"
 NOTIFY_STATE_FILE="/etc/lampa-notify.state"          # NOTIFY_PKGS=: пакет jq, если его поставил этот скрипт (отдельно от учёта Lampa)
 NOTIFY_UNIT="lampa-notify"                           # службы lampa-notify.service и lampa-notify.timer
 NOTIFY_BOT_UNIT="lampa-notify-bot"                   # служба бота: кнопки и настройки в Telegram (слушает бота)
+NOTIFY_WS_UNIT="lampa-notify-ws"                     # служба сокета Lampa: премьеры (то, что в колокольчике на вкладке «Lampa»)
+NOTIFY_WS_PY="/usr/local/sbin/lampa-notify-ws.py"    # слушатель сокета (Python 3, только стандартная библиотека)
 NOTIFY_EVERY="10min"                                 # как часто проверять колокольчик (для systemd)
 NOTIFY_EVERY_TXT="10 минут"                          # то же словами, для сообщений на экране
 
@@ -671,6 +673,7 @@ ensure_notify_deps() {
     for pkg in jq curl ca-certificates; do
         pkg_installed "$pkg" || need+=("$pkg")
     done
+    command -v python3 > /dev/null 2>&1 || need+=("python3")
     (( ${#need[@]} == 0 )) && return 0
     echo "Установка пакетов: ${need[*]}..."
     export DEBIAN_FRONTEND=noninteractive
@@ -918,9 +921,9 @@ notify_cub_paste() {
 # без тихого режима и паузы, без ключа TMDB. LANG_UI: ru или uk (язык сообщений бота). REL_MIN: webdl (по умолчанию), bluray, 4k.
 write_notify_conf() {
     ( umask 077
-      printf 'TG_TOKEN=%q\nTG_CHAT=%q\nCUB_TOKEN=%q\nCUB_PROFILE=%q\nREL_ON=%q\nLANG_UI=%q\nREL_MIN=%q\nQUIET=%q\nPAUSED=%q\nTMDB_KEY=%q\n' \
+      printf 'TG_TOKEN=%q\nTG_CHAT=%q\nCUB_TOKEN=%q\nCUB_PROFILE=%q\nREL_ON=%q\nLANG_UI=%q\nREL_MIN=%q\nQUIET=%q\nPAUSED=%q\nTMDB_KEY=%q\nPREM_ON=%q\n' \
           "$N_TG_TOKEN" "$N_TG_CHAT" "$N_CUB_TOKEN" "$N_CUB_PROFILE" "${N_REL_ON:-0}" "${N_LANG_UI:-ru}" "${N_REL_MIN:-webdl}" \
-          "${N_QUIET:-0}" "${N_PAUSED:-0}" "${N_TMDB_KEY:-}" > "$1" )
+          "${N_QUIET:-0}" "${N_PAUSED:-0}" "${N_TMDB_KEY:-}" "${N_PREM_ON:-1}" > "$1" )
     chmod 600 "$1"
 }
 
@@ -966,6 +969,8 @@ write_notify_worker() {
 #   --rel-check  то же для списка релизов: что отдаёт CUB, как выглядит самое свежее в хорошем качестве
 #   --rel-last   прислать в Telegram самый свежий релиз в хорошем качестве (проверка)
 #   --bot        меню и настройки в Telegram (служба бота): слушает бота и отвечает на кнопки
+#   --premiere   слушает сокет Lampa (служба lampa-notify-ws): премьеры, которые Lampa показывает на вкладке «Lampa»
+#   --premiere-one тип/номер   отправить одну премьеру в Telegram (так зовёт слушатель сокета)
 CONF="${LAMPA_NOTIFY_CONF:-/etc/lampa-notify.conf}"
 STATE_DIR="${LAMPA_NOTIFY_STATE:-/var/lib/lampa-notify}"
 LOG="${LAMPA_NOTIFY_LOG:-/var/log/lampa-notify.log}"
@@ -980,9 +985,15 @@ LAST=0; [[ "$1" == "--last" ]] && LAST=1
 REL_CHECK=0; [[ "$1" == "--rel-check" ]] && REL_CHECK=1
 REL_LAST=0; [[ "$1" == "--rel-last" ]] && REL_LAST=1
 BOT=0; [[ "$1" == "--bot" ]] && BOT=1
+PREM_LISTEN=0; [[ "$1" == "--premiere" ]] && PREM_LISTEN=1
+PREM_ONE=""; [[ "$1" == "--premiere-one" ]] && PREM_ONE="$2"
+WS_PY="${LAMPA_NOTIFY_WS:-/usr/local/sbin/lampa-notify-ws.py}"
+WS_UNIT="${LAMPA_NOTIFY_WS_UNIT:-lampa-notify-ws.service}"
 mkdir -p "$STATE_DIR"
 SEEN="$STATE_DIR/seen"
 RSEEN="$STATE_DIR/rel_seen"
+PSEEN="$STATE_DIR/prem_seen"       # премьеры из сокета, уже отправленные (тип/номер)
+PPEND="$STATE_DIR/prem_pending"    # премьеры, которые не ушли (пауза или сбой Telegram): уйдут при ближайшей проверке
 BODY=$(mktemp); RBODY=$(mktemp); RALL=$(mktemp); trap 'rm -f "$BODY" "$RBODY" "$RALL"' EXIT
 
 # ---- Тексты сообщений бота: русский (по умолчанию) и украинский. %s подставляются через printf.
@@ -991,6 +1002,8 @@ I18N='{
  "ep":"Новая серия","season":"Сезон","episode":"серия","voice":"Озвучка","qnew":"Новое качество","quality":"Качество",
  "reply":"Ответ в обсуждении","friend":"Совет друга","generic":"Уведомление Lampa",
  "rel_new":"Новый релиз","rating":"Рейтинг TMDB","trailer":"Трейлер",
+ "prem_title":"Премьера","s_prem":"⭐ Премьеры Lampa","st_prem":"Премьеры Lampa: %s (%s, отправлено: %s)","ws_on":"сокет подключён","ws_off":"сокет не подключён",
+ "prem_nokey":"🎬 Премьера в Lampa: %s\nДобавьте ключ TMDB (⚙️ Настройки → 🔑 Ключ TMDB), и здесь будут название, постер и трейлер.",
  "ex_bell":"🧪 Пример: так будут приходить уведомления. Сейчас в колокольчике последнее такое:",
  "ex_rel":"🧪 Пример: так будут приходить релизы. Сейчас в списке самый свежий в хорошем качестве:",
  "chk_bell":"🧪 Проверка: так выглядит последнее уведомление из колокольчика",
@@ -1022,6 +1035,8 @@ I18N='{
  "ep":"Нова серія","season":"Сезон","episode":"серія","voice":"Озвучення","qnew":"Нова якість","quality":"Якість",
  "reply":"Відповідь в обговоренні","friend":"Порада друга","generic":"Сповіщення Lampa",
  "rel_new":"Новий реліз","rating":"Рейтинг TMDB","trailer":"Трейлер",
+ "prem_title":"Прем’єра","s_prem":"⭐ Прем’єри Lampa","st_prem":"Прем’єри Lampa: %s (%s, надіслано: %s)","ws_on":"сокет підключено","ws_off":"сокет не підключено",
+ "prem_nokey":"🎬 Прем’єра в Lampa: %s\nДодайте ключ TMDB (⚙️ Налаштування → 🔑 Ключ TMDB), і тут будуть назва, постер і трейлер.",
  "ex_bell":"🧪 Приклад: так надходитимуть сповіщення. Зараз у дзвіночку останнє таке:",
  "ex_rel":"🧪 Приклад: так надходитимуть релізи. Зараз у списку найсвіжіший у хорошій якості:",
  "chk_bell":"🧪 Перевірка: так виглядає останнє сповіщення з дзвіночка",
@@ -1362,6 +1377,91 @@ releases_run() {
     return 0
 }
 
+# ---- Премьеры Lampa: сокет Lampa присылает «premiere» (тип и номер TMDB), так же вкладка «Lampa» в колокольчике приложения.
+# Сообщения принимает служба lampa-notify-ws (слушатель сокета), для каждой она вызывает этот скрипт с ключом --premiere-one.
+# Карточка (название, описание, постер, трейлер) берётся с TMDB по вашему ключу: сам TMDB-ключ приложения Lampa не используется.
+JQ_PMSG='try (
+  ((.title // .name // .original_title // .original_name // "") | tostring) as $t
+  | (((.release_date // .first_air_date // "") | tostring)[0:4]) as $y
+  | ((.overview // "") | tostring | gsub("^\\s+|\\s+$"; "")) as $o
+  | (.trailer // ("https://www.youtube.com/results?search_query=" + (($t + " " + $y + " " + $L.trailer) | @uri))) as $tr
+  | (if .media == "tv" then "📺 " else "🎬 " end) + $L.prem_title + ": <b>" + ($t|esc) + (if $y != "" then " (" + ($y|esc) + ")" else "" end) + "</b>"
+    + (if (((.vote_average // 0) | tonumber? // 0) > 0) then "\n" + $L.rating + ": " + ((.vote_average | tonumber * 10 | round / 10) | tostring) else "" end)
+    + (if $o != "" then "\n\n" + ((if ($o | length) > 250 then ((if ($o[250:251] | test("\\s")) then $o[0:250] else ($o[0:250] | sub("\\s+\\S*$"; "")) end | sub("[,;:\\s-]+$"; "")) + "…") else $o end) | esc) else "" end)
+    + "\n\n▶️ " + $L.trailer + ": " + ($tr|esc)
+) catch ("🎬 " + $L.prem_title)'
+
+# Карточка фильма или сериала с TMDB на языке бота. Если описания на этом языке нет, название и описание берутся английские.
+# Печатает JSON или {} (нет ключа или TMDB не ответил).
+tmdb_media() {   # tmdb_media movie|tv номер
+    [[ -z "${TMDB_KEY:-}" ]] && { echo '{}'; return 0; }
+    local lang vl pl r en
+    lang="ru-RU"; vl="ru,en,null"; pl="ru"
+    [[ "$LANG_UI" == uk ]] && { lang="uk-UA"; vl="uk,en,null"; pl="uk"; }
+    r=$(curl -s -m 15 "https://api.themoviedb.org/3/${1}/${2}?api_key=${TMDB_KEY}&language=${lang}&append_to_response=videos&include_video_language=${vl}" 2>/dev/null </dev/null)
+    jq -e '(.id // null) != null' <<< "$r" > /dev/null 2>&1 || { echo '{}'; return 0; }
+    if [[ -z "$(jq -r '(.overview // "") | tostring' <<< "$r" 2>/dev/null)" ]]; then
+        en=$(curl -s -m 15 "https://api.themoviedb.org/3/${1}/${2}?api_key=${TMDB_KEY}&language=en-US" 2>/dev/null </dev/null)
+        jq -e '(.id // null) != null' <<< "$en" > /dev/null 2>&1 || en='{}'
+        r=$(jq -c --argjson e "$en" '. + {title: ($e.title // .title), name: ($e.name // .name), overview: ($e.overview // "")}' <<< "$r" 2>/dev/null || echo "$r")
+    fi
+    jq -c --arg m "$1" --arg pl "$pl" '{
+        media: $m, title: (.title // null), name: (.name // null), release_date: (.release_date // null), first_air_date: (.first_air_date // null),
+        overview: (.overview // null), poster_path: (.poster_path // null), vote_average: (.vote_average // null),
+        trailer: ((.videos.results // []) | map(select(.site == "YouTube")) as $v
+            | (($v | map(select(.type == "Trailer"))) as $tr | (if ($tr | length) > 0 then $tr else $v end))
+            | ((map(select(.iso_639_1 == $pl)) + map(select(.iso_639_1 == "en")) + .) | .[0].key // null)
+            | if . then "https://www.youtube.com/watch?v=" + . else null end)
+      }' <<< "$r" 2>/dev/null || echo '{}'
+}
+
+# Сообщение о премьере: premiere_send тип/номер. 0 = Telegram принял, 1 = нет
+premiere_send() {
+    local m="${1%%/*}" id="${1#*/}" it msg poster=""
+    it=$(tmdb_media "$m" "$id")
+    if [[ -z "$it" || "$it" == '{}' ]]; then
+        msg=$(printf "$(t prem_nokey)" "https://www.themoviedb.org/${m}/${id}" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
+    else
+        msg=$(jqr -r --argjson L "$LJSON" "$JQ_RDEFS $JQ_PMSG" <<< "$it" 2>/dev/null)
+        [[ -z "$msg" ]] && msg="🎬 $(t prem_title)"
+        poster=$(jq -r "$JQ_RPOSTER" <<< "$it" 2>/dev/null)
+    fi
+    send_with_poster "$msg" "$poster"
+}
+
+# Одна премьера из сокета: проверка настроек, повтор уже отправленного отсекается. Не ушла (пауза, сбой Telegram): в очередь PPEND
+premiere_one() {
+    local k="$1"
+    [[ "$k" =~ ^(movie|tv)/[0-9]{1,10}$ ]] || { log "Премьера Lampa: непонятный номер, пропускаю"; return 0; }
+    [[ "${PREM_ON:-1}" == 1 ]] || return 0
+    (
+        flock 8
+        grep -qxF "$k" "$PSEEN" 2>/dev/null && exit 0
+        if [[ "${PAUSED:-0}" == 1 ]]; then
+            grep -qxF "$k" "$PPEND" 2>/dev/null || echo "$k" >> "$PPEND"
+            exit 0
+        fi
+        if premiere_send "$k"; then
+            echo "$k" >> "$PSEEN"
+            log "Премьера Lampa: отправлено в Telegram ${k}"
+            [[ $(wc -l < "$PSEEN") -gt 1500 ]] && tail -n 1000 "$PSEEN" > "${PSEEN}.tmp" && cat "${PSEEN}.tmp" > "$PSEEN" && rm -f "${PSEEN}.tmp"
+        else
+            grep -qxF "$k" "$PPEND" 2>/dev/null || echo "$k" >> "$PPEND"
+            log "Премьера Lampa: Telegram не принял ${k}, повторю при следующей проверке"
+        fi
+    ) 8>"$STATE_DIR/prem.lock"
+}
+
+# Очередь: вызывается при каждой проверке по таймеру (после паузы или сбоя Telegram)
+premiere_flush() {
+    [[ -s "$PPEND" ]] || return 0
+    local w k
+    w="${PPEND}.work"
+    mv -f "$PPEND" "$w" 2>/dev/null || return 0
+    while read -r k; do [[ -n "$k" ]] && premiere_one "$k"; done < "$w"
+    rm -f "$w"
+}
+
 # ---------------- Бот: меню и настройки в Telegram (ключ --bot) ----------------
 api() {   # api метод [аргументы curl]
     local m="$1"; shift
@@ -1379,13 +1479,13 @@ bot_send() {   # bot_send текст [клавиатура JSON]
 onoff() { if [[ "$1" == 1 ]]; then t on; else t off; fi; }
 tmdb_flag() { if [[ -n "${TMDB_KEY:-}" ]]; then echo 1; else echo 0; fi; }
 settings_text() {
-    printf '%s\n\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n\n%s' "$(t set_title)" \
+    printf '%s\n\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n\n%s' "$(t set_title)" \
         "$(t s_lang)" "$(t lang_name)" "$(t s_tmdb)" "$(if [[ "$(tmdb_flag)" == 1 ]]; then t key_set; else t key_none; fi)" \
-        "$(t s_rel)" "$(onoff "${REL_ON:-0}")" "$(t s_min)" "$MINLABEL" \
+        "$(t s_rel)" "$(onoff "${REL_ON:-0}")" "$(t s_prem)" "$(onoff "${PREM_ON:-1}")" "$(t s_min)" "$MINLABEL" \
         "$(t s_quiet)" "$(onoff "${QUIET:-0}")" "$(t s_pause)" "$(onoff "${PAUSED:-0}")" "$(t set_hint)"
 }
 settings_kb() {
-    jq -nc --argjson L "$LJSON" --arg lang "$LANG_UI" --arg rel "${REL_ON:-0}" --arg min "${REL_MIN:-webdl}" --arg q "${QUIET:-0}" --arg p "${PAUSED:-0}" --arg k "$(tmdb_flag)" '
+    jq -nc --argjson L "$LJSON" --arg lang "$LANG_UI" --arg rel "${REL_ON:-0}" --arg prem "${PREM_ON:-1}" --arg min "${REL_MIN:-webdl}" --arg q "${QUIET:-0}" --arg p "${PAUSED:-0}" --arg k "$(tmdb_flag)" '
       def ck($c): if $c then "✅ " else "" end;
       def sw($v): if $v == "1" then "✅" else "⬜" end;
       def flip($v): if $v == "1" then "0" else "1" end;
@@ -1393,6 +1493,7 @@ settings_kb() {
         [{text: (ck($lang == "ru") + "Русский"), callback_data: "lang:ru"}, {text: (ck($lang == "uk") + "Українська"), callback_data: "lang:uk"}],
         [{text: ($L.s_tmdb + " " + sw($k)), callback_data: "tmdb:set"}],
         [{text: ($L.s_rel + " " + sw($rel)), callback_data: ("rel:" + flip($rel))}],
+        [{text: ($L.s_prem + " " + sw($prem)), callback_data: ("prem:" + flip($prem))}],
         [{text: (ck($min == "webdl" or ($min != "bluray" and $min != "4k")) + "WEB-DL"), callback_data: "min:webdl"},
          {text: (ck($min == "bluray") + "BluRay"), callback_data: "min:bluray"}, {text: (ck($min == "4k") + "4K"), callback_data: "min:4k"}],
         [{text: ($L.s_quiet + " " + sw($q)), callback_data: ("quiet:" + flip($q))}],
@@ -1415,8 +1516,12 @@ bot_status_text() {
     else
         rel=$(t off)
     fi
-    printf '%s\n\n%s\n%s\n%s\n🌐 %s · 🌙 %s · ⏸ %s' "$(t status_title)" "$(printf "$(t st_check)" "$EVERY_MIN" "$ago")" \
-        "$(printf "$(t st_seen)" "$nseen")" "$(printf "$(t st_rel)" "$rel")" "$(t lang_name)" "$(onoff "${QUIET:-0}")" "$(onoff "${PAUSED:-0}")"
+    local npr=0 ws prem
+    [[ -f "$PSEEN" ]] && npr=$(wc -l < "$PSEEN")
+    if [[ "$(cat "$STATE_DIR/ws_state" 2>/dev/null)" == 1 ]] && systemctl is-active --quiet "$WS_UNIT" 2>/dev/null; then ws=$(t ws_on); else ws=$(t ws_off); fi
+    prem=$(printf "$(t st_prem)" "$(onoff "${PREM_ON:-1}")" "$ws" "$npr")
+    printf '%s\n\n%s\n%s\n%s\n%s\n🌐 %s · 🌙 %s · ⏸ %s' "$(t status_title)" "$(printf "$(t st_check)" "$EVERY_MIN" "$ago")" \
+        "$(printf "$(t st_seen)" "$nseen")" "$(printf "$(t st_rel)" "$rel")" "$prem" "$(t lang_name)" "$(onoff "${QUIET:-0}")" "$(onoff "${PAUSED:-0}")"
     [[ -f "$STATE_DIR/auth_fail" ]] && printf '\n\n%s' "$(t st_cub_bad)"
 }
 LOG_LINES() { if [[ -f "$LOG" ]]; then wc -l < "$LOG"; else echo 0; fi; }
@@ -1426,6 +1531,7 @@ bot_callback() {   # bot_callback id_запроса данные id_сообще
         lang) if [[ "$v" == ru || "$v" == uk ]]; then conf_set LANG_UI "$v"; langchg=1; fi ;;
         rel) if [[ "$v" == 0 || "$v" == 1 ]]; then conf_set REL_ON "$v"; rm -f "$RSEEN"; relchg=1; fi ;;
         min) case "$v" in webdl|bluray|4k) conf_set REL_MIN "$v"; rm -f "$RSEEN"; relchg=1 ;; esac ;;
+        prem) [[ "$v" == 0 || "$v" == 1 ]] && conf_set PREM_ON "$v" ;;
         quiet) [[ "$v" == 0 || "$v" == 1 ]] && conf_set QUIET "$v" ;;
         pause) if [[ "$v" == 0 || "$v" == 1 ]]; then conf_set PAUSED "$v"; [[ "$v" == 0 ]] && resume=1; fi ;;
         tmdb) if [[ "$v" == set ]]; then echo "tmdb $(date +%s)" > "$STATE_DIR/bot_wait"; ask=1; fi ;;
@@ -1541,6 +1647,12 @@ bot_main() {
     done
 }
 if (( BOT )); then bot_main; exit 0; fi
+if [[ -n "$PREM_ONE" ]]; then premiere_one "$PREM_ONE"; exit 0; fi
+if (( PREM_LISTEN )); then
+    [[ -f "$WS_PY" ]] || { log "Слушатель сокета не найден: $WS_PY"; exit 1; }
+    export STATE_DIR LOG SELF CUB_TOKEN CUB_PROFILE
+    exec python3 -I "$WS_PY"
+fi
 
 # ---- Режим --check: что отвечает CUB (ничего не отправляется и не запоминается)
 if (( CHECK )); then
@@ -1665,6 +1777,7 @@ exec 9>"$STATE_DIR/lock"
 flock -n 9 || { log "Другая проверка ещё идёт, пропускаю"; exit 0; }
 date +%s > "$STATE_DIR/last_run"
 [[ "${PAUSED:-0}" == 1 ]] && exit 0      # пауза из меню бота: ничего не проверяем, всё придёт после снятия паузы
+premiere_flush
 (( ${REL_ON:-0} == 1 )) && releases_run
 fetch; rc=$?
 if (( rc == 2 )); then
@@ -1732,6 +1845,194 @@ WORKER_EOF
     chmod 755 "${NOTIFY_WORKER}.new" && mv -f "${NOTIFY_WORKER}.new" "$NOTIFY_WORKER"
 }
 
+# Слушатель сокета Lampa (премьеры). Пишем во временный файл и переименовываем, как рабочий скрипт
+write_notify_ws() {
+    cat > "${NOTIFY_WS_PY}.new" <<'WS_EOF'
+#!/usr/bin/env python3
+# Lampa: слушает сокет Lampa (wss://зеркало CUB:8443). Когда сервер присылает сообщение «premiere» (тип и номер TMDB),
+# вызывает рабочий скрипт: lampa-notify.sh --premiere-one тип/номер (он делает карточку и шлёт её в Telegram).
+# Только стандартная библиотека Python 3. Токены в журнал не пишутся.
+import os, sys, ssl, socket, json, time, base64, struct, subprocess, random, signal
+
+MIRRORS = ["cub.best", "kurwa-bober.ninja", "nackhui.com"]   # зеркала сокета из кода Lampa
+PORT = 8443
+STATE = os.environ.get("STATE_DIR", "/var/lib/lampa-notify")
+LOG = os.environ.get("LOG", "/var/log/lampa-notify.log")
+SELF = os.environ.get("SELF", "/usr/local/sbin/lampa-notify.sh")
+TOKEN = os.environ.get("CUB_TOKEN", "")
+PROFILE = os.environ.get("CUB_PROFILE", "")
+UID = "tg%08x" % random.getrandbits(32)
+seen_methods = set()
+
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # дочерние запуски не остаются «зомби»
+
+
+def log(text):
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
+    except OSError:
+        pass
+
+
+def set_state(v):
+    try:
+        with open(os.path.join(STATE, "ws_state"), "w") as f:
+            f.write(v)
+    except OSError:
+        pass
+
+
+def send_frame(s, opcode, payload=b""):
+    n = len(payload)
+    hdr = bytes([0x80 | opcode])
+    if n < 126:
+        hdr += bytes([0x80 | n])
+    elif n < 65536:
+        hdr += bytes([0x80 | 126]) + struct.pack(">H", n)
+    else:
+        hdr += bytes([0x80 | 127]) + struct.pack(">Q", n)
+    mask = os.urandom(4)
+    s.sendall(hdr + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+
+def parse(buf):
+    """Один готовый кадр из начала buf: (fin, opcode, payload, сколько байт занял) или None, если данных ещё не хватает."""
+    if len(buf) < 2:
+        return None
+    b0, b1 = buf[0], buf[1]
+    n, i = b1 & 0x7F, 2
+    if n == 126:
+        if len(buf) < 4:
+            return None
+        n, i = struct.unpack(">H", bytes(buf[2:4]))[0], 4
+    elif n == 127:
+        if len(buf) < 10:
+            return None
+        n, i = struct.unpack(">Q", bytes(buf[2:10]))[0], 10
+    if b1 & 0x80:
+        raise OSError("сервер прислал кадр с маской")
+    if n > (1 << 22):
+        raise OSError("слишком большой кадр")
+    if len(buf) < i + n:
+        return None
+    return b0 & 0x80, b0 & 0x0F, bytes(buf[i:i + n]), i + n
+
+
+def connect(host):
+    raw = socket.create_connection((host, PORT), timeout=15)
+    s = ssl.create_default_context().wrap_socket(raw, server_hostname=host)
+    key = base64.b64encode(os.urandom(16)).decode()
+    s.sendall(("GET / HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (host, PORT, key)).encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        d = s.recv(4096)
+        if not d:
+            raise OSError("соединение закрыто при рукопожатии")
+        buf += d
+        if len(buf) > 65536:
+            raise OSError("слишком длинный ответ при рукопожатии")
+    head, _, rest = buf.partition(b"\r\n\r\n")
+    first = head.split(b"\r\n")[0].decode(errors="replace")
+    if " 101" not in first:
+        raise OSError("рукопожатие не принято: " + first[:80])
+    return s, rest
+
+
+def handle(text):
+    if text == "pong":
+        return
+    try:
+        m = json.loads(text)
+    except ValueError:
+        return
+    if not isinstance(m, dict):
+        return
+    meth = m.get("method")
+    if meth == "premiere":
+        d = m.get("data") if isinstance(m.get("data"), dict) else {}
+        typ, mid = str(d.get("type", "")), str(d.get("id", ""))
+        log("Сокет: premiere " + text[:300])
+        if typ in ("movie", "tv") and mid.isdigit() and len(mid) <= 10:
+            subprocess.Popen([SELF, "--premiere-one", typ + "/" + mid],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif meth not in seen_methods:
+        seen_methods.add(meth)
+        log("Сокет: получен метод %s (дальше такие не записываю)" % str(meth)[:40])
+
+
+def session(host):
+    s, rest = connect(host)
+    s.settimeout(5)
+    account = {"token": TOKEN}
+    if PROFILE:
+        account["profile"] = {"id": int(PROFILE) if PROFILE.isdigit() else PROFILE}
+    # так же, как приложение Lampa при подключении (premium не заявляем: у нас нет приложения)
+    send_frame(s, 1, json.dumps({"method": "start", "version": 2, "device_id": UID, "name": "Server - Telegram",
+                                 "account": account, "premium": 0, "terminal": ""}).encode())
+    set_state("1")
+    log("Сокет: подключён к " + host)
+    buf, frag = bytearray(rest), b""
+    last_ping = last_rx = time.time()
+    while True:
+        now = time.time()
+        if now - last_ping > 30:
+            send_frame(s, 1, b"ping")      # как у Lampa: текстовый ping раз в 30 секунд, сервер отвечает pong
+            last_ping = now
+        if now - last_rx > 100:
+            raise OSError("сервер не отвечает")
+        try:
+            d = s.recv(65536)
+            if d == b"":
+                raise OSError("соединение закрыто сервером")
+            buf += d
+            last_rx = time.time()
+        except socket.timeout:
+            pass
+        while True:
+            fr = parse(buf)
+            if fr is None:
+                break
+            fin, op, payload, used = fr
+            del buf[:used]
+            if op == 8:
+                raise OSError("сервер закрыл соединение")
+            if op == 9:
+                send_frame(s, 10, payload)
+                continue
+            if op == 10:
+                continue
+            frag = payload if op in (1, 2) else frag + payload
+            if fin:
+                handle(frag.decode("utf-8", "replace"))
+                frag = b""
+
+
+def main():
+    set_state("0")
+    i, delay = 0, 5
+    while True:
+        host = MIRRORS[i % len(MIRRORS)]
+        i += 1
+        t0 = time.time()
+        try:
+            session(host)
+        except Exception as e:
+            log("Сокет: %s: %s" % (host, str(e)[:120]))
+        set_state("0")
+        if time.time() - t0 > 60:
+            delay = 5
+        time.sleep(delay)
+        delay = min(delay * 2, 300)
+
+
+if __name__ == "__main__":
+    main()
+WS_EOF
+    chmod 755 "${NOTIFY_WS_PY}.new" && mv -f "${NOTIFY_WS_PY}.new" "$NOTIFY_WS_PY"
+}
+
 # Службы systemd: служба (одна проверка) и таймер (каждые NOTIFY_EVERY)
 write_notify_units() {
     cat > "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.service" <<EOF
@@ -1774,16 +2075,34 @@ Nice=10
 [Install]
 WantedBy=multi-user.target
 EOF
+    cat > "$NOTIFY_UNIT_DIR/${NOTIFY_WS_UNIT}.service" <<EOF
+[Unit]
+Description=Lampa: премьеры из сокета Lampa в Telegram
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${NOTIFY_WORKER} --premiere
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
 }
 
 # Удаление всего, что создаёт настройка (без вопросов; пакет jq отдельно: notify_offer_purge_pkgs)
 rm_notify() {
     echo "Удаление уведомлений Lampa в Telegram..."
     systemctl disable --now "${NOTIFY_BOT_UNIT}.service" &> /dev/null
+    systemctl disable --now "${NOTIFY_WS_UNIT}.service" &> /dev/null
     systemctl disable --now "${NOTIFY_UNIT}.timer" &> /dev/null
     systemctl stop "${NOTIFY_UNIT}.service" &> /dev/null
     rm -f "${NOTIFY_UNIT_DIR:?}/${NOTIFY_UNIT:?}.timer" "${NOTIFY_UNIT_DIR:?}/${NOTIFY_UNIT:?}.service" \
-          "${NOTIFY_UNIT_DIR:?}/${NOTIFY_BOT_UNIT:?}.service" "${NOTIFY_WORKER:?}" "${NOTIFY_WORKER:?}.new" "${NOTIFY_CONF:?}" "${NOTIFY_LOG:?}"
+          "${NOTIFY_UNIT_DIR:?}/${NOTIFY_BOT_UNIT:?}.service" "${NOTIFY_UNIT_DIR:?}/${NOTIFY_WS_UNIT:?}.service" \
+          "${NOTIFY_WORKER:?}" "${NOTIFY_WORKER:?}.new" "${NOTIFY_WS_PY:?}" "${NOTIFY_WS_PY:?}.new" "${NOTIFY_CONF:?}" "${NOTIFY_LOG:?}"
     rm -rf "$NOTIFY_STATE_DIR"
     systemctl daemon-reload &> /dev/null
 }
@@ -1835,11 +2154,13 @@ notify_setup() {
     echo "Включаю уведомления..."
     # остальные настройки (релизы, минимум качества, тихий режим, пауза, ключ TMDB) при повторной настройке сохраняются
     N_REL_ON=$(notify_conf_get REL_ON 0); N_REL_MIN=$(notify_conf_get REL_MIN webdl); N_QUIET=$(notify_conf_get QUIET 0)
-    N_PAUSED=$(notify_conf_get PAUSED 0)
+    N_PAUSED=$(notify_conf_get PAUSED 0); N_PREM_ON=$(notify_conf_get PREM_ON 1)
     systemctl disable --now "${NOTIFY_BOT_UNIT}.service" &> /dev/null
+    systemctl disable --now "${NOTIFY_WS_UNIT}.service" &> /dev/null
     systemctl disable --now "${NOTIFY_UNIT}.timer" &> /dev/null
     rm -rf "$NOTIFY_STATE_DIR"; mkdir -p "$NOTIFY_STATE_DIR"
     write_notify_conf "$NOTIFY_CONF"
+    write_notify_ws
     write_notify_units
     systemctl daemon-reload
     systemctl enable --now "${NOTIFY_UNIT}.timer" > /dev/null 2>&1 || { echo "❌ Не удалось запустить таймер ${NOTIFY_UNIT}.timer."; return 1; }
@@ -1849,11 +2170,13 @@ notify_setup() {
     echo ""
     notify_log_since "$before"
     systemctl enable --now "${NOTIFY_BOT_UNIT}.service" > /dev/null 2>&1 || echo "⚠️ Не удалось запустить службу меню бота ${NOTIFY_BOT_UNIT}.service: уведомления работают, но кнопок в Telegram не будет."
+    systemctl enable --now "${NOTIFY_WS_UNIT}.service" > /dev/null 2>&1 || echo "⚠️ Не удалось запустить службу премьер ${NOTIFY_WS_UNIT}.service: колокольчик работает, но премьеры Lampa приходить не будут."
     echo ""
     echo "✅ Готово. В Telegram должно прийти сообщение «уведомления подключены», пример последнего уведомления и кнопки меню."
     echo "   Меню и настройки бота: кнопки внизу экрана Telegram (значок из четырёх квадратов рядом со скрепкой)."
     echo "   Дальше скрипт проверяет колокольчик раз в ${NOTIFY_EVERY_TXT} и присылает только новое."
     echo "   Уведомления о новых фильмах включаются в боте: ⚙️ Настройки → 🎬 Релизы фильмов (там же ключ TMDB, минимум качества, пауза и тихий режим)."
+    echo "   Премьеры Lampa (то, что на вкладке «Lampa» в колокольчике) приходят сразу, их можно выключить там же: ⭐ Премьеры Lampa. Название и постер берутся с TMDB: нужен ключ TMDB."
     echo "   Посмотреть состояние: пункт 2 этого меню."
     return 0
 }
@@ -1878,6 +2201,9 @@ notify_status() {
     else
         echo "Релизы фильмов: выключены (включить: в боте ⚙️ Настройки → 🎬 Релизы фильмов)"
     fi
+    local np=0
+    [[ -f "$NOTIFY_STATE_DIR/prem_seen" ]] && np=$(wc -l < "$NOTIFY_STATE_DIR/prem_seen")
+    echo "Премьеры Lampa (сокет): $( [[ "$(notify_conf_get PREM_ON 1)" == 1 ]] && echo включены || echo выключены ); служба: $(systemctl is-active "${NOTIFY_WS_UNIT}.service" 2>/dev/null); подключение к сокету: $( [[ "$(cat "$NOTIFY_STATE_DIR/ws_state" 2>/dev/null)" == 1 ]] && echo есть || echo нет ); отправлено: ${np}"
     [[ -f "$NOTIFY_STATE_DIR/auth_fail" ]] && echo "⚠️ CUB отказывает во входе (подряд: $(cat "$NOTIFY_STATE_DIR/auth_fail")). Если не пройдёт само, повторите настройку (пункт 1)."
     echo ""
     echo "Последние строки журнала (${NOTIFY_LOG}):"
@@ -1913,15 +2239,22 @@ notify_menu() {
     local c
     # Рабочий скрипт обновляем до версии этого lampa.sh (чтобы новые возможности работали без повторной настройки)
     if [[ -f "$NOTIFY_WORKER" ]]; then
+        command -v python3 > /dev/null 2>&1 || ensure_notify_deps > /dev/null 2>&1
         write_notify_worker
-        if [[ ! -f "$NOTIFY_UNIT_DIR/${NOTIFY_BOT_UNIT}.service" ]]; then
-            # настройка сделана старой версией: добавляем службу меню бота (язык по умолчанию русский)
+        write_notify_ws
+        local u
+        if [[ ! -f "$NOTIFY_UNIT_DIR/${NOTIFY_BOT_UNIT}.service" || ! -f "$NOTIFY_UNIT_DIR/${NOTIFY_WS_UNIT}.service" ]]; then
+            # настройка сделана старой версией: добавляем недостающие службы (бот меню, сокет премьер)
             write_notify_units
             systemctl daemon-reload
-            systemctl enable --now "${NOTIFY_BOT_UNIT}.service" > /dev/null 2>&1
-        elif systemctl is-active --quiet "${NOTIFY_BOT_UNIT}.service"; then
-            systemctl restart "${NOTIFY_BOT_UNIT}.service" > /dev/null 2>&1   # чтобы служба взяла свежий код
         fi
+        for u in "$NOTIFY_BOT_UNIT" "$NOTIFY_WS_UNIT"; do
+            if systemctl is-active --quiet "${u}.service"; then
+                systemctl restart "${u}.service" > /dev/null 2>&1   # чтобы служба взяла свежий код
+            else
+                systemctl enable --now "${u}.service" > /dev/null 2>&1
+            fi
+        done
     fi
     while true; do
         echo ""
