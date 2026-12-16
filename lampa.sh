@@ -1369,7 +1369,7 @@ api() {   # api метод [аргументы curl]
 }
 menu_kb() {
     jq -nc --argjson L "$LJSON" '{keyboard: [[{text: $L.btn_last}, {text: $L.btn_rel}], [{text: $L.btn_status}, {text: $L.btn_check}], [{text: $L.btn_settings}]],
-        resize_keyboard: true, is_persistent: true}'
+        resize_keyboard: true}'
 }
 bot_send() {   # bot_send текст [клавиатура JSON]
     local a=(-d "chat_id=${TG_CHAT}" --data-urlencode "text=$1")
@@ -1525,9 +1525,9 @@ bot_main() {
         off=0; [[ "$mx" =~ ^[0-9]+$ ]] && off=$(( mx + 1 ))
         echo "$off" > "$STATE_DIR/bot_offset"
     fi
-    # меню: при первом запуске и при смене языка
-    if [[ "$(cat "$STATE_DIR/bot_menu_lang" 2>/dev/null)" != "$LANG_UI" ]]; then
-        bot_send "$(t menu_ready)" "$(menu_kb)" && echo "$LANG_UI" > "$STATE_DIR/bot_menu_lang"
+    # меню: при первом запуске, при смене языка и после смены вида меню (метка :2)
+    if [[ "$(cat "$STATE_DIR/bot_menu_lang" 2>/dev/null)" != "${LANG_UI}:2" ]]; then
+        bot_send "$(t menu_ready)" "$(menu_kb)" && echo "${LANG_UI}:2" > "$STATE_DIR/bot_menu_lang"
     fi
     while true; do
         load_conf; set_minlvl
