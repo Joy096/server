@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Получаем реальный путь к скрипту:
+# Получаем реальный путь к скрипту
 SCRIPT_PATH=$(realpath "$0")
 
 # Удаляем скрипт после завершения
@@ -885,7 +885,7 @@ notify_cub_paste() {
 }
 
 # Файл настроек: write_notify_conf путь. Значения берутся из N_*, по умолчанию: русский, релизы выключены, минимум WEB-DL,
-# без тихого режима и паузы, без ключа TMDB. LANG_UI: ru или uk (язык сообщений бота). REL_MIN: webrip, webdl, bluray, 4k.
+# без тихого режима и паузы, без ключа TMDB. LANG_UI: ru или uk (язык сообщений бота). REL_MIN: webdl (по умолчанию), bluray, 4k.
 write_notify_conf() {
     ( umask 077
       printf 'TG_TOKEN=%q\nTG_CHAT=%q\nCUB_TOKEN=%q\nCUB_PROFILE=%q\nREL_ON=%q\nLANG_UI=%q\nREL_MIN=%q\nQUIET=%q\nPAUSED=%q\nTMDB_KEY=%q\n' \
@@ -919,7 +919,7 @@ notify_rel_on() {
 # Минимальное качество релизов словами и состояние ключа TMDB (для экрана)
 notify_rel_min_label() {
     case "$(notify_conf_get REL_MIN webdl)" in
-        webrip) echo "WEBRip" ;; bluray) echo "BluRay" ;; 4k) echo "4K" ;; *) echo "WEB-DL" ;;
+        bluray) echo "BluRay" ;; 4k) echo "4K" ;; *) echo "WEB-DL" ;;
     esac
 }
 notify_tmdb_state() { if [[ -n "$(notify_conf_get TMDB_KEY "")" ]]; then echo "задан"; else echo "не задан"; fi; }
@@ -1156,7 +1156,6 @@ MINLVL=2; MINLABEL="WEB-DL"
 jqr() { jq --argjson minlvl "$MINLVL" "$@"; }
 set_minlvl() {
     case "${REL_MIN:-webdl}" in
-        webrip) MINLVL=1; MINLABEL="WEBRip" ;;
         bluray) MINLVL=3; MINLABEL="BluRay" ;;
         4k) MINLVL=4; MINLABEL="4K" ;;
         *) MINLVL=2; MINLABEL="WEB-DL" ;;
@@ -1325,7 +1324,7 @@ settings_kb() {
       {inline_keyboard: [
         [{text: (ck($lang == "ru") + "Русский"), callback_data: "lang:ru"}, {text: (ck($lang == "uk") + "Українська"), callback_data: "lang:uk"}],
         [{text: ($L.s_rel + " " + sw($rel)), callback_data: ("rel:" + flip($rel))}],
-        [{text: (ck($min == "webrip") + "WEBRip"), callback_data: "min:webrip"}, {text: (ck($min == "webdl") + "WEB-DL"), callback_data: "min:webdl"},
+        [{text: (ck($min == "webdl" or ($min != "bluray" and $min != "4k")) + "WEB-DL"), callback_data: "min:webdl"},
          {text: (ck($min == "bluray") + "BluRay"), callback_data: "min:bluray"}, {text: (ck($min == "4k") + "4K"), callback_data: "min:4k"}],
         [{text: ($L.s_quiet + " " + sw($q)), callback_data: ("quiet:" + flip($q))}],
         [{text: ($L.s_pause + " " + sw($p)), callback_data: ("pause:" + flip($p))}]
@@ -1357,7 +1356,7 @@ bot_callback() {   # bot_callback id_запроса данные id_сообще
     case "$k" in
         lang) if [[ "$v" == ru || "$v" == uk ]]; then conf_set LANG_UI "$v"; langchg=1; fi ;;
         rel) if [[ "$v" == 0 || "$v" == 1 ]]; then conf_set REL_ON "$v"; rm -f "$RSEEN"; relchg=1; fi ;;
-        min) case "$v" in webrip|webdl|bluray|4k) conf_set REL_MIN "$v"; rm -f "$RSEEN"; relchg=1 ;; esac ;;
+        min) case "$v" in webdl|bluray|4k) conf_set REL_MIN "$v"; rm -f "$RSEEN"; relchg=1 ;; esac ;;
         quiet) [[ "$v" == 0 || "$v" == 1 ]] && conf_set QUIET "$v" ;;
         pause) if [[ "$v" == 0 || "$v" == 1 ]]; then conf_set PAUSED "$v"; [[ "$v" == 0 ]] && resume=1; fi ;;
     esac
@@ -1579,11 +1578,25 @@ rm -f "$STATE_DIR/auth_fail" "$STATE_DIR/auth_alerted"
 
 mapfile -t ITEMS < <(jq -c '[.notice[]?] | sort_by(.time // 0) | .[]' "$BODY" 2>/dev/null)
 keyof() { printf '%s' "$1" | sha1sum | cut -d' ' -f1; }
+# Ключ «по смыслу»: тип, фильм (id или название), сезон и серия, качество, комментарий. Без времени и озвучки: если CUB
+# заново выдал то же уведомление (другое время или состав данных), второй раз оно в Telegram не придёт.
+# Старый ключ (sha1 всей записи) тоже хранится в seen, поэтому после обновления ранее отправленное не придёт снова.
+skeyof() {
+    local j
+    j=$(jq -c "$JQ_DEFS"'dd as $d | ($d.card // {}) as $c
+        | [($d.type // ""), ($c.id // $c.title // $c.name // $c.original_title // ""),
+           (try (($c.seasons | keys_unsorted | .[-1]) as $s | [$s, $c.seasons[$s]]) catch ""),
+           ($c.quality // ""), ($d.comment // ""), ($d.from // "")]' <<< "$1" 2>/dev/null) || j="$1"
+    printf 's:%s' "$(printf '%s' "$j" | sha1sum | cut -d' ' -f1)"
+}
+# Запись уже отправлена? (по старому или по смысловому ключу)
+seen_item() { grep -qxF "$1" "$SEEN" || grep -qxF "$2" "$SEEN"; }
+mark_item() { printf '%s\n%s\n' "$1" "$2" >> "$SEEN"; }
 
 # Первый запуск: всё, что уже есть в колокольчике, считаем прочитанным, чтобы не завалить Telegram старым
 if [[ ! -f "$SEEN" ]]; then
     : > "$SEEN"
-    for it in "${ITEMS[@]}"; do keyof "$it" >> "$SEEN"; done
+    for it in "${ITEMS[@]}"; do mark_item "$(keyof "$it")" "$(skeyof "$it")"; done
     log "Первый запуск: ${#ITEMS[@]} старых уведомлений пропущено, дальше буду присылать только новые"
     tg "$(printf "$(t conn_bell)" "${#ITEMS[@]}")" || log "Telegram не принял сообщение о подключении"
     if (( ${#ITEMS[@]} > 0 )); then
@@ -1594,11 +1607,13 @@ fi
 
 sent=0; skipped=0
 for it in "${ITEMS[@]}"; do
-    k=$(keyof "$it")
-    grep -qxF "$k" "$SEEN" && continue
-    if (( sent >= MAX_SEND )); then echo "$k" >> "$SEEN"; skipped=$((skipped + 1)); continue; fi
+    k=$(keyof "$it"); k2=$(skeyof "$it")
+    seen_item "$k" "$k2" && continue
+    if (( sent >= MAX_SEND )); then mark_item "$k" "$k2"; skipped=$((skipped + 1)); continue; fi
     if send_item "$it"; then
-        echo "$k" >> "$SEEN"; sent=$((sent + 1))
+        mark_item "$k" "$k2"; sent=$((sent + 1))
+        # сама запись в журнал: если снова придёт дубль, по ней видно, чем он отличается (в ней нет токенов и паролей)
+        log "Отправлено: $(printf '%s' "$it" | cut -c1-400)"
     else
         log "Telegram не принял сообщение, повторю при следующей проверке"
         break
@@ -1606,7 +1621,7 @@ for it in "${ITEMS[@]}"; do
 done
 (( skipped )) && tg "$(printf "$(t more_bell)" "$skipped")"
 (( sent + skipped )) && log "Отправлено в Telegram: ${sent}$( (( skipped )) && echo ", ещё ${skipped} одной строкой")"
-[[ $(wc -l < "$SEEN") -gt 3000 ]] && tail -n 2000 "$SEEN" > "${SEEN}.tmp" && cat "${SEEN}.tmp" > "$SEEN" && rm -f "${SEEN}.tmp"
+[[ $(wc -l < "$SEEN") -gt 6000 ]] && tail -n 4000 "$SEEN" > "${SEEN}.tmp" && cat "${SEEN}.tmp" > "$SEEN" && rm -f "${SEEN}.tmp"
 exit 0
 WORKER_EOF
     chmod 755 "${NOTIFY_WORKER}.new" && mv -f "${NOTIFY_WORKER}.new" "$NOTIFY_WORKER"
@@ -1811,7 +1826,7 @@ notify_rel_toggle() {
     echo ""
     echo "Релизы фильмов: когда в разделе Lampa «Релизы» (цифровые релизы) фильм появляется в качестве WEB-DL или выше"
     echo "(WEB-DL, BDRip, BluRay, Remux, 4K), вы получите уведомление с постером, качеством, рейтингом и ссылкой на трейлер."
-    echo "WEBRip и TS не считаются (минимум качества меняется кнопками бота: ⚙️ Настройки). Каждый фильм приходит один раз,"
+    echo "WEBRip, TS и CAM не считаются (минимум качества меняется кнопками бота: ⚙️ Настройки: WEB-DL, BluRay или 4K). Каждый фильм приходит один раз,"
     echo "а фильм, который сначала был TS, а потом стал WEB-DL, придёт в тот момент, когда стал WEB-DL."
     echo "Что уже есть в хорошем качестве сейчас, будет пропущено."
     if [[ -z "$(notify_conf_get TMDB_KEY "")" ]]; then
