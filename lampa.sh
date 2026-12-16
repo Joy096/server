@@ -21,6 +21,17 @@ TARGET_BRANCH="main" # Ветка репозитория Lampa, из котор�
 # URL скрипта установки Torrserver
 TORRSERVER_SCRIPT_URL="https://raw.githubusercontent.com/Joy096/server/refs/heads/main/torrserver.sh"
 
+# Уведомления из колокольчика Lampa (аккаунт CUB) в Telegram
+NOTIFY_CONF="/etc/lampa-notify.conf"                 # настройки: бот Telegram и токен CUB (права 600)
+NOTIFY_WORKER="/usr/local/sbin/lampa-notify.sh"      # рабочий скрипт: создаётся на сервере при настройке
+NOTIFY_STATE_DIR="/var/lib/lampa-notify"             # что уже отправлено (seen) и рабочее зеркало CUB (domain)
+NOTIFY_LOG="/var/log/lampa-notify.log"
+NOTIFY_UNIT_DIR="/etc/systemd/system"
+NOTIFY_STATE_FILE="/etc/lampa-notify.state"          # NOTIFY_PKGS=: пакет jq, если его поставил этот скрипт (отдельно от учёта Lampa)
+NOTIFY_UNIT="lampa-notify"                           # службы lampa-notify.service и lampa-notify.timer
+NOTIFY_EVERY="10min"                                 # как часто проверять колокольчик (для systemd)
+NOTIFY_EVERY_TXT="10 минут"                          # то же словами, для сообщений на экране
+
 # Проверка запуска от root
 if [[ $EUID -ne 0 ]]; then
     echo "❌ Ошибка: Этот скрипт должен выполняться от root!"
@@ -46,6 +57,13 @@ ask_no() {
     local a
     read -rp "$1 [y/N, Enter = N (нет)]: " a
     [[ "$a" =~ ^[YyДд]$ ]]
+}
+
+# Вопрос с ответом Y/n (Enter = да)
+ask_yes() {
+    local a
+    read -rp "$1 [Y/n, Enter = Y (да)]: " a
+    [[ ! "$a" =~ ^[NnНн]$ ]]
 }
 
 # Порт, на котором Lampa слушает в nginx (пусто, если конфига нет)
@@ -426,7 +444,7 @@ uninstall_lampa_internal() {
 
 # Удаление из меню: всё сразу или по компонентам
 uninstall_lampa() {
-    local has_site=0 has_files=0 has_cron=0 has_ufw=0 has_nginx=0 pkgs="" pkg ports port others sc
+    local has_site=0 has_files=0 has_cron=0 has_ufw=0 has_nginx=0 has_notify=0 pkgs="" pkg ports port others sc
     echo ""
     echo "Удаление Lampa"
     [[ -f "$NGINX_CONF_FILE" || -L "$NGINX_SITES_ENABLED/$NGINX_CONF_NAME" ]] && has_site=1
@@ -434,12 +452,13 @@ uninstall_lampa() {
     if crontab -l 2>/dev/null | grep -q "$CRON_MARKER" || [[ -f "$LOG_FILE" || -f "$LAMPA_UPDATER" ]]; then has_cron=1; fi
     ports=$(lampa_ufw_ports | tr '\n' ' '); ports="${ports% }"
     [[ -n "$ports" ]] && has_ufw=1
+    notify_installed && has_notify=1
     for pkg in $PKGS_ADDED; do
         pkg_installed "$pkg" || continue
         if [[ "$pkg" == "nginx" ]]; then has_nginx=1; else pkgs="${pkgs:+$pkgs }$pkg"; fi
     done
 
-    if (( has_site + has_files + has_cron + has_ufw + has_nginx == 0 )) && [[ -z "$pkgs" ]]; then
+    if (( has_site + has_files + has_cron + has_ufw + has_nginx + has_notify == 0 )) && [[ -z "$pkgs" ]]; then
         echo "ℹ️ Удалять нечего: Lampa не установлена."
         rm -f "$STATE_FILE"
         return 0
@@ -451,6 +470,7 @@ uninstall_lampa() {
     (( has_files )) && echo "  • файлы Lampa: ${INSTALL_DIR} и клон репозитория ${SOURCE_DIR}"
     (( has_cron ))  && echo "  • автообновление: задача cron (ежедневно в 3:00), скрипт ${LAMPA_UPDATER} и журнал ${LOG_FILE}"
     (( has_ufw ))   && echo "  • правило UFW (Lampa HTTP): порт ${ports}"
+    (( has_notify )) && echo "  • уведомления Lampa в Telegram: служба ${NOTIFY_UNIT}, скрипт ${NOTIFY_WORKER}, настройки ${NOTIFY_CONF} (бот и вход в CUB)"
     (( has_nginx )) && echo "  • пакет nginx (поставлен скриптом при установке Lampa)"
     [[ -n "$pkgs" ]] && echo "  • другие пакеты, поставленные скриптом: ${pkgs}"
     if (( has_nginx )); then
@@ -471,14 +491,15 @@ uninstall_lampa() {
     echo "0. Отмена"
     read -rp "Выберите [0-2]: " sc
 
-    local d_site=0 d_files=0 d_cron=0 d_ufw=0 d_nginx=0 d_pkg=0
+    local d_site=0 d_files=0 d_cron=0 d_ufw=0 d_nginx=0 d_pkg=0 d_notify=0
     case "$sc" in
-        1) d_site=$has_site; d_files=$has_files; d_cron=$has_cron; d_ufw=$has_ufw; d_nginx=$has_nginx; [[ -n "$pkgs" ]] && d_pkg=1 ;;
+        1) d_site=$has_site; d_files=$has_files; d_cron=$has_cron; d_ufw=$has_ufw; d_nginx=$has_nginx; d_notify=$has_notify; [[ -n "$pkgs" ]] && d_pkg=1 ;;
         2)
             (( has_site ))  && ask_no "Удалить сайт Lampa из nginx?" && d_site=1
             (( has_files )) && ask_no "Удалить файлы Lampa (${INSTALL_DIR} и ${SOURCE_DIR})?" && d_files=1
             (( has_cron ))  && ask_no "Удалить автообновление (cron, скрипт и журнал)?" && d_cron=1
             (( has_ufw ))   && ask_no "Удалить правило UFW (порт ${ports})?" && d_ufw=1
+            (( has_notify )) && ask_no "Удалить уведомления Lampa в Telegram (служба, бот и вход в CUB)?" && d_notify=1
             (( has_nginx )) && ask_no "Удалить пакет nginx?" && d_nginx=1
             [[ -n "$pkgs" ]] && ask_no "Удалить пакеты (${pkgs})?" && d_pkg=1
             ;;
@@ -489,7 +510,7 @@ uninstall_lampa() {
     local extra=()
     if (( d_nginx && has_site && !d_site )); then d_site=1; extra+=("сайт Lampa в nginx (он работает только на пакете nginx)"); fi
 
-    if (( d_site + d_files + d_cron + d_ufw + d_nginx + d_pkg == 0 )); then echo "Ничего не выбрано."; return 0; fi
+    if (( d_site + d_files + d_cron + d_ufw + d_nginx + d_pkg + d_notify == 0 )); then echo "Ничего не выбрано."; return 0; fi
 
     echo ""
     echo "Будет удалено:"
@@ -497,6 +518,7 @@ uninstall_lampa() {
     (( d_files )) && echo "  ✗ файлы Lampa и клон репозитория"
     (( d_cron ))  && echo "  ✗ автообновление (cron, скрипт и журнал)"
     (( d_ufw ))   && echo "  ✗ правило UFW (порт ${ports})"
+    (( d_notify )) && echo "  ✗ уведомления Lampa в Telegram (служба, скрипт, настройки)"
     (( d_nginx )) && echo "  ✗ пакет nginx (с проверкой, не нужен ли он другим программам)"
     (( d_pkg ))   && echo "  ✗ пакеты: ${pkgs}"
     if (( ${#extra[@]} )); then
@@ -507,6 +529,7 @@ uninstall_lampa() {
     ask_no "Подтвердите удаление" || { echo "Отменено."; return 0; }
 
     (( d_cron ))  && rm_lampa_cron
+    (( d_notify )) && { echo ""; rm_notify; notify_offer_purge_pkgs; }
     (( d_site ))  && { if (( d_nginx )); then rm_lampa_site no_reload; else rm_lampa_site; fi; }
     (( d_files )) && rm_lampa_files
     (( d_ufw ))   && rm_lampa_ufw
@@ -583,6 +606,500 @@ show_address() {
     fi
 }
 
+# ==================== Уведомления Lampa в Telegram ====================
+# Уведомления колокольчика (новые серии, качество, ответы, советы друзей) лежат в аккаунте CUB.
+# Сервер раз в NOTIFY_EVERY спрашивает их у CUB тем же запросом, что и Lampa на ТВ, и шлёт новое в Telegram.
+
+notify_installed() {
+    [[ -f "$NOTIFY_CONF" || -f "$NOTIFY_WORKER" || -f "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.timer" || -f "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.service" ]]
+}
+
+# Нужны jq и curl. Если jq поставил этот скрипт, запоминаем (чтобы предложить убрать при удалении).
+ensure_notify_deps() {
+    local pkg need=()
+    for pkg in jq curl ca-certificates; do
+        pkg_installed "$pkg" || need+=("$pkg")
+    done
+    (( ${#need[@]} == 0 )) && return 0
+    echo "Установка пакетов: ${need[*]}..."
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update > /dev/null 2>&1
+    apt-get install -y "${need[@]}" > /dev/null 2>&1 || { echo "❌ Не удалось установить пакеты: ${need[*]}."; return 1; }
+    if [[ " ${need[*]} " == *" jq "* ]] && pkg_installed jq; then
+        echo "NOTIFY_PKGS=jq" > "$NOTIFY_STATE_FILE"
+        chmod 600 "$NOTIFY_STATE_FILE"
+    fi
+    return 0
+}
+
+# Пакет jq: предлагаем убрать, только если его поставил этот скрипт (он может быть нужен другим программам)
+notify_offer_purge_pkgs() {
+    local NOTIFY_PKGS=""
+    [[ -f "$NOTIFY_STATE_FILE" ]] && source "$NOTIFY_STATE_FILE"
+    if [[ " $NOTIFY_PKGS " == *" jq "* ]] && pkg_installed jq; then
+        echo "ℹ️ Пакет jq поставил скрипт уведомлений. Он может быть нужен и другим программам на сервере."
+        ask_no "Удалить пакет jq?" && apt-get purge -y jq > /dev/null 2>&1 && echo "✅ Пакет jq удалён."
+    fi
+    rm -f "$NOTIFY_STATE_FILE"
+}
+
+# Отправка в Telegram: notify_tg_send токен чат текст
+notify_tg_send() {
+    local r
+    r=$(curl -s --max-time 20 -X POST "https://api.telegram.org/bot${1}/sendMessage" \
+        -d "chat_id=${2}" --data-urlencode "text=$3" 2>/dev/null </dev/null)
+    [[ "$r" == *'"ok":true'* ]]
+}
+
+# Шаги 1-3: свой бот. Заполняет N_TG_TOKEN и N_TG_CHAT. Возврат 1 = отмена или ошибка.
+notify_ask_bot() {
+    N_TG_TOKEN=""; N_TG_CHAT=""
+    local info="" attempt bot_user ups
+    echo ""
+    echo "━━━ Шаг 1 из 4. Создайте отдельного бота и скопируйте токен ━━━"
+    echo "  1) Откройте Telegram (на телефоне или на компьютере)."
+    echo "  2) В строке поиска вверху введите  @BotFather  и откройте чат с ним (рядом с названием синяя галочка)."
+    echo "  3) Нажмите «Запустить» (Start) и отправьте ему сообщение:  /newbot"
+    echo "  4) Он спросит имя бота: напишите любое, например  Lampa серии"
+    echo "  5) Затем username (адрес) бота: уникальный, должен заканчиваться на bot, например  vitalii_lampa_bot"
+    echo "     (если занят, добавьте цифры)"
+    echo "  6) BotFather пришлёт сообщение «Done! Congratulations...». В нём под строкой"
+    echo "     «Use this token to access the HTTP API:» будет токен вида  123456789:AAH-xxxxxxxxxxxx"
+    echo "     Нажмите на него (он скопируется) или выделите и скопируйте."
+    echo "  Токен никому не показывайте: с ним можно управлять вашим ботом."
+    echo ""
+    for attempt in 1 2 3; do
+        read -rp "Вставьте токен бота (Enter без текста = отмена): " N_TG_TOKEN || return 1
+        N_TG_TOKEN="${N_TG_TOKEN// /}"
+        [[ -z "$N_TG_TOKEN" ]] && { echo "Отменено."; return 1; }
+        info=$(curl -s --max-time 15 "https://api.telegram.org/bot${N_TG_TOKEN}/getMe" 2>/dev/null)
+        if jq -e '.ok == true' >/dev/null 2>&1 <<< "$info"; then
+            bot_user=$(jq -r '.result.username' <<< "$info")
+            echo "✅ Токен принят. Бот: @${bot_user}"
+            break
+        fi
+        echo "❌ Токен не подошёл (попытка ${attempt}/3). Проверьте, что скопировали его целиком, вместе с двоеточием."
+        N_TG_TOKEN=""
+    done
+    [[ -z "$N_TG_TOKEN" ]] && return 1
+
+    echo ""
+    echo "━━━ Шаг 2 из 4. Напишите своему боту ━━━"
+    echo "  Бот не может написать вам первым, поэтому сначала вы пишете ему:"
+    echo "  1) Откройте вашего бота: нажмите ссылку  t.me/${bot_user}  (или найдите @${bot_user} в поиске Telegram)."
+    echo "  2) Нажмите «Запустить» (Start) и отправьте любое сообщение, например:  привет"
+    read -rp "Готово? Нажмите Enter: " _ || return 1
+
+    echo ""
+    echo "━━━ Шаг 3 из 4. Проверка бота ━━━"
+    for attempt in 1 2 3; do
+        ups=$(curl -s --max-time 15 "https://api.telegram.org/bot${N_TG_TOKEN}/getUpdates" 2>/dev/null)
+        N_TG_CHAT=$(jq -r '[.result[]? | (.message.chat.id // empty)] | last // empty' <<< "$ups" 2>/dev/null)
+        [[ -n "$N_TG_CHAT" ]] && break
+        echo "⚠️ Ваше сообщение боту не найдено (попытка ${attempt}/3)."
+        echo "  Убедитесь, что вы написали именно ВАШЕМУ боту (@${bot_user}), а не BotFather."
+        read -rp "Напишите ему ещё раз, затем нажмите Enter (или введите chat id вручную): " N_TG_CHAT || return 1
+        [[ "$N_TG_CHAT" =~ ^-?[0-9]+$ ]] && break
+        N_TG_CHAT=""
+    done
+    if [[ -z "$N_TG_CHAT" ]]; then
+        echo "⚠️ Не удалось определить chat id."
+        echo "  Узнать его можно так: в Telegram откройте @userinfobot, нажмите Start: он пришлёт число Id."
+        read -rp "Введите chat id (Enter = отмена): " N_TG_CHAT || return 1
+        [[ "$N_TG_CHAT" =~ ^-?[0-9]+$ ]] || { echo "Отменено."; N_TG_CHAT=""; return 1; }
+    fi
+    echo "  Chat id: ${N_TG_CHAT}"
+    echo "  Отправляю тестовое сообщение..."
+    if notify_tg_send "$N_TG_TOKEN" "$N_TG_CHAT" "✅ Lampa: тест уведомлений. Если вы видите это сообщение, бот настроен верно."; then
+        if ask_yes "Сообщение пришло вам в Telegram?"; then
+            return 0
+        fi
+        echo "⚠️ Раз не пришло, настройка остановлена. Проверьте, что вы не заблокировали бота, и повторите."
+    else
+        echo "❌ Telegram отклонил отправку. Чаще всего причина в том, что вы не нажали Start у своего бота."
+    fi
+    return 1
+}
+
+# Шаг 4: вход в аккаунт CUB. Заполняет N_CUB_TOKEN и N_CUB_PROFILE. Возврат 1 = отмена.
+notify_ask_cub() {
+    N_CUB_TOKEN=""; N_CUB_PROFILE=""
+    local raw acc prof attempt port
+    echo ""
+    echo "━━━ Шаг 4 из 4. Вход в аккаунт CUB ━━━"
+    echo "  Уведомления лежат в вашем аккаунте CUB (там же закладки с сериалами)."
+    echo "  Скрипту нужна строка со входом: та же, что хранит Lampa на ТВ. Проще всего взять её в веб-версии Lampa на компьютере:"
+    port=$(lampa_port)
+    if [[ -n "$port" ]]; then
+        echo "  1) Откройте на компьютере вашу Lampa в браузере (адрес покажет пункт 3 главного меню, порт ${port})."
+    else
+        echo "  1) Откройте любую веб-версию Lampa в браузере на компьютере (подойдёт и ваша Lampa с этого сервера, если она установлена)."
+    fi
+    echo "  2) Войдите в тот же аккаунт CUB, что и на ТВ: Настройки → Аккаунт."
+    echo "  3) Нажмите F12 (Chrome, Edge), откройте вкладку Console («Консоль»), вставьте строку ниже и нажмите Enter:"
+    echo "         copy(localStorage.getItem('account'))"
+    echo "     (если браузер просит разрешить вставку, напечатайте  allow pasting  и нажмите Enter, потом вставьте строку снова)"
+    echo "  4) Строка скопируется в буфер обмена. Вставьте её здесь и нажмите Enter."
+    echo "     Ввод не виден на экране: это нормально, так задумано для защиты."
+    echo "  Строку никому не показывайте: с ней можно войти в ваш аккаунт CUB."
+    echo "  Она хранится только на этом сервере (${NOTIFY_CONF}, читать может только root)."
+    echo ""
+    for attempt in 1 2 3; do
+        read -rsp "Вставьте строку (Enter без текста = отмена): " raw || return 1
+        echo ""
+        raw="${raw#"${raw%%[![:space:]]*}"}"; raw="${raw%"${raw##*[![:space:]]}"}"
+        [[ -z "$raw" ]] && { echo "Отменено."; return 1; }
+        acc=$(jq -c 'if type=="string" then (fromjson? // .) else . end' <<< "$raw" 2>/dev/null)
+        N_CUB_TOKEN=""; prof=""
+        if [[ -n "$acc" ]]; then
+            N_CUB_TOKEN=$(jq -r 'if type=="object" then (.token // empty) else empty end' <<< "$acc" 2>/dev/null)
+            prof=$(jq -r 'if type=="object" then (.profile.id? // empty) else empty end' <<< "$acc" 2>/dev/null)
+        fi
+        if [[ -z "$N_CUB_TOKEN" && "$raw" =~ ^[A-Za-z0-9._~+/=-]{20,}$ ]]; then
+            # вставили один токен без остального: профиль спросим отдельно
+            N_CUB_TOKEN="$raw"
+            read -rp "Номер профиля CUB (Enter = без номера): " prof || return 1
+        fi
+        if [[ -n "$N_CUB_TOKEN" ]]; then
+            N_CUB_PROFILE="$prof"
+            echo "✅ Вход найден: токен ${N_CUB_TOKEN:0:4}... (длина ${#N_CUB_TOKEN}), профиль: ${N_CUB_PROFILE:-без номера}"
+            return 0
+        fi
+        echo "❌ В строке не нашёл токен (попытка ${attempt}/3). Скорее всего, вы не вошли в аккаунт CUB в этой Lampa, либо вставили не ту строку."
+        echo "   Строка должна начинаться с { и содержать слово token."
+    done
+    return 1
+}
+
+# Файл настроек: write_notify_conf путь
+write_notify_conf() {
+    ( umask 077
+      printf 'TG_TOKEN=%q\nTG_CHAT=%q\nCUB_TOKEN=%q\nCUB_PROFILE=%q\n' \
+          "$N_TG_TOKEN" "$N_TG_CHAT" "$N_CUB_TOKEN" "$N_CUB_PROFILE" > "$1" )
+    chmod 600 "$1"
+}
+
+# Рабочий скрипт: создаётся на сервере (из интернета не скачивается), его запускает таймер systemd
+write_notify_worker() {
+    cat > "$NOTIFY_WORKER" <<'WORKER_EOF'
+#!/bin/bash
+# Lampa: пересылает уведомления колокольчика (аккаунт CUB) в Telegram.
+# Запускает таймер systemd. Ключ --check: только показать ответ CUB, ничего не отправлять и не запоминать.
+CONF="${LAMPA_NOTIFY_CONF:-/etc/lampa-notify.conf}"
+STATE_DIR="${LAMPA_NOTIFY_STATE:-/var/lib/lampa-notify}"
+LOG="${LAMPA_NOTIFY_LOG:-/var/log/lampa-notify.log}"
+MIRRORS=(cub.best cub.black durex.monster cubnotrip.top)   # зеркала CUB (из кода Lampa)
+MAX_SEND=10          # больше за один раз не шлём, остальное одной строкой
+AUTH_ALERT_AFTER=3   # сколько проверок подряд CUB должен отказать, прежде чем написать в Telegram
+CHECK=0; [[ "$1" == "--check" ]] && CHECK=1
+source "$CONF" || exit 2
+mkdir -p "$STATE_DIR"
+SEEN="$STATE_DIR/seen"
+BODY=$(mktemp); trap 'rm -f "$BODY"' EXIT
+
+log() {
+    echo "$(date '+%F %T') $*" | tee -a "$LOG"
+    [[ -f "$LOG" && $(stat -c %s "$LOG") -gt 500000 ]] && tail -n 300 "$LOG" > "${LOG}.tmp" && cat "${LOG}.tmp" > "$LOG" && rm -f "${LOG}.tmp"
+}
+
+tg() {
+    local r
+    r=$(curl -s -m 20 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+        -d "chat_id=${TG_CHAT}" --data-urlencode "text=$1" 2>/dev/null </dev/null)
+    [[ "$r" == *'"ok":true'* ]]
+}
+
+# Запрос к CUB (тот же, что делает Lampa): api/notice/all с заголовками token и profile.
+# Результат в $BODY. Возврат: 0 = получили; 2 = CUB не принял токен; 1 = CUB недоступен.
+FETCH_CODE=""; FETCH_DOMAIN=""; AUTH_CODE=""; AUTH_DOMAIN=""
+fetch() {
+    local d code auth=0 tried=" " list=() hdr=()
+    hdr=(-H "token: $CUB_TOKEN")
+    [[ -n "$CUB_PROFILE" ]] && hdr+=(-H "profile: $CUB_PROFILE")
+    [[ -s "$STATE_DIR/domain" ]] && list+=("$(head -n1 "$STATE_DIR/domain")")
+    list+=("${MIRRORS[@]}")
+    for d in "${list[@]}"; do
+        [[ "$tried" == *" $d "* ]] && continue
+        tried+="$d "
+        code=$(curl -s -m 25 -o "$BODY" -w '%{http_code}' "${hdr[@]}" \
+            "https://${d}/api/notice/all?with=friend_recommend" 2>/dev/null </dev/null)
+        FETCH_CODE="$code"; FETCH_DOMAIN="$d"
+        if [[ "$code" == 200 ]] && jq -e '.secuses == true' "$BODY" >/dev/null 2>&1; then
+            echo "$d" > "$STATE_DIR/domain"
+            return 0
+        fi
+        case "$code" in 200|401|403) auth=1; AUTH_CODE="$code"; AUTH_DOMAIN="$d" ;; esac
+    done
+    (( auth )) && return 2
+    return 1
+}
+
+# Как читать запись уведомления: data лежит строкой JSON (так её читает и сама Lampa)
+JQ_DEFS='def dd: (.data | if type=="string" then (fromjson? // {}) else (. // {}) end);'
+JQ_MSG='try (
+  dd as $d | ($d.card // {}) as $c
+  | ($c.title // $c.name // $c.original_title // $c.original_name // "") as $t
+  | (if $t != "" then ": " + ($t|tostring) else "" end) as $tt
+  | (if (($d.comment // "")|tostring) != "" then "\n" + (($d.from // "")|tostring) + ": " + ($d.comment|tostring) else "" end) as $cm
+  | if $d.type == "discuss_reply" then "💬 Ответ в обсуждении" + $tt + $cm
+    elif $d.type == "friend_recommend" then "👍 Совет друга" + $tt + $cm
+    elif (($c.seasons | type) == "object") and (($c.seasons | length) > 0) then
+      ($c.seasons | keys_unsorted | .[-1]) as $s
+      | "📺 Новая серия" + $tt + "\nСезон " + $s + ", серия " + ($c.seasons[$s] | tostring)
+        + (if (($d.voice // "")|tostring) != "" then "\nОзвучка: " + ($d.voice|tostring) else "" end)
+    elif (($c.quality // "")|tostring) != "" then "🎞 Новое качество" + $tt + "\nКачество: " + ($c.quality|tostring)
+    else "🔔 Уведомление Lampa" + $tt end
+) catch "🔔 Уведомление Lampa"'
+
+# ---- Режим --check: что отвечает CUB (ничего не отправляется и не запоминается)
+if (( CHECK )); then
+    fetch; rc=$?
+    if (( rc == 2 )); then
+        echo "❌ CUB не принял токен (ответ HTTP ${AUTH_CODE}, зеркало ${AUTH_DOMAIN}). Войдите в аккаунт CUB заново и повторите настройку."
+        exit 2
+    elif (( rc == 1 )); then
+        echo "❌ CUB не отвечает ни на одном зеркале (последний ответ HTTP ${FETCH_CODE:-нет})."
+        echo "   Бывает временно: попробуйте позже."
+        exit 1
+    fi
+    total=$(jq '[.notice[]?] | length' "$BODY" 2>/dev/null || echo 0)
+    eps=$(jq "$JQ_DEFS [.notice[]? | dd | select(try ((.card.seasons|type)==\"object\") catch false)] | length" "$BODY" 2>/dev/null || echo 0)
+    withvoice=$(jq "$JQ_DEFS [.notice[]? | dd | select(try ((.card.seasons|type)==\"object\") catch false) | select(try ((.voice // \"\") != \"\") catch false)] | length" "$BODY" 2>/dev/null || echo 0)
+    sample=$(jq -r "$JQ_DEFS [.notice[]?] | sort_by(.time // 0) | last | select(. != null) | ($JQ_MSG)" "$BODY" 2>/dev/null)
+    echo "✅ CUB ответил: ${FETCH_DOMAIN} (HTTP ${FETCH_CODE})"
+    echo "   Уведомлений в колокольчике: ${total}"
+    echo "   Из них о новых сериях: ${eps}, озвучка указана в: ${withvoice}"
+    if [[ -n "$sample" ]]; then
+        echo "   Последнее уведомление придёт в Telegram в таком виде:"
+        sed 's/^/     | /' <<< "$sample"
+    fi
+    exit 0
+fi
+
+# ---- Обычный запуск
+fetch; rc=$?
+if (( rc == 2 )); then
+    n=$(( $(cat "$STATE_DIR/auth_fail" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$STATE_DIR/auth_fail"
+    log "CUB не принял токен (HTTP ${AUTH_CODE}, зеркало ${AUTH_DOMAIN}), подряд: ${n}"
+    if (( n >= AUTH_ALERT_AFTER )) && [[ ! -f "$STATE_DIR/auth_alerted" ]]; then
+        tg "⚠️ Lampa: CUB перестал принимать вход в аккаунт. Уведомления о сериях не приходят. Запустите lampa.sh, пункт 5 (Уведомления в Telegram), пункт 1 и вставьте строку входа заново." && touch "$STATE_DIR/auth_alerted"
+    fi
+    exit 0
+elif (( rc == 1 )); then
+    log "CUB недоступен (последний ответ HTTP ${FETCH_CODE:-нет}), повторю при следующей проверке"
+    exit 0
+fi
+rm -f "$STATE_DIR/auth_fail" "$STATE_DIR/auth_alerted"
+
+mapfile -t ITEMS < <(jq -c '[.notice[]?] | sort_by(.time // 0) | .[]' "$BODY" 2>/dev/null)
+keyof() { printf '%s' "$1" | sha1sum | cut -d' ' -f1; }
+
+# Первый запуск: всё, что уже есть в колокольчике, считаем прочитанным, чтобы не завалить Telegram старым
+if [[ ! -f "$SEEN" ]]; then
+    : > "$SEEN"
+    for it in "${ITEMS[@]}"; do keyof "$it" >> "$SEEN"; done
+    log "Первый запуск: ${#ITEMS[@]} старых уведомлений пропущено, дальше буду присылать только новые"
+    tg "✅ Lampa: уведомления подключены. Старые уведомления (${#ITEMS[@]}) пропущены, дальше буду присылать только новые." || log "Telegram не принял сообщение о подключении"
+    exit 0
+fi
+
+sent=0; skipped=0
+for it in "${ITEMS[@]}"; do
+    k=$(keyof "$it")
+    grep -qxF "$k" "$SEEN" && continue
+    if (( sent >= MAX_SEND )); then echo "$k" >> "$SEEN"; skipped=$((skipped + 1)); continue; fi
+    msg=$(jq -r "$JQ_DEFS $JQ_MSG" <<< "$it" 2>/dev/null)
+    [[ -z "$msg" ]] && msg="🔔 Уведомление Lampa"
+    if tg "$msg"; then
+        echo "$k" >> "$SEEN"; sent=$((sent + 1))
+    else
+        log "Telegram не принял сообщение, повторю при следующей проверке"
+        break
+    fi
+done
+(( skipped )) && tg "🔔 Lampa: и ещё ${skipped} уведомлений, смотрите колокольчик в приложении."
+(( sent + skipped )) && log "Отправлено в Telegram: ${sent}$( (( skipped )) && echo ", ещё ${skipped} одной строкой")"
+[[ $(wc -l < "$SEEN") -gt 3000 ]] && tail -n 2000 "$SEEN" > "${SEEN}.tmp" && cat "${SEEN}.tmp" > "$SEEN" && rm -f "${SEEN}.tmp"
+exit 0
+WORKER_EOF
+    chmod 755 "$NOTIFY_WORKER"
+}
+
+# Службы systemd: служба (одна проверка) и таймер (каждые NOTIFY_EVERY)
+write_notify_units() {
+    cat > "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.service" <<EOF
+[Unit]
+Description=Lampa: уведомления CUB в Telegram
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${NOTIFY_WORKER}
+Nice=10
+EOF
+    cat > "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.timer" <<EOF
+[Unit]
+Description=Lampa: проверка уведомлений CUB раз в ${NOTIFY_EVERY_TXT}
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=${NOTIFY_EVERY}
+AccuracySec=30s
+Unit=${NOTIFY_UNIT}.service
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+# Удаление всего, что создаёт настройка (без вопросов; пакет jq отдельно: notify_offer_purge_pkgs)
+rm_notify() {
+    echo "Удаление уведомлений Lampa в Telegram..."
+    systemctl disable --now "${NOTIFY_UNIT}.timer" &> /dev/null
+    systemctl stop "${NOTIFY_UNIT}.service" &> /dev/null
+    rm -f "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.timer" "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.service" \
+          "$NOTIFY_WORKER" "$NOTIFY_CONF" "$NOTIFY_LOG"
+    rm -rf "$NOTIFY_STATE_DIR"
+    systemctl daemon-reload &> /dev/null
+}
+
+# Сколько строк сейчас в журнале и вывод только новых строк после этого числа
+notify_log_lines() { if [[ -f "$NOTIFY_LOG" ]]; then wc -l < "$NOTIFY_LOG"; else echo 0; fi; }
+notify_log_since() { tail -n +"$(( ${1:-0} + 1 ))" "$NOTIFY_LOG" 2>/dev/null; }
+
+# Пункт 1: настройка с нуля
+notify_setup() {
+    echo ""
+    echo "Уведомления Lampa в Telegram"
+    echo "Сервер раз в ${NOTIFY_EVERY_TXT} спрашивает у CUB ваши уведомления (те же, что в колокольчике Lampa) и присылает новые"
+    echo "в Telegram отдельным ботом. Работает и при выключенном ТВ. Понадобятся: Telegram и вход в аккаунт CUB в браузере."
+    if notify_installed; then
+        echo ""
+        echo "ℹ️ Уведомления уже настроены. Если продолжить, бот и вход в CUB нужно ввести заново."
+        ask_no "Настроить заново?" || { echo "Отменено."; return 0; }
+    fi
+    ensure_notify_deps || return 1
+    notify_ask_bot || { echo "Настройка остановлена, ничего не изменено."; return 1; }
+    notify_ask_cub || { echo "Настройка остановлена, ничего не изменено."; return 1; }
+
+    # Проверка на временных файлах: старые настройки не трогаем, пока новые не проверены
+    echo ""
+    echo "Проверяю вход в CUB..."
+    write_notify_worker || { echo "❌ Не удалось создать ${NOTIFY_WORKER}."; return 1; }
+    local tmpconf tmpstate rc
+    tmpconf=$(mktemp); tmpstate=$(mktemp -d)
+    write_notify_conf "$tmpconf"
+    LAMPA_NOTIFY_CONF="$tmpconf" LAMPA_NOTIFY_STATE="$tmpstate" LAMPA_NOTIFY_LOG=/dev/null "$NOTIFY_WORKER" --check
+    rc=$?
+    rm -rf "$tmpconf" "$tmpstate"
+    if (( rc == 2 )); then
+        echo "Настройка остановлена, ничего не изменено."
+        return 1
+    elif (( rc != 0 )); then
+        ask_no "Всё равно включить уведомления (CUB мог ответить временно)?" || { echo "Настройка остановлена, ничего не изменено."; return 1; }
+    fi
+
+    echo ""
+    echo "Включаю уведомления..."
+    systemctl disable --now "${NOTIFY_UNIT}.timer" &> /dev/null
+    rm -rf "$NOTIFY_STATE_DIR"; mkdir -p "$NOTIFY_STATE_DIR"
+    write_notify_conf "$NOTIFY_CONF"
+    write_notify_units
+    systemctl daemon-reload
+    systemctl enable --now "${NOTIFY_UNIT}.timer" > /dev/null 2>&1 || { echo "❌ Не удалось запустить таймер ${NOTIFY_UNIT}.timer."; return 1; }
+    local before
+    before=$(notify_log_lines)
+    systemctl start "${NOTIFY_UNIT}.service"   # первая проверка: запоминает старые уведомления и присылает «подключено»
+    echo ""
+    notify_log_since "$before"
+    echo ""
+    echo "✅ Готово. В Telegram должно прийти сообщение «уведомления подключены»."
+    echo "   Дальше скрипт проверяет колокольчик раз в ${NOTIFY_EVERY_TXT} и присылает только новое."
+    echo "   Посмотреть состояние: пункт 2 этого меню."
+    return 0
+}
+
+# Пункт 2: состояние и журнал
+notify_status() {
+    if ! notify_installed; then echo "ℹ️ Уведомления не настроены (пункт 1)."; return 0; fi
+    local tok chat n
+    tok=$(bash -c 'source "$1" 2>/dev/null; echo "$TG_TOKEN"' _ "$NOTIFY_CONF")
+    chat=$(bash -c 'source "$1" 2>/dev/null; echo "$TG_CHAT"' _ "$NOTIFY_CONF")
+    echo ""
+    echo "Бот: ${tok:0:10}... (чат ${chat:-не задан})"
+    echo "Проверка: раз в ${NOTIFY_EVERY_TXT}; таймер: $(systemctl is-active "${NOTIFY_UNIT}.timer" 2>/dev/null)"
+    systemctl list-timers --no-pager "${NOTIFY_UNIT}.timer" 2>/dev/null | head -n 3
+    n=0; [[ -f "$NOTIFY_STATE_DIR/seen" ]] && n=$(wc -l < "$NOTIFY_STATE_DIR/seen")
+    echo "Уведомлений уже учтено: ${n}"
+    [[ -f "$NOTIFY_STATE_DIR/auth_fail" ]] && echo "⚠️ CUB отказывает во входе (подряд: $(cat "$NOTIFY_STATE_DIR/auth_fail")). Если не пройдёт само, повторите настройку (пункт 1)."
+    echo ""
+    echo "Последние строки журнала (${NOTIFY_LOG}):"
+    tail -n 12 "$NOTIFY_LOG" 2>/dev/null || echo "  (пока пусто)"
+}
+
+# Пункт 3: проверить колокольчик прямо сейчас (новое уходит в Telegram)
+notify_run_now() {
+    if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
+    echo "Проверяю колокольчик..."
+    local before out
+    before=$(notify_log_lines)
+    systemctl start "${NOTIFY_UNIT}.service"
+    out=$(notify_log_since "$before")
+    if [[ -n "$out" ]]; then echo "$out"; else echo "✅ Проверка прошла, новых уведомлений нет."; fi
+}
+
+# Пункт 4: что отвечает CUB (ничего не отправляет и не запоминает)
+notify_check() {
+    if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
+    echo "Спрашиваю CUB..."
+    "$NOTIFY_WORKER" --check
+}
+
+# Пункт 5: выключить и удалить
+notify_uninstall() {
+    if ! notify_installed; then echo "ℹ️ Уведомления не настроены."; return 0; fi
+    echo ""
+    echo "Будет удалено: таймер и служба ${NOTIFY_UNIT}, скрипт ${NOTIFY_WORKER}, настройки ${NOTIFY_CONF} (бот и вход в CUB), журнал и список отправленного."
+    ask_no "Удалить уведомления Lampa в Telegram?" || { echo "Отменено."; return 0; }
+    rm_notify
+    notify_offer_purge_pkgs
+    echo "✅ Уведомления удалены. Сам бот в Telegram остался: при желании удалите его у @BotFather командой /deletebot."
+}
+
+notify_menu() {
+    local c
+    while true; do
+        echo ""
+        echo " ===== Уведомления Lampa в Telegram ====="
+        if notify_installed; then
+            echo "  Состояние: настроено (таймер: $(systemctl is-active "${NOTIFY_UNIT}.timer" 2>/dev/null))"
+        else
+            echo "  Состояние: не настроено"
+        fi
+        echo " 1. Настроить (бот Telegram и вход в CUB)"
+        echo " 2. Статус и журнал"
+        echo " 3. Проверить колокольчик сейчас (новое придёт в Telegram)"
+        echo " 4. Что отвечает CUB (диагностика, ничего не отправляет)"
+        echo " 5. Выключить и удалить уведомления"
+        echo " 0. Назад"
+        echo ""
+        read -rp "Введите номер действия (0-5): " c || return 0
+        case $c in
+            1) notify_setup ;;
+            2) notify_status ;;
+            3) notify_run_now ;;
+            4) notify_check ;;
+            5) notify_uninstall ;;
+            0) return 0 ;;
+            *) echo "❌ Некорректный ввод. Попробуйте снова." ;;
+        esac
+        echo ""
+        read -rp "Нажмите Enter для продолжения..." _
+    done
+}
+
 # Функция запуска скрипта Torrserver
 run_torrserver_script() {
     # -O: новый файл записывается поверх старого (без -O wget сохранил бы его как torrserver.sh.1, а запустился бы старый)
@@ -602,14 +1119,17 @@ while true; do
     echo " 2. Удалить Lampa (всё или по компонентам)"
     echo " 3. Показать адрес сервера Lampa"
     echo " 4. Torrserver (Установка/Управление)"
+    echo " 5. Уведомления Lampa в Telegram (серии из колокольчика)"
     echo " 0. Выход"
     echo ""
-    read -p "Введите номер действия (0-4): " choice
+    read -p "Введите номер действия (0-5): " choice
     case $choice in
         1) install_lampa_simple ;; # Используем простую установку
         2) uninstall_lampa ;;
         3) show_address ;;
         4) run_torrserver_script
+           continue ;;
+        5) notify_menu
            continue ;;
         0) echo "Выход."
            echo ""
