@@ -620,7 +620,7 @@ notify_ask_lang() {
     local cur="${1:-ru}" c
     echo ""
     echo "Язык сообщений бота в Telegram (сообщения, кнопки и меню). Меню этого скрипта остаётся русским."
-    echo "Названия и описания фильмов приходят такими, какие отдаёт CUB; на языке бота они будут, если указать ключ TMDB (в боте: ⚙️ Настройки → 🔑 Ключ TMDB, или пункт 6 → 4)."
+    echo "Названия и описания фильмов приходят такими, какие отдаёт CUB; на языке бота они будут, если указать ключ TMDB (в боте: ⚙️ Настройки → 🔑 Ключ TMDB)."
     echo "  1. Русский"
     echo "  2. Українська"
     local def=1; [[ "$cur" == uk ]] && def=2
@@ -645,7 +645,7 @@ notify_ask_tmdb_setup() {
     echo "бот берёт их с TMDB и по ключу же находит настоящий трейлер. Нужен личный бесплатный ключ."
     echo "Как получить (2 минуты): themoviedb.org → войти или зарегистрироваться → Settings → API → запросить ключ"
     echo "(тип Developer, для личного использования). Нужен «API Key» (32 буквы и цифры), а не «Read Access Token»."
-    echo "Позже ключ можно добавить в боте (⚙️ Настройки → 🔑 Ключ TMDB) или в пункте 6 → 4 этого меню."
+    echo "Позже ключ можно добавить в боте: ⚙️ Настройки → 🔑 Ключ TMDB."
     for attempt in 1 2 3; do
         read -rsp "Вставьте ключ (ввод скрыт) или нажмите Enter, чтобы пропустить: " k || return 0
         echo ""
@@ -1085,11 +1085,16 @@ quiet_now() {
     (( h >= 23 || h < 8 ))
 }
 
+# Текст без разметки HTML (для экрана и запасной отправки): теги убираются, &lt; &gt; &amp; возвращаются
+plain() { sed -e 's/<[^>]*>//g' -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'; }
+# TG_HTML=1: сообщение с разметкой HTML (название жирным). TG_R: последний ответ Telegram (чтобы отличить отказ разметки от сбоя сети)
+TG_HTML=""; TG_R=""
 tg() {
     local r silent=false
     quiet_now && silent=true
     r=$(curl -s -m 20 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
-        -d "chat_id=${TG_CHAT}" -d "disable_notification=${silent}" --data-urlencode "text=$1" 2>/dev/null </dev/null)
+        -d "chat_id=${TG_CHAT}" -d "disable_notification=${silent}" ${TG_HTML:+-d parse_mode=HTML} --data-urlencode "text=$1" 2>/dev/null </dev/null)
+    TG_R="$r"
     [[ "$r" == *'"ok":true'* ]]
 }
 
@@ -1105,9 +1110,10 @@ tgphoto() {
     sz=$(stat -c %s "$img" 2>/dev/null || echo 0)
     if [[ "$hc" != 200 || "$sz" -lt 1000 ]]; then rm -f "$img"; return 1; fi
     r=$(curl -s -m 30 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendPhoto" \
-        --form-string "chat_id=${TG_CHAT}" --form-string "disable_notification=${silent}" \
+        --form-string "chat_id=${TG_CHAT}" --form-string "disable_notification=${silent}" ${TG_HTML:+--form-string parse_mode=HTML} \
         -F "photo=@${img};filename=poster.jpg" --form-string "caption=${cap}" 2>/dev/null </dev/null)
     rm -f "$img"
+    TG_R="$r"
     [[ "$r" == *'"ok":true'* ]]
 }
 
@@ -1138,6 +1144,7 @@ fetch() {
 
 # Как читать запись уведомления: data лежит строкой JSON (так её читает и сама Lampa). Тексты берутся из $L (язык бота).
 JQ_DEFS='def dd: (.data | if type=="string" then (fromjson? // {}) else (. // {}) end);
+def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
 def qfmt: tostring as $o | ($o | ascii_downcase | gsub("[^a-z0-9]"; "")) as $q
   | if ($q|test("4k|uhd|2160")) then "4K" elif ($q|test("remux")) then "Remux" elif ($q|test("bluray")) then "BluRay"
     elif ($q|test("bdrip|brrip")) then "BDRip" elif ($q|test("webdl")) then "WEB-DL" elif ($q|test("webrip")) then "WEBRip"
@@ -1145,15 +1152,15 @@ def qfmt: tostring as $o | ($o | ascii_downcase | gsub("[^a-z0-9]"; "")) as $q
 JQ_MSG='try (
   dd as $d | ($d.card // {}) as $c
   | ($c.title // $c.name // $c.original_title // $c.original_name // "") as $t
-  | (if $t != "" then ": " + ($t|tostring) else "" end) as $tt
-  | (if (($d.comment // "")|tostring) != "" then "\n" + (($d.from // "")|tostring) + ": " + ($d.comment|tostring) else "" end) as $cm
+  | (if $t != "" then ": <b>" + ($t|tostring|esc) + "</b>" else "" end) as $tt
+  | (if (($d.comment // "")|tostring) != "" then "\n" + (($d.from // "")|tostring|esc) + ": " + ($d.comment|tostring|esc) else "" end) as $cm
   | if $d.type == "discuss_reply" then "💬 " + $L.reply + $tt + $cm
     elif $d.type == "friend_recommend" then "👍 " + $L.friend + $tt + $cm
     elif (($c.seasons | type) == "object") and (($c.seasons | length) > 0) then
       ($c.seasons | keys_unsorted | .[-1]) as $s
-      | "📺 " + $L.ep + $tt + "\n" + $L.season + " " + $s + ", " + $L.episode + " " + ($c.seasons[$s] | tostring)
-        + (if (($d.voice // "")|tostring) != "" then "\n" + $L.voice + ": " + ($d.voice|tostring) else "" end)
-    elif (($c.quality // "")|tostring) != "" then "🎞 " + $L.qnew + $tt + "\n" + $L.quality + ": " + ($c.quality|qfmt)
+      | "📺 " + $L.ep + $tt + "\n" + $L.season + " " + ($s|tostring|esc) + ", " + $L.episode + " " + ($c.seasons[$s] | tostring | esc)
+        + (if (($d.voice // "")|tostring) != "" then "\n" + $L.voice + ": " + ($d.voice|tostring|esc) else "" end)
+    elif (($c.quality // "")|tostring) != "" then "🎞 " + $L.qnew + $tt + "\n" + $L.quality + ": " + ($c.quality|qfmt|esc)
     else "🔔 " + $L.generic + $tt end
 ) catch ("🔔 " + $L.generic)'
 
@@ -1169,15 +1176,23 @@ JQ_POSTER='try (
 # и получилось его загрузить, иначе обычным текстом. Возврат 0 = Telegram принял.
 # SENT_AS после отправки: photo (с постером), text_noposter (постера нет), text_posterfail (постер есть, но не загрузился).
 SENT_AS=""
-send_with_poster() {
-    local msg="$1" poster="$2"
+send_one() {   # send_one текст адрес_постера: с постером, если получилось, иначе текстом (разметка по TG_HTML)
     SENT_AS=""
-    [[ -n "$3" ]] && msg="$3"$'\n\n'"$msg"
-    if [[ -n "$poster" ]] && tgphoto "$poster" "$msg"; then SENT_AS="photo"; return 0; fi
-    if tg "$msg"; then
-        if [[ -n "$poster" ]]; then SENT_AS="text_posterfail"; else SENT_AS="text_noposter"; fi
+    if [[ -n "$2" ]] && tgphoto "$2" "$1"; then SENT_AS="photo"; return 0; fi
+    if tg "$1"; then
+        if [[ -n "$2" ]]; then SENT_AS="text_posterfail"; else SENT_AS="text_noposter"; fi
         return 0
     fi
+    return 1
+}
+send_with_poster() {
+    local msg="$1" poster="$2"
+    [[ -n "$3" ]] && msg="$3"$'\n\n'"$msg"
+    # название выделено жирным (разметка HTML). Если Telegram именно разметку не принял, то же сообщение уходит без неё
+    TG_R=""; TG_HTML=1
+    if send_one "$msg" "$poster"; then TG_HTML=""; return 0; fi
+    TG_HTML=""
+    if [[ "$TG_R" == *"parse entities"* ]]; then send_one "$(plain <<< "$msg")" "$poster"; return $?; fi
     return 1
 }
 
@@ -1192,7 +1207,8 @@ send_item() {
 
 # ---- Релизы фильмов: список «Цифровые релизы» из Lampa (его отдаёт CUB, раздел меню Lampa «Релизы»)
 # Качество по уровням: 1 WEBRip, 2 WEB-DL, 3 BDRip/BluRay/Remux, 4 4K. Хорошее = не ниже REL_MIN (по умолчанию webdl).
-JQ_RDEFS='def qn: ((.release_quality // "") | tostring | ascii_downcase | gsub("[^a-z0-9]"; ""));
+JQ_RDEFS='def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
+def qn: ((.release_quality // "") | tostring | ascii_downcase | gsub("[^a-z0-9]"; ""));
 def qlevel: qn | if test("4k|uhd|2160") then 4 elif test("bluray|bdrip|brrip|remux") then 3 elif test("webdl") then 2 elif test("webrip") then 1 else 0 end;
 def good: qlevel >= $minlvl;
 def rid: ((.id // .imdb_id // "") | tostring);
@@ -1217,12 +1233,12 @@ JQ_RMSG='try (
   | (((.release_date // .first_air_date // "") | tostring)[0:4]) as $y
   | ((.overview // "") | tostring | gsub("^\\s+|\\s+$"; "")) as $o
   | (.trailer // ("https://www.youtube.com/results?search_query=" + (($t + " " + $y + " " + $L.trailer) | @uri))) as $tr
-  | "🎬 " + $L.rel_new + ": " + $t + (if $y != "" then " (" + $y + ")" else "" end)
-    + "\n" + $L.quality + ": " + qlabel
+  | "🎬 " + $L.rel_new + ": <b>" + ($t|esc) + (if $y != "" then " (" + ($y|esc) + ")" else "" end) + "</b>"
+    + "\n" + $L.quality + ": " + (qlabel|esc)
     + (if (((.vote_average // 0) | tonumber? // 0) > 0) then "\n" + $L.rating + ": " + ((.vote_average | tonumber * 10 | round / 10) | tostring) else "" end)
-    + (if (((.imdb_rating // 0) | tonumber? // 0) > 0) then "\nIMDb: " + (.imdb_rating | tostring) else "" end)
-    + (if $o != "" then "\n\n" + (if ($o | length) > 250 then ((if ($o[250:251] | test("\\s")) then $o[0:250] else ($o[0:250] | sub("\\s+\\S*$"; "")) end | sub("[,;:\\s-]+$"; "")) + "…") else $o end) else "" end)
-    + "\n\n▶️ " + $L.trailer + ": " + $tr
+    + (if (((.imdb_rating // 0) | tonumber? // 0) > 0) then "\nIMDb: " + (.imdb_rating | tostring | esc) else "" end)
+    + (if $o != "" then "\n\n" + ((if ($o | length) > 250 then ((if ($o[250:251] | test("\\s")) then $o[0:250] else ($o[0:250] | sub("\\s+\\S*$"; "")) end | sub("[,;:\\s-]+$"; "")) + "…") else $o end) | esc) else "" end)
+    + "\n\n▶️ " + $L.trailer + ": " + ($tr|esc)
 ) catch ("🎬 " + $L.rel_new)'
 JQ_RPOSTER='try (
   [.poster_path, .poster, .img] | map(select(. != null and . != "") | tostring) | (.[0] // "")
@@ -1243,7 +1259,9 @@ tmdb_info() {
     [[ "$tid" =~ ^[0-9]+$ ]] || { echo '{}'; return 0; }
     r=$(curl -s -m 15 "https://api.themoviedb.org/3/movie/${tid}?api_key=${TMDB_KEY}&language=${lang}&append_to_response=videos&include_video_language=${vl}" 2>/dev/null </dev/null)
     jq -c --arg pl "$pl" 'if (.id // null) == null then {} else {
-        title: (.title // null), overview: (.overview // null), poster_path: (.poster_path // null),
+        title: (if ((.overview // "") | tostring | length) > 0 then (.title // null) else null end),
+        overview: (if ((.overview // "") | tostring | length) > 0 then .overview else null end),
+        poster_path: (.poster_path // null),
         vote_average: (.vote_average // null),
         trailer: ((.videos.results // []) | map(select(.site == "YouTube")) as $v
             | (($v | map(select(.type == "Trailer"))) as $tr | (if ($tr | length) > 0 then $tr else $v end))
@@ -1539,7 +1557,7 @@ if (( CHECK )); then
     eps=$(jq "$JQ_DEFS [.notice[]? | dd | select(try ((.card.seasons|type)==\"object\") catch false)] | length" "$BODY" 2>/dev/null || echo 0)
     withvoice=$(jq "$JQ_DEFS [.notice[]? | dd | select(try ((.card.seasons|type)==\"object\") catch false) | select(try ((.voice // \"\") != \"\") catch false)] | length" "$BODY" 2>/dev/null || echo 0)
     withposter=$(jq "$JQ_DEFS [.notice[]? | ($JQ_POSTER) | select(. != \"\")] | length" "$BODY" 2>/dev/null || echo 0)
-    sample=$(jq -r --argjson L "$LJSON" "$JQ_DEFS [.notice[]?] | sort_by(.time // 0) | last | select(. != null) | ($JQ_MSG)" "$BODY" 2>/dev/null)
+    sample=$(jq -r --argjson L "$LJSON" "$JQ_DEFS [.notice[]?] | sort_by(.time // 0) | last | select(. != null) | ($JQ_MSG)" "$BODY" 2>/dev/null | plain)
     echo "✅ CUB ответил: ${FETCH_DOMAIN} (HTTP ${FETCH_CODE})"
     echo "   Уведомлений в колокольчике: ${total}"
     echo "   Из них о новых сериях: ${eps}, озвучка указана в: ${withvoice}"
@@ -1609,11 +1627,11 @@ if (( REL_CHECK )); then
                 echo "   TMDB: ключ работает, название и описание на языке бота, трейлер: $(jq -r '.trailer // "не найден (будет ссылка на поиск YouTube)"' <<< "$info")"
             fi
         else
-            echo "   TMDB: ключ не задан (пункт 5 → 6 → 4): без него названия как у CUB, а вместо трейлера ссылка на поиск YouTube"
+            echo "   TMDB: ключ не задан (в боте: ⚙️ Настройки → 🔑 Ключ TMDB): без него названия как у CUB, а вместо трейлера ссылка на поиск YouTube"
         fi
         rel_build "$first"
         echo "   Самый свежий в хорошем качестве придёт в Telegram в таком виде:"
-        sed 's/^/     | /' <<< "$REL_MSG"
+        plain <<< "$REL_MSG" | sed 's/^/     | /'
     fi
     exit 0
 fi
@@ -1835,6 +1853,7 @@ notify_setup() {
     echo "✅ Готово. В Telegram должно прийти сообщение «уведомления подключены», пример последнего уведомления и кнопки меню."
     echo "   Меню и настройки бота: кнопки внизу экрана Telegram (значок из четырёх квадратов рядом со скрепкой)."
     echo "   Дальше скрипт проверяет колокольчик раз в ${NOTIFY_EVERY_TXT} и присылает только новое."
+    echo "   Уведомления о новых фильмах включаются в боте: ⚙️ Настройки → 🎬 Релизы фильмов (там же ключ TMDB, минимум качества, пауза и тихий режим)."
     echo "   Посмотреть состояние: пункт 2 этого меню."
     return 0
 }
@@ -1857,7 +1876,7 @@ notify_status() {
         nr=0; [[ -f "$NOTIFY_STATE_DIR/rel_seen" ]] && nr=$(wc -l < "$NOTIFY_STATE_DIR/rel_seen")
         echo "Релизы фильмов (минимум $(notify_rel_min_label)): включены, уже учтено ${nr}; ключ TMDB: $(notify_tmdb_state)"
     else
-        echo "Релизы фильмов: выключены (пункт 6)"
+        echo "Релизы фильмов: выключены (включить: в боте ⚙️ Настройки → 🎬 Релизы фильмов)"
     fi
     [[ -f "$NOTIFY_STATE_DIR/auth_fail" ]] && echo "⚠️ CUB отказывает во входе (подряд: $(cat "$NOTIFY_STATE_DIR/auth_fail")). Если не пройдёт само, повторите настройку (пункт 1)."
     echo ""
@@ -1865,32 +1884,14 @@ notify_status() {
     tail -n 12 "$NOTIFY_LOG" 2>/dev/null || echo "  (пока пусто)"
 }
 
-# Пункт 3: проверить колокольчик прямо сейчас (новое уходит в Telegram)
-notify_run_now() {
-    if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
-    echo "Проверяю колокольчик..."
-    local before out
-    before=$(notify_log_lines)
-    systemctl start "${NOTIFY_UNIT}.service"
-    out=$(notify_log_since "$before")
-    if [[ -n "$out" ]]; then echo "$out"; else echo "✅ Проверка прошла, новых уведомлений нет."; fi
-}
-
-# Пункт 4: прислать последнее уведомление в Telegram (проверка, как выглядят сообщения; ничего не запоминается)
-notify_send_last() {
-    if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
-    echo "Беру последнее уведомление из колокольчика и отправляю его в Telegram..."
-    "$NOTIFY_WORKER" --last
-}
-
-# Пункт 5: что отвечает CUB (ничего не отправляет и не запоминает)
+# Пункт 3: что отвечает CUB (ничего не отправляет и не запоминает)
 notify_check() {
     if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
     echo "Спрашиваю CUB..."
     "$NOTIFY_WORKER" --check
 }
 
-# Пункт 7: выключить и удалить
+# Пункт 5: выключить и удалить
 notify_uninstall() {
     if ! notify_installed; then echo "ℹ️ Уведомления не настроены."; return 0; fi
     echo ""
@@ -1901,123 +1902,11 @@ notify_uninstall() {
     echo "✅ Уведомления удалены. Сам бот в Telegram остался: при желании удалите его у @BotFather командой /deletebot."
 }
 
-# Пункт 6: релизы фильмов (WEBDL и выше)
-notify_rel_toggle() {
-    if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
-    local rc before
-    if notify_rel_on; then
-        ask_no "Выключить уведомления о релизах фильмов?" || { echo "Отменено."; return 0; }
-        notify_conf_set REL_ON 0
-        rm -f "$NOTIFY_STATE_DIR/rel_seen"
-        echo "✅ Релизы фильмов выключены. Уведомления о сериях работают как раньше."
-        return 0
-    fi
-    echo ""
-    echo "Релизы фильмов: когда в разделе Lampa «Релизы» (цифровые релизы) фильм появляется в качестве WEB-DL или выше"
-    echo "(WEB-DL, BDRip, BluRay, Remux, 4K), вы получите уведомление с постером, качеством, рейтингом и ссылкой на трейлер."
-    echo "WEBRip, TS и CAM не считаются (минимум качества меняется кнопками бота: ⚙️ Настройки: WEB-DL, BluRay или 4K). Каждый фильм приходит один раз,"
-    echo "а фильм, который сначала был TS, а потом стал WEB-DL, придёт в тот момент, когда стал WEB-DL."
-    echo "Что уже есть в хорошем качестве сейчас, будет пропущено."
-    if [[ -z "$(notify_conf_get TMDB_KEY "")" ]]; then
-        echo ""
-        echo "Совет: чтобы названия и описания были на языке бота, а ссылка вела на настоящий трейлер, укажите ключ TMDB (пункт 6 → 4, бесплатно)."
-    fi
-    echo ""
-    echo "Спрашиваю у CUB список релизов..."
-    "$NOTIFY_WORKER" --rel-check
-    rc=$?
-    if (( rc != 0 )); then
-        ask_no "Всё равно включить (CUB мог ответить временно)?" || { echo "Отменено, ничего не изменено."; return 0; }
-    fi
-    notify_conf_set REL_ON 1
-    rm -f "$NOTIFY_STATE_DIR/rel_seen"
-    echo ""
-    echo "Включаю релизы фильмов..."
-    before=$(notify_log_lines)
-    systemctl start "${NOTIFY_UNIT}.service"   # первая проверка: запоминает текущее и присылает «релизы подключены»
-    notify_log_since "$before"
-    echo "✅ Релизы фильмов включены. В Telegram должно прийти сообщение «релизы подключены» и пример."
-}
-
-notify_rel_last() {
-    if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
-    echo "Беру самый свежий релиз в хорошем качестве и отправляю в Telegram..."
-    "$NOTIFY_WORKER" --rel-last
-}
-
+# Пункт 4: релизы фильмов: что в списке (диагностика, ничего не отправляет). Включение релизов, ключ TMDB и минимум качества: в боте
 notify_rel_check() {
     if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
     echo "Спрашиваю CUB список релизов..."
     "$NOTIFY_WORKER" --rel-check
-}
-
-# Ключ TMDB (необязательно): с ним релиз приходит с названием и описанием на языке бота и ссылкой на настоящий трейлер.
-# Ключ личный и бесплатный, хранится только в настройках (права 600). Без ключа названия берутся у CUB, а вместо трейлера
-# в сообщении ссылка на поиск трейлера в YouTube.
-notify_tmdb_key() {
-    if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
-    local k cur
-    cur=$(notify_conf_get TMDB_KEY "")
-    echo ""
-    echo "Ключ TMDB нужен, чтобы в релизах были название и описание на языке бота (русский или украинский) и ссылка на трейлер."
-    echo "Как получить (бесплатно, 2 минуты): themoviedb.org → войти или зарегистрироваться → Settings → API → запросить ключ"
-    echo "(тип Developer, для личного использования). Нужен «API Key» (короткая строка из 32 букв и цифр), а не «Read Access Token»."
-    echo "Ключ можно задать и в боте: ⚙️ Настройки → 🔑 Ключ TMDB."
-    if [[ -n "$cur" ]]; then
-        echo "Сейчас ключ задан (${cur:0:4}...)."
-        echo "Введите новый ключ, или - чтобы удалить ключ, или Enter, чтобы ничего не менять."
-    else
-        echo "Сейчас ключ не задан. Вставьте ключ (ввод скрыт) или нажмите Enter, чтобы отменить."
-    fi
-    read -rsp "Ключ TMDB: " k || k=""
-    echo ""
-    if [[ -z "$k" ]]; then echo "Ничего не изменено."; return 0; fi
-    if [[ "$k" == "-" ]]; then
-        notify_conf_set TMDB_KEY ""
-        echo "✅ Ключ TMDB удалён: названия берутся у CUB, вместо трейлера ссылка на поиск YouTube."
-        return 0
-    fi
-    if ! [[ "$k" =~ ^[0-9a-fA-F]{32}$ ]]; then
-        echo "❌ Это не похоже на API Key TMDB (должно быть 32 символа: цифры и буквы a-f). Ничего не изменено."
-        return 0
-    fi
-    local code
-    code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' "https://api.themoviedb.org/3/configuration?api_key=${k}" 2>/dev/null </dev/null)
-    if [[ "$code" == 401 ]]; then
-        echo "❌ TMDB не принял этот ключ (ответ 401). Проверьте, что скопирован «API Key». Ничего не изменено."
-        return 0
-    elif [[ "$code" != 200 ]]; then
-        ask_no "TMDB не ответил (HTTP ${code:-нет}), ключ не проверен. Всё равно сохранить?" || { echo "Ничего не изменено."; return 0; }
-    fi
-    notify_conf_set TMDB_KEY "$k"
-    echo "✅ Ключ TMDB сохранён. Проверить, как выглядит релиз: пункт 2 (пришлёт в Telegram) или пункт 3 (покажет здесь)."
-}
-
-notify_rel_menu() {
-    local c
-    while true; do
-        echo ""
-        echo " ===== Релизы фильмов ====="
-        if notify_rel_on; then echo "  Состояние: включено (минимум $(notify_rel_min_label))"; else echo "  Состояние: выключено"; fi
-        echo "  Ключ TMDB: $(notify_tmdb_state)"
-        echo " 1. Включить / выключить"
-        echo " 2. Прислать самый свежий релиз в Telegram (проверка)"
-        echo " 3. Что в списке релизов (диагностика, ничего не отправляет)"
-        echo " 4. Ключ TMDB (названия и описания на языке бота, трейлер)"
-        echo " 0. Назад"
-        echo ""
-        read -rp "Введите номер действия (0-4): " c || return 0
-        case $c in
-            1) notify_rel_toggle ;;
-            2) notify_rel_last ;;
-            3) notify_rel_check ;;
-            4) notify_tmdb_key ;;
-            0) return 0 ;;
-            *) echo "❌ Некорректный ввод. Попробуйте снова." ;;
-        esac
-        echo ""
-        read -rp "Нажмите Enter для продолжения..." _
-    done
 }
 
 notify_menu() {
@@ -2044,22 +1933,19 @@ notify_menu() {
         fi
         echo " 1. Настроить (бот Telegram и вход в CUB)"
         echo " 2. Статус и журнал"
-        echo " 3. Проверить колокольчик сейчас (новое придёт в Telegram)"
-        echo " 4. Прислать последнее уведомление в Telegram (проверка)"
-        echo " 5. Что отвечает CUB (диагностика, ничего не отправляет)"
-        if notify_rel_on; then echo " 6. Релизы фильмов и ключ TMDB (минимум $(notify_rel_min_label)): включены"; else echo " 6. Релизы фильмов и ключ TMDB: выключены"; fi
-        echo " 7. Выключить и удалить уведомления"
+        echo " 3. Что отвечает CUB (диагностика, ничего не отправляет)"
+        if notify_rel_on; then echo " 4. Релизы фильмов (включены, минимум $(notify_rel_min_label)): что в списке (диагностика)"; else echo " 4. Релизы фильмов (выключены): что в списке (диагностика)"; fi
+        echo " 5. Выключить и удалить уведомления"
         echo " 0. Назад"
         echo ""
-        read -rp "Введите номер действия (0-7): " c || return 0
+        echo " Проверка, последнее уведомление и релиз, релизы вкл/выкл, ключ TMDB, язык: кнопки бота в Telegram."
+        read -rp "Введите номер действия (0-5): " c || return 0
         case $c in
             1) notify_setup ;;
             2) notify_status ;;
-            3) notify_run_now ;;
-            4) notify_send_last ;;
-            5) notify_check ;;
-            6) notify_rel_menu ;;
-            7) notify_uninstall ;;
+            3) notify_check ;;
+            4) notify_rel_check ;;
+            5) notify_uninstall ;;
             0) return 0 ;;
             *) echo "❌ Некорректный ввод. Попробуйте снова." ;;
         esac
