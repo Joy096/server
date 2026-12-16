@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Получаем реальный путь к скрипту
+# Получаем реальный путь к скрипту:
 SCRIPT_PATH=$(realpath "$0")
 
 # Удаляем скрипт после завершения
@@ -29,6 +29,7 @@ NOTIFY_LOG="/var/log/lampa-notify.log"
 NOTIFY_UNIT_DIR="/etc/systemd/system"
 NOTIFY_STATE_FILE="/etc/lampa-notify.state"          # NOTIFY_PKGS=: пакет jq, если его поставил этот скрипт (отдельно от учёта Lampa)
 NOTIFY_UNIT="lampa-notify"                           # службы lampa-notify.service и lampa-notify.timer
+NOTIFY_BOT_UNIT="lampa-notify-bot"                   # служба бота: кнопки и настройки в Telegram (слушает бота)
 NOTIFY_EVERY="10min"                                 # как часто проверять колокольчик (для systemd)
 NOTIFY_EVERY_TXT="10 минут"                          # то же словами, для сообщений на экране
 
@@ -611,7 +612,27 @@ show_address() {
 # Сервер раз в NOTIFY_EVERY спрашивает их у CUB тем же запросом, что и Lampa на ТВ, и шлёт новое в Telegram.
 
 notify_installed() {
-    [[ -f "$NOTIFY_CONF" || -f "$NOTIFY_WORKER" || -f "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.timer" || -f "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.service" ]]
+    [[ -f "$NOTIFY_CONF" || -f "$NOTIFY_WORKER" || -f "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.timer" || -f "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.service" || -f "$NOTIFY_UNIT_DIR/${NOTIFY_BOT_UNIT}.service" ]]
+}
+
+# Выбор языка сообщений бота. По умолчанию русский (Enter). Результат в N_LANG_UI.
+notify_ask_lang() {
+    local cur="${1:-ru}" c
+    echo ""
+    echo "Язык сообщений бота в Telegram (сообщения, кнопки и меню). Меню этого скрипта остаётся русским."
+    echo "Названия и описания фильмов приходят такими, какие отдаёт CUB; на языке бота они будут, если указать ключ TMDB (пункт 6 → 4)."
+    echo "  1. Русский"
+    echo "  2. Українська"
+    local def=1; [[ "$cur" == uk ]] && def=2
+    while true; do
+        read -rp "Введите 1 или 2 (Enter = ${def}): " c || c=""
+        [[ -z "$c" ]] && c="$def"
+        case "$c" in
+            1) N_LANG_UI=ru; return 0 ;;
+            2) N_LANG_UI=uk; return 0 ;;
+            *) echo "❌ Введите 1 или 2." ;;
+        esac
+    done
 }
 
 # Нужны jq и curl. Если jq поставил этот скрипт, запоминаем (чтобы предложить убрать при удалении).
@@ -863,12 +884,21 @@ notify_cub_paste() {
     return 1
 }
 
-# Файл настроек: write_notify_conf путь (REL_ON: 1 = слать релизы фильмов; N_REL_ON по умолчанию 0)
+# Файл настроек: write_notify_conf путь. Значения берутся из N_*, по умолчанию: русский, релизы выключены, минимум WEB-DL,
+# без тихого режима и паузы, без ключа TMDB. LANG_UI: ru или uk (язык сообщений бота). REL_MIN: webrip, webdl, bluray, 4k.
 write_notify_conf() {
     ( umask 077
-      printf 'TG_TOKEN=%q\nTG_CHAT=%q\nCUB_TOKEN=%q\nCUB_PROFILE=%q\nREL_ON=%q\n' \
-          "$N_TG_TOKEN" "$N_TG_CHAT" "$N_CUB_TOKEN" "$N_CUB_PROFILE" "${N_REL_ON:-0}" > "$1" )
+      printf 'TG_TOKEN=%q\nTG_CHAT=%q\nCUB_TOKEN=%q\nCUB_PROFILE=%q\nREL_ON=%q\nLANG_UI=%q\nREL_MIN=%q\nQUIET=%q\nPAUSED=%q\nTMDB_KEY=%q\n' \
+          "$N_TG_TOKEN" "$N_TG_CHAT" "$N_CUB_TOKEN" "$N_CUB_PROFILE" "${N_REL_ON:-0}" "${N_LANG_UI:-ru}" "${N_REL_MIN:-webdl}" \
+          "${N_QUIET:-0}" "${N_PAUSED:-0}" "${N_TMDB_KEY:-}" > "$1" )
     chmod 600 "$1"
+}
+
+# Прочитать одно значение из настроек: notify_conf_get ИМЯ [по умолчанию]
+notify_conf_get() {
+    local v=""
+    [[ -f "$NOTIFY_CONF" ]] && v=$(bash -c 'source "$1" 2>/dev/null; printf %s "${!2}"' _ "$NOTIFY_CONF" "$1")
+    printf '%s' "${v:-$2}"
 }
 
 # Изменить одну строку в настройках: notify_conf_set ИМЯ значение (остальное не трогается)
@@ -886,39 +916,136 @@ notify_rel_on() {
     [[ -f "$NOTIFY_CONF" ]] && [[ "$(bash -c 'source "$1" 2>/dev/null; echo "${REL_ON:-0}"' _ "$NOTIFY_CONF")" == 1 ]]
 }
 
+# Минимальное качество релизов словами и состояние ключа TMDB (для экрана)
+notify_rel_min_label() {
+    case "$(notify_conf_get REL_MIN webdl)" in
+        webrip) echo "WEBRip" ;; bluray) echo "BluRay" ;; 4k) echo "4K" ;; *) echo "WEB-DL" ;;
+    esac
+}
+notify_tmdb_state() { if [[ -n "$(notify_conf_get TMDB_KEY "")" ]]; then echo "задан"; else echo "не задан"; fi; }
+
 # Рабочий скрипт: создаётся на сервере (из интернета не скачивается), его запускает таймер systemd
 write_notify_worker() {
-    cat > "$NOTIFY_WORKER" <<'WORKER_EOF'
+    # пишем во временный файл и переименовываем: служба бота может в этот момент читать старый файл
+    cat > "${NOTIFY_WORKER}.new" <<'WORKER_EOF'
 #!/bin/bash
-# Lampa: пересылает уведомления колокольчика (аккаунт CUB) в Telegram.
-# Запускает таймер systemd. Ключ --check: только показать ответ CUB, ничего не отправлять и не запоминать.
-# Ключ --last: прислать в Telegram последнее уведомление из колокольчика (для проверки), ничего не запоминая.
-# Ключи --rel-check и --rel-last: то же для релизов фильмов (список «Цифровые релизы» из Lampa).
+# Lampa: пересылает в Telegram уведомления колокольчика (аккаунт CUB) и релизы фильмов (список «Цифровые релизы»).
+# Запускает таймер systemd (без ключей: обычная проверка). Ключи:
+#   --check      показать ответ CUB (колокольчик), ничего не отправлять и не запоминать
+#   --last       прислать в Telegram последнее уведомление из колокольчика (проверка), ничего не запоминая
+#   --rel-check  то же для списка релизов: что отдаёт CUB, как выглядит самое свежее в хорошем качестве
+#   --rel-last   прислать в Telegram самый свежий релиз в хорошем качестве (проверка)
+#   --bot        меню и настройки в Telegram (служба бота): слушает бота и отвечает на кнопки
 CONF="${LAMPA_NOTIFY_CONF:-/etc/lampa-notify.conf}"
 STATE_DIR="${LAMPA_NOTIFY_STATE:-/var/lib/lampa-notify}"
 LOG="${LAMPA_NOTIFY_LOG:-/var/log/lampa-notify.log}"
+SELF="$(readlink -f "$0")"
+CHECK_UNIT="${LAMPA_NOTIFY_UNIT:-lampa-notify.service}"   # служба обычной проверки (её запускает таймер)
 MIRRORS=(cub.best cub.black durex.monster cubnotrip.top)   # зеркала CUB (из кода Lampa)
 MAX_SEND=10          # больше за один раз не шлём, остальное одной строкой
 AUTH_ALERT_AFTER=3   # сколько проверок подряд CUB должен отказать, прежде чем написать в Telegram
+EVERY_MIN=10         # как часто таймер запускает проверку (для надписи «Статус»)
 CHECK=0; [[ "$1" == "--check" ]] && CHECK=1
 LAST=0; [[ "$1" == "--last" ]] && LAST=1
 REL_CHECK=0; [[ "$1" == "--rel-check" ]] && REL_CHECK=1
 REL_LAST=0; [[ "$1" == "--rel-last" ]] && REL_LAST=1
-source "$CONF" || exit 2
+BOT=0; [[ "$1" == "--bot" ]] && BOT=1
 mkdir -p "$STATE_DIR"
 SEEN="$STATE_DIR/seen"
-BODY=$(mktemp); RBODY=$(mktemp); RALL=$(mktemp); trap 'rm -f "$BODY" "$RBODY" "$RALL"' EXIT
 RSEEN="$STATE_DIR/rel_seen"
+BODY=$(mktemp); RBODY=$(mktemp); RALL=$(mktemp); trap 'rm -f "$BODY" "$RBODY" "$RALL"' EXIT
+
+# ---- Тексты сообщений бота: русский (по умолчанию) и украинский. %s подставляются через printf.
+I18N='{
+"ru": {
+ "ep":"Новая серия","season":"Сезон","episode":"серия","voice":"Озвучка","qnew":"Новое качество","quality":"Качество",
+ "reply":"Ответ в обсуждении","friend":"Совет друга","generic":"Уведомление Lampa",
+ "rel_new":"Новый релиз","rating":"Рейтинг TMDB","trailer":"Трейлер",
+ "ex_bell":"🧪 Пример: так будут приходить уведомления. Сейчас в колокольчике последнее такое:",
+ "ex_rel":"🧪 Пример: так будут приходить релизы. Сейчас в списке самый свежий в хорошем качестве:",
+ "chk_bell":"🧪 Проверка: так выглядит последнее уведомление из колокольчика",
+ "chk_rel":"🧪 Проверка: так выглядит релиз в хорошем качестве",
+ "conn_bell":"✅ Lampa: уведомления подключены. Старые уведомления (%s) пропущены, дальше буду присылать только новые.",
+ "conn_rel":"✅ Lampa: релизы фильмов подключены. Сейчас в списке «Цифровые релизы» фильмов в хорошем качестве (%s и выше): %s. Их пропускаю, дальше пришлю только новые.",
+ "more_bell":"🔔 Lampa: и ещё %s уведомлений, смотрите колокольчик в приложении.",
+ "more_rel":"🎬 Lampa: и ещё %s новых релизов в хорошем качестве, смотрите раздел «Релизы» в приложении.",
+ "auth_alert":"⚠️ Lampa: CUB перестал принимать вход в аккаунт. Уведомления о сериях не приходят. Запустите lampa.sh, пункт 5 (Уведомления в Telegram), пункт 1 и войдите в CUB заново.",
+ "btn_last":"🔔 Последнее уведомление","btn_rel":"🎬 Последний релиз","btn_status":"📊 Статус","btn_check":"🔄 Проверить сейчас","btn_settings":"⚙️ Настройки",
+ "menu_ready":"✅ Меню бота включено. Кнопки внизу экрана; если их не видно, нажмите значок из четырёх квадратов рядом со скрепкой.",
+ "set_title":"⚙️ Настройки","s_lang":"🌐 Язык","s_rel":"🎬 Релизы фильмов","s_min":"🎚 Мин. качество релизов","s_quiet":"🌙 Без звука ночью (23:00–08:00)","s_pause":"⏸ Пауза уведомлений",
+ "set_hint":"Меняйте кнопками ниже.","on":"включено","off":"выключено","lang_name":"Русский",
+ "status_title":"📊 Статус","st_check":"Проверка: раз в %s мин, последняя: %s","st_never":"ещё не было","min_ago":"%s мин назад","just_now":"только что",
+ "st_seen":"Уведомлений учтено: %s","st_rel":"Релизы фильмов: %s","st_relseen":"%s (учтено %s)",
+ "st_cub_bad":"⚠️ CUB не принимает вход в аккаунт. Повторите настройку в lampa.sh (пункт 5 → 1).",
+ "checking":"🔄 Проверяю…","check_done":"✅ Проверка прошла, новых уведомлений нет.",
+ "no_good":"ℹ️ В первых 3 страницах списка нет фильмов в хорошем качестве.","no_notice":"ℹ️ В колокольчике пока нет уведомлений.",
+ "err_cub":"❌ CUB не ответил или не принял вход. Попробуйте позже.","paused":"⏸ Пауза включена: новые уведомления придут после её снятия."
+},
+"uk": {
+ "ep":"Нова серія","season":"Сезон","episode":"серія","voice":"Озвучення","qnew":"Нова якість","quality":"Якість",
+ "reply":"Відповідь в обговоренні","friend":"Порада друга","generic":"Сповіщення Lampa",
+ "rel_new":"Новий реліз","rating":"Рейтинг TMDB","trailer":"Трейлер",
+ "ex_bell":"🧪 Приклад: так надходитимуть сповіщення. Зараз у дзвіночку останнє таке:",
+ "ex_rel":"🧪 Приклад: так надходитимуть релізи. Зараз у списку найсвіжіший у хорошій якості:",
+ "chk_bell":"🧪 Перевірка: так виглядає останнє сповіщення з дзвіночка",
+ "chk_rel":"🧪 Перевірка: так виглядає реліз у хорошій якості",
+ "conn_bell":"✅ Lampa: сповіщення підключено. Старі сповіщення (%s) пропущено, далі надсилатиму лише нові.",
+ "conn_rel":"✅ Lampa: релізи фільмів підключено. Зараз у списку «Цифрові релізи» фільмів у хорошій якості (%s і вище): %s. Їх пропускаю, далі надішлю лише нові.",
+ "more_bell":"🔔 Lampa: і ще %s сповіщень, дивіться дзвіночок у застосунку.",
+ "more_rel":"🎬 Lampa: і ще %s нових релізів у хорошій якості, дивіться розділ «Релізи» в застосунку.",
+ "auth_alert":"⚠️ Lampa: CUB перестав приймати вхід в обліковий запис. Сповіщення про серії не надходять. Запустіть lampa.sh, пункт 5 (Сповіщення в Telegram), пункт 1 і увійдіть у CUB знову.",
+ "btn_last":"🔔 Останнє сповіщення","btn_rel":"🎬 Останній реліз","btn_status":"📊 Стан","btn_check":"🔄 Перевірити зараз","btn_settings":"⚙️ Налаштування",
+ "menu_ready":"✅ Меню бота ввімкнено. Кнопки внизу екрана; якщо їх не видно, натисніть значок із чотирьох квадратів поруч зі скрепкою.",
+ "set_title":"⚙️ Налаштування","s_lang":"🌐 Мова","s_rel":"🎬 Релізи фільмів","s_min":"🎚 Мін. якість релізів","s_quiet":"🌙 Без звуку вночі (23:00–08:00)","s_pause":"⏸ Пауза сповіщень",
+ "set_hint":"Змінюйте кнопками нижче.","on":"увімкнено","off":"вимкнено","lang_name":"Українська",
+ "status_title":"📊 Стан","st_check":"Перевірка: раз на %s хв, остання: %s","st_never":"ще не було","min_ago":"%s хв тому","just_now":"щойно",
+ "st_seen":"Сповіщень враховано: %s","st_rel":"Релізи фільмів: %s","st_relseen":"%s (враховано %s)",
+ "st_cub_bad":"⚠️ CUB не приймає вхід в обліковий запис. Повторіть налаштування в lampa.sh (пункт 5 → 1).",
+ "checking":"🔄 Перевіряю…","check_done":"✅ Перевірка пройшла, нових сповіщень немає.",
+ "no_good":"ℹ️ У перших 3 сторінках списку немає фільмів у хорошій якості.","no_notice":"ℹ️ У дзвіночку поки немає сповіщень.",
+ "err_cub":"❌ CUB не відповів або не прийняв вхід. Спробуйте пізніше.","paused":"⏸ Пауза ввімкнена: нові сповіщення надійдуть після її зняття."
+}
+}'
+
+# Настройки: файл $CONF читается заново при каждой проверке и в боте при каждом действии
+LANG_UI="ru"; LJSON=""
+load_conf() {
+    source "$CONF" || return 1
+    LANG_UI="${LANG_UI:-ru}"; [[ "$LANG_UI" == uk ]] || LANG_UI="ru"
+    LJSON=$(jq -c --arg l "$LANG_UI" '.[$l]' <<< "$I18N")
+    return 0
+}
+load_conf || exit 2
+t() { jq -r --arg k "$1" '.[$k] // $k' <<< "$LJSON"; }
+# Изменить одну строку в файле настроек (остальное не трогается)
+conf_set() {
+    local tmp
+    tmp=$(mktemp)
+    ( umask 077; grep -v "^${1}=" "$CONF" > "$tmp"; printf '%s=%q\n' "$1" "$2" >> "$tmp" )
+    cat "$tmp" > "$CONF"
+    rm -f "$tmp"
+    chmod 600 "$CONF" 2>/dev/null
+}
 
 log() {
     echo "$(date '+%F %T') $*" | tee -a "$LOG"
     [[ -f "$LOG" && $(stat -c %s "$LOG") -gt 500000 ]] && tail -n 300 "$LOG" > "${LOG}.tmp" && cat "${LOG}.tmp" > "$LOG" && rm -f "${LOG}.tmp"
 }
 
+# Тихие часы: если включены (QUIET=1), с 23:00 до 08:00 по времени QUIET_TZ сообщения приходят без звука
+quiet_now() {
+    [[ "${QUIET:-0}" == 1 ]] || return 1
+    local h
+    h=$(TZ="${QUIET_TZ:-Europe/Berlin}" date +%H 2>/dev/null) || return 1
+    h=$((10#$h))
+    (( h >= 23 || h < 8 ))
+}
+
 tg() {
-    local r
+    local r silent=false
+    quiet_now && silent=true
     r=$(curl -s -m 20 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
-        -d "chat_id=${TG_CHAT}" --data-urlencode "text=$1" 2>/dev/null </dev/null)
+        -d "chat_id=${TG_CHAT}" -d "disable_notification=${silent}" --data-urlencode "text=$1" 2>/dev/null </dev/null)
     [[ "$r" == *'"ok":true'* ]]
 }
 
@@ -926,14 +1053,16 @@ tg() {
 # загружаем в Telegram файлом: если просить Telegram скачать её по ссылке, он может думать десятки секунд, ответ не
 # успевает вернуться, и мы повторили бы уже доставленное. Подпись в Telegram не длиннее 1024 знаков.
 tgphoto() {
-    local r cap img hc sz
+    local r cap img hc sz silent=false
+    quiet_now && silent=true
     cap=$(printf '%s' "$2" | jq -Rrs '.[0:1000]' 2>/dev/null) || cap="$2"
     img=$(mktemp)
     hc=$(curl -sL -m 15 --max-filesize 8000000 -o "$img" -w '%{http_code}' "$1" 2>/dev/null </dev/null)
     sz=$(stat -c %s "$img" 2>/dev/null || echo 0)
     if [[ "$hc" != 200 || "$sz" -lt 1000 ]]; then rm -f "$img"; return 1; fi
     r=$(curl -s -m 30 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendPhoto" \
-        --form-string "chat_id=${TG_CHAT}" -F "photo=@${img};filename=poster.jpg" --form-string "caption=${cap}" 2>/dev/null </dev/null)
+        --form-string "chat_id=${TG_CHAT}" --form-string "disable_notification=${silent}" \
+        -F "photo=@${img};filename=poster.jpg" --form-string "caption=${cap}" 2>/dev/null </dev/null)
     rm -f "$img"
     [[ "$r" == *'"ok":true'* ]]
 }
@@ -963,22 +1092,22 @@ fetch() {
     return 1
 }
 
-# Как читать запись уведомления: data лежит строкой JSON (так её читает и сама Lampa)
+# Как читать запись уведомления: data лежит строкой JSON (так её читает и сама Lampa). Тексты берутся из $L (язык бота).
 JQ_DEFS='def dd: (.data | if type=="string" then (fromjson? // {}) else (. // {}) end);'
 JQ_MSG='try (
   dd as $d | ($d.card // {}) as $c
   | ($c.title // $c.name // $c.original_title // $c.original_name // "") as $t
   | (if $t != "" then ": " + ($t|tostring) else "" end) as $tt
   | (if (($d.comment // "")|tostring) != "" then "\n" + (($d.from // "")|tostring) + ": " + ($d.comment|tostring) else "" end) as $cm
-  | if $d.type == "discuss_reply" then "💬 Ответ в обсуждении" + $tt + $cm
-    elif $d.type == "friend_recommend" then "👍 Совет друга" + $tt + $cm
+  | if $d.type == "discuss_reply" then "💬 " + $L.reply + $tt + $cm
+    elif $d.type == "friend_recommend" then "👍 " + $L.friend + $tt + $cm
     elif (($c.seasons | type) == "object") and (($c.seasons | length) > 0) then
       ($c.seasons | keys_unsorted | .[-1]) as $s
-      | "📺 Новая серия" + $tt + "\nСезон " + $s + ", серия " + ($c.seasons[$s] | tostring)
-        + (if (($d.voice // "")|tostring) != "" then "\nОзвучка: " + ($d.voice|tostring) else "" end)
-    elif (($c.quality // "")|tostring) != "" then "🎞 Новое качество" + $tt + "\nКачество: " + ($c.quality|tostring)
-    else "🔔 Уведомление Lampa" + $tt end
-) catch "🔔 Уведомление Lampa"'
+      | "📺 " + $L.ep + $tt + "\n" + $L.season + " " + $s + ", " + $L.episode + " " + ($c.seasons[$s] | tostring)
+        + (if (($d.voice // "")|tostring) != "" then "\n" + $L.voice + ": " + ($d.voice|tostring) else "" end)
+    elif (($c.quality // "")|tostring) != "" then "🎞 " + $L.qnew + $tt + "\n" + $L.quality + ": " + ($c.quality|tostring)
+    else "🔔 " + $L.generic + $tt end
+) catch ("🔔 " + $L.generic)'
 
 # Постер уведомления: адрес картинки или пусто (как берёт сама Lampa: poster, img, poster_path; путь TMDB дополняем до адреса)
 JQ_POSTER='try (
@@ -1007,32 +1136,81 @@ send_with_poster() {
 # Отправка одной записи колокольчика: send_item запись [строка перед текстом]
 send_item() {
     local msg poster
-    msg=$(jq -r "$JQ_DEFS $JQ_MSG" <<< "$1" 2>/dev/null)
-    [[ -z "$msg" ]] && msg="🔔 Уведомление Lampa"
+    msg=$(jq -r --argjson L "$LJSON" "$JQ_DEFS $JQ_MSG" <<< "$1" 2>/dev/null)
+    [[ -z "$msg" ]] && msg="🔔 $(t generic)"
     poster=$(jq -r "$JQ_DEFS $JQ_POSTER" <<< "$1" 2>/dev/null)
     send_with_poster "$msg" "$poster" "$2"
 }
 
 # ---- Релизы фильмов: список «Цифровые релизы» из Lampa (его отдаёт CUB, раздел меню Lampa «Релизы»)
-# Хорошее качество = WEBDL и выше (WEBDL, BDRip, BluRay, Remux, 4K). WEBRIP, TS и подобное не считаются.
+# Качество по уровням: 1 WEBRip, 2 WEB-DL, 3 BDRip/BluRay/Remux, 4 4K. Хорошее = не ниже REL_MIN (по умолчанию webdl).
 JQ_RDEFS='def qn: ((.release_quality // "") | tostring | ascii_downcase | gsub("[^a-z0-9]"; ""));
-def good: qn | test("webdl|bdrip|brrip|bluray|remux|4k|uhd|2160");
+def qlevel: qn | if test("4k|uhd|2160") then 4 elif test("bluray|bdrip|brrip|remux") then 3 elif test("webdl") then 2 elif test("webrip") then 1 else 0 end;
+def good: qlevel >= $minlvl;
 def rid: ((.id // .imdb_id // "") | tostring);
+def qlabel: qn as $q | if ($q|test("4k|uhd|2160")) then "4K" elif ($q|test("remux")) then "Remux" elif ($q|test("bluray")) then "BluRay"
+  elif ($q|test("bdrip|brrip")) then "BDRip" elif ($q|test("webdl")) then "WEB-DL" elif ($q|test("webrip")) then "WEBRip"
+  else ((.release_quality // "") | tostring) end;
 '
+MINLVL=2; MINLABEL="WEB-DL"
+jqr() { jq --argjson minlvl "$MINLVL" "$@"; }
+set_minlvl() {
+    case "${REL_MIN:-webdl}" in
+        webrip) MINLVL=1; MINLABEL="WEBRip" ;;
+        bluray) MINLVL=3; MINLABEL="BluRay" ;;
+        4k) MINLVL=4; MINLABEL="4K" ;;
+        *) MINLVL=2; MINLABEL="WEB-DL" ;;
+    esac
+}
+set_minlvl
+
+# Подпись релиза. Ссылка на трейлер: из TMDB, если есть, иначе поиск на YouTube.
 JQ_RMSG='try (
   ((.title // .name // .original_title // .original_name // "") | tostring) as $t
   | (((.release_date // .first_air_date // "") | tostring)[0:4]) as $y
-  | ((.overview // "") | tostring) as $o
-  | "🎬 Новый релиз: " + $t + (if $y != "" then " (" + $y + ")" else "" end)
-    + "\nКачество: " + ((.release_quality // "") | tostring)
-    + (if (((.vote_average // 0) | tonumber? // 0) > 0) then "\nРейтинг TMDB: " + ((.vote_average | tonumber * 10 | round / 10) | tostring) else "" end)
+  | ((.overview // "") | tostring | gsub("^\\s+|\\s+$"; "")) as $o
+  | (.trailer // ("https://www.youtube.com/results?search_query=" + (($t + " " + $y + " " + $L.trailer) | @uri))) as $tr
+  | "🎬 " + $L.rel_new + ": " + $t + (if $y != "" then " (" + $y + ")" else "" end)
+    + "\n" + $L.quality + ": " + qlabel
+    + (if (((.vote_average // 0) | tonumber? // 0) > 0) then "\n" + $L.rating + ": " + ((.vote_average | tonumber * 10 | round / 10) | tostring) else "" end)
     + (if (((.imdb_rating // 0) | tonumber? // 0) > 0) then "\nIMDb: " + (.imdb_rating | tostring) else "" end)
-    + (if $o != "" then "\n\n" + $o[0:250] + (if ($o | length) > 250 then "…" else "" end) else "" end)
-) catch "🎬 Новый релиз"'
+    + (if $o != "" then "\n\n" + (if ($o | length) > 250 then ((if ($o[250:251] | test("\\s")) then $o[0:250] else ($o[0:250] | sub("\\s+\\S*$"; "")) end | sub("[,;:\\s-]+$"; "")) + "…") else $o end) else "" end)
+    + "\n\n▶️ " + $L.trailer + ": " + $tr
+) catch ("🎬 " + $L.rel_new)'
 JQ_RPOSTER='try (
   [.poster_path, .poster, .img] | map(select(. != null and . != "") | tostring) | (.[0] // "")
   | if test("^https?://") then . elif startswith("/") then "https://image.tmdb.org/t/p/w500" + . else "" end
 ) catch ""'
+
+# Дополнительные данные с TMDB (нужен ключ TMDB_KEY): название и описание на языке бота, постер, трейлер.
+# Печатает JSON или {} (нет ключа, нет ответа). Ключ вы получаете бесплатно на themoviedb.org (Настройки → API).
+tmdb_info() {
+    [[ -z "${TMDB_KEY:-}" ]] && { echo '{}'; return 0; }
+    local imdb tid r lang vl pl
+    lang="ru-RU"; vl="ru,en,null"; pl="ru"
+    [[ "$LANG_UI" == uk ]] && { lang="uk-UA"; vl="uk,en,null"; pl="uk"; }
+    imdb=$(jq -r '.imdb_id // empty' <<< "$1" 2>/dev/null)
+    [[ "$imdb" =~ ^tt[0-9]+$ ]] || { echo '{}'; return 0; }    # как в Lampa: фильм ищется по IMDb id
+    r=$(curl -s -m 15 "https://api.themoviedb.org/3/find/${imdb}?api_key=${TMDB_KEY}&external_source=imdb_id" 2>/dev/null </dev/null)
+    tid=$(jq -r '.movie_results[0].id // empty' <<< "$r" 2>/dev/null)
+    [[ "$tid" =~ ^[0-9]+$ ]] || { echo '{}'; return 0; }
+    r=$(curl -s -m 15 "https://api.themoviedb.org/3/movie/${tid}?api_key=${TMDB_KEY}&language=${lang}&append_to_response=videos&include_video_language=${vl}" 2>/dev/null </dev/null)
+    jq -c --arg pl "$pl" 'if (.id // null) == null then {} else {
+        title: (.title // null), overview: (.overview // null), poster_path: (.poster_path // null),
+        vote_average: (.vote_average // null),
+        trailer: ((.videos.results // []) | map(select(.site == "YouTube")) as $v
+            | (($v | map(select(.type == "Trailer"))) as $tr | (if ($tr | length) > 0 then $tr else $v end))
+            | ((map(select(.iso_639_1 == $pl)) + map(select(.iso_639_1 == "en")) + .) | .[0].key // null)
+            | if . then "https://www.youtube.com/watch?v=" + . else null end)
+      } end' <<< "$r" 2>/dev/null || echo '{}'
+}
+
+# Карточка релиза + данные TMDB поверх (только непустые): печатает JSON
+rel_enrich() {
+    local info
+    info=$(tmdb_info "$1"); [[ -n "$info" ]] || info='{}'
+    jq -c --argjson i "$info" '. + ($i | with_entries(select(.value != null and .value != "")))' <<< "$1" 2>/dev/null || echo "$1"
+}
 
 # Один запрос списка релизов (страница $1) в $RBODY. Зеркала те же, что у CUB, адрес tmdb.<зеркало>.
 fetch_rel() {
@@ -1061,50 +1239,204 @@ rel_collect() {
         if ! fetch_rel "$p"; then (( p == 1 )) && return 1; break; fi
         jq -c '.results[]?' "$RBODY" >> "$RALL" 2>/dev/null
     done
-    RJSON=$(jq -cs "$JQ_RDEFS"'reduce .[] as $x ([]; if ($x | rid) == "" or any(.[]; rid == ($x | rid)) then . else . + [$x] end)' "$RALL" 2>/dev/null)
+    RJSON=$(jqr -cs "$JQ_RDEFS"'reduce .[] as $x ([]; if ($x | rid) == "" or any(.[]; rid == ($x | rid)) then . else . + [$x] end)' "$RALL" 2>/dev/null)
     [[ -n "$RJSON" ]] || RJSON="[]"
     return 0
 }
 
+# Хорошие релизы из $RJSON (по одному JSON в строке, новые сверху) в массив goods
+goods_from_rjson() {
+    mapfile -t goods < <(jqr -c "$JQ_RDEFS"'.[] | select(good)' <<< "$RJSON" 2>/dev/null)
+}
+rel_id() { jqr -r "$JQ_RDEFS rid" <<< "$1" 2>/dev/null; }
+# Текст и постер релиза (с данными TMDB, если есть ключ): rel_build карточка → REL_MSG, REL_POSTER
+REL_MSG=""; REL_POSTER=""
+rel_build() {
+    local it
+    it=$(rel_enrich "$1")
+    REL_MSG=$(jqr -r --argjson L "$LJSON" "$JQ_RDEFS $JQ_RMSG" <<< "$it" 2>/dev/null)
+    [[ -z "$REL_MSG" ]] && REL_MSG="🎬 $(t rel_new)"
+    REL_POSTER=$(jq -r "$JQ_RPOSTER" <<< "$it" 2>/dev/null)
+}
+
 # Основной проход по релизам (вызывается при каждой проверке, если включено REL_ON=1)
 releases_run() {
-    local goods it k msg poster sent=0 skipped=0 i n
+    local goods it k sent=0 skipped=0 i n
     rel_collect || { log "Релизы: CUB не отдал список, повторю при следующей проверке"; return 0; }
-    mapfile -t goods < <(jq -c "$JQ_RDEFS"'.[] | select(good)' <<< "$RJSON" 2>/dev/null)
+    goods_from_rjson
     n=${#goods[@]}
     if [[ ! -f "$RSEEN" ]]; then
         : > "$RSEEN"
-        for it in "${goods[@]}"; do jq -r "$JQ_RDEFS rid" <<< "$it" >> "$RSEEN"; done
-        log "Релизы: первый запуск, фильмов в хорошем качестве уже ${n}: пропущены, дальше пришлю только новые"
-        tg "✅ Lampa: релизы фильмов подключены. Сейчас в списке «Цифровые релизы» фильмов в хорошем качестве (WEBDL и выше): ${n}. Их пропускаю, дальше пришлю только новые." || log "Telegram не принял сообщение о подключении релизов"
+        for it in "${goods[@]}"; do rel_id "$it" >> "$RSEEN"; done
+        log "Релизы: первый запуск, фильмов в качестве ${MINLABEL} и выше уже ${n}: пропущены, дальше пришлю только новые"
+        tg "$(printf "$(t conn_rel)" "$MINLABEL" "$n")" || log "Telegram не принял сообщение о подключении релизов"
         if (( n > 0 )); then
-            msg=$(jq -r "$JQ_RMSG" <<< "${goods[0]}" 2>/dev/null)
-            poster=$(jq -r "$JQ_RPOSTER" <<< "${goods[0]}" 2>/dev/null)
-            send_with_poster "$msg" "$poster" "🧪 Пример: так будут приходить релизы. Сейчас в списке самый свежий в хорошем качестве:" || log "Telegram не принял пример релиза"
+            rel_build "${goods[0]}"
+            send_with_poster "$REL_MSG" "$REL_POSTER" "$(t ex_rel)" || log "Telegram не принял пример релиза"
         fi
         return 0
     fi
     # от старых к новым, чтобы в Telegram они шли в порядке выхода
     for (( i = n - 1; i >= 0; i-- )); do
         it="${goods[$i]}"
-        k=$(jq -r "$JQ_RDEFS rid" <<< "$it" 2>/dev/null)
+        k=$(rel_id "$it")
         [[ -z "$k" ]] && continue
         grep -qxF "$k" "$RSEEN" && continue
         if (( sent >= MAX_SEND )); then echo "$k" >> "$RSEEN"; skipped=$((skipped + 1)); continue; fi
-        msg=$(jq -r "$JQ_RMSG" <<< "$it" 2>/dev/null); [[ -z "$msg" ]] && msg="🎬 Новый релиз"
-        poster=$(jq -r "$JQ_RPOSTER" <<< "$it" 2>/dev/null)
-        if send_with_poster "$msg" "$poster"; then
+        rel_build "$it"
+        if send_with_poster "$REL_MSG" "$REL_POSTER"; then
             echo "$k" >> "$RSEEN"; sent=$((sent + 1))
         else
             log "Релизы: Telegram не принял сообщение, повторю при следующей проверке"
             break
         fi
     done
-    (( skipped )) && tg "🎬 Lampa: и ещё ${skipped} новых релизов в хорошем качестве, смотрите раздел «Релизы» в приложении."
+    (( skipped )) && tg "$(printf "$(t more_rel)" "$skipped")"
     (( sent + skipped )) && log "Релизы: отправлено в Telegram ${sent}$( (( skipped )) && echo ", ещё ${skipped} одной строкой")"
     [[ $(wc -l < "$RSEEN") -gt 3000 ]] && tail -n 2000 "$RSEEN" > "${RSEEN}.tmp" && cat "${RSEEN}.tmp" > "$RSEEN" && rm -f "${RSEEN}.tmp"
     return 0
 }
+
+# ---------------- Бот: меню и настройки в Telegram (ключ --bot) ----------------
+api() {   # api метод [аргументы curl]
+    local m="$1"; shift
+    curl -s -m 30 -X POST "https://api.telegram.org/bot${TG_TOKEN}/${m}" "$@" 2>/dev/null </dev/null
+}
+menu_kb() {
+    jq -nc --argjson L "$LJSON" '{keyboard: [[{text: $L.btn_last}, {text: $L.btn_rel}], [{text: $L.btn_status}, {text: $L.btn_check}], [{text: $L.btn_settings}]],
+        resize_keyboard: true, is_persistent: true}'
+}
+bot_send() {   # bot_send текст [клавиатура JSON]
+    local a=(-d "chat_id=${TG_CHAT}" --data-urlencode "text=$1")
+    [[ -n "$2" ]] && a+=(--data-urlencode "reply_markup=$2")
+    api sendMessage "${a[@]}" > /dev/null
+}
+onoff() { if [[ "$1" == 1 ]]; then t on; else t off; fi; }
+settings_text() {
+    printf '%s\n\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n%s: %s\n\n%s' "$(t set_title)" \
+        "$(t s_lang)" "$(t lang_name)" "$(t s_rel)" "$(onoff "${REL_ON:-0}")" "$(t s_min)" "$MINLABEL" \
+        "$(t s_quiet)" "$(onoff "${QUIET:-0}")" "$(t s_pause)" "$(onoff "${PAUSED:-0}")" "$(t set_hint)"
+}
+settings_kb() {
+    jq -nc --argjson L "$LJSON" --arg lang "$LANG_UI" --arg rel "${REL_ON:-0}" --arg min "${REL_MIN:-webdl}" --arg q "${QUIET:-0}" --arg p "${PAUSED:-0}" '
+      def ck($c): if $c then "✅ " else "" end;
+      def sw($v): if $v == "1" then "✅" else "⬜" end;
+      def flip($v): if $v == "1" then "0" else "1" end;
+      {inline_keyboard: [
+        [{text: (ck($lang == "ru") + "Русский"), callback_data: "lang:ru"}, {text: (ck($lang == "uk") + "Українська"), callback_data: "lang:uk"}],
+        [{text: ($L.s_rel + " " + sw($rel)), callback_data: ("rel:" + flip($rel))}],
+        [{text: (ck($min == "webrip") + "WEBRip"), callback_data: "min:webrip"}, {text: (ck($min == "webdl") + "WEB-DL"), callback_data: "min:webdl"},
+         {text: (ck($min == "bluray") + "BluRay"), callback_data: "min:bluray"}, {text: (ck($min == "4k") + "4K"), callback_data: "min:4k"}],
+        [{text: ($L.s_quiet + " " + sw($q)), callback_data: ("quiet:" + flip($q))}],
+        [{text: ($L.s_pause + " " + sw($p)), callback_data: ("pause:" + flip($p))}]
+      ]}'
+}
+bot_status_text() {
+    local now last ago nseen nrel rel line
+    now=$(date +%s); last=$(cat "$STATE_DIR/last_run" 2>/dev/null)
+    if [[ "$last" =~ ^[0-9]+$ ]]; then
+        ago=$(( (now - last) / 60 ))
+        if (( ago < 1 )); then ago=$(t just_now); else ago=$(printf "$(t min_ago)" "$ago"); fi
+    else
+        ago=$(t st_never)
+    fi
+    nseen=0; [[ -f "$SEEN" ]] && nseen=$(wc -l < "$SEEN")
+    if [[ "${REL_ON:-0}" == 1 ]]; then
+        nrel=0; [[ -f "$RSEEN" ]] && nrel=$(wc -l < "$RSEEN")
+        rel=$(printf "$(t st_relseen)" "$(t on) (${MINLABEL}+)" "$nrel")
+    else
+        rel=$(t off)
+    fi
+    printf '%s\n\n%s\n%s\n%s\n🌐 %s · 🌙 %s · ⏸ %s' "$(t status_title)" "$(printf "$(t st_check)" "$EVERY_MIN" "$ago")" \
+        "$(printf "$(t st_seen)" "$nseen")" "$(printf "$(t st_rel)" "$rel")" "$(t lang_name)" "$(onoff "${QUIET:-0}")" "$(onoff "${PAUSED:-0}")"
+    [[ -f "$STATE_DIR/auth_fail" ]] && printf '\n\n%s' "$(t st_cub_bad)"
+}
+LOG_LINES() { if [[ -f "$LOG" ]]; then wc -l < "$LOG"; else echo 0; fi; }
+bot_callback() {   # bot_callback id_запроса данные id_сообщения
+    local cbid="$1" k="${2%%:*}" v="${2#*:}" mid="$3" langchg=0 relchg=0 resume=0
+    case "$k" in
+        lang) if [[ "$v" == ru || "$v" == uk ]]; then conf_set LANG_UI "$v"; langchg=1; fi ;;
+        rel) if [[ "$v" == 0 || "$v" == 1 ]]; then conf_set REL_ON "$v"; rm -f "$RSEEN"; relchg=1; fi ;;
+        min) case "$v" in webrip|webdl|bluray|4k) conf_set REL_MIN "$v"; rm -f "$RSEEN"; relchg=1 ;; esac ;;
+        quiet) [[ "$v" == 0 || "$v" == 1 ]] && conf_set QUIET "$v" ;;
+        pause) if [[ "$v" == 0 || "$v" == 1 ]]; then conf_set PAUSED "$v"; [[ "$v" == 0 ]] && resume=1; fi ;;
+    esac
+    load_conf; set_minlvl
+    api answerCallbackQuery -d "callback_query_id=${cbid}" > /dev/null
+    api editMessageText -d "chat_id=${TG_CHAT}" -d "message_id=${mid}" --data-urlencode "text=$(settings_text)" \
+        --data-urlencode "reply_markup=$(settings_kb)" > /dev/null
+    (( langchg )) && bot_send "$(t menu_ready)" "$(menu_kb)"
+    # новая точка отсчёта для релизов / снятая пауза: запускаем проверку сразу, не ждём таймер
+    if (( (relchg && ${REL_ON:-0} == 1) || resume )); then systemctl start --no-block "$CHECK_UNIT" > /dev/null 2>&1; fi
+}
+bot_action() {   # bot_action последнее|релиз|статус|проверить|настройки|меню
+    local rc before out
+    case "$1" in
+        menu) bot_send "$(t menu_ready)" "$(menu_kb)" ;;
+        last) "$SELF" --last > /dev/null 2>&1; rc=$?
+              if (( rc == 3 )); then bot_send "$(t no_notice)"; elif (( rc != 0 )); then bot_send "$(t err_cub)"; fi ;;
+        rel)  "$SELF" --rel-last > /dev/null 2>&1; rc=$?
+              if (( rc == 3 )); then bot_send "$(t no_good)"; elif (( rc != 0 )); then bot_send "$(t err_cub)"; fi ;;
+        status) bot_send "$(bot_status_text)" ;;
+        check)
+            [[ "${PAUSED:-0}" == 1 ]] && { bot_send "$(t paused)"; return 0; }
+            bot_send "$(t checking)"
+            before=$(LOG_LINES)
+            systemctl start "$CHECK_UNIT" > /dev/null 2>&1
+            out=$(tail -n +"$(( before + 1 ))" "$LOG" 2>/dev/null)
+            if [[ "$out" == *"недоступен"* || "$out" == *"не принял"* || "$out" == *"не отдал"* ]]; then bot_send "$(t err_cub)"
+            elif [[ "$out" != *"тправлено"* && "$out" != *"ервый запуск"* ]]; then bot_send "$(t check_done)"; fi ;;
+        settings) bot_send "$(settings_text)" "$(settings_kb)" ;;
+    esac
+}
+handle_update() {
+    local u="$1" chat text cbid act
+    chat=$(jq -r '(.message.chat.id // .callback_query.message.chat.id // "") | tostring' <<< "$u" 2>/dev/null)
+    [[ "$chat" == "$TG_CHAT" ]] || return 0    # отвечаем только вам: чужие сообщения игнорируются
+    load_conf; set_minlvl
+    cbid=$(jq -r '.callback_query.id // empty' <<< "$u")
+    if [[ -n "$cbid" ]]; then
+        bot_callback "$cbid" "$(jq -r '.callback_query.data // ""' <<< "$u")" "$(jq -r '.callback_query.message.message_id // ""' <<< "$u")"
+        return 0
+    fi
+    text=$(jq -r '.message.text // empty' <<< "$u")
+    [[ -z "$text" ]] && return 0
+    case "$text" in
+        /start|/start*|/menu|/menu*) act=menu ;;
+        /status|/status*) act=status ;;
+        /settings|/settings*) act=settings ;;
+        *) act=$(jq -r --arg x "$text" '[.[] | (if .btn_last == $x then "last" elif .btn_rel == $x then "rel" elif .btn_status == $x then "status"
+                 elif .btn_check == $x then "check" elif .btn_settings == $x then "settings" else empty end)] | .[0] // empty' <<< "$I18N") ;;
+    esac
+    [[ -n "$act" ]] && bot_action "$act"
+    return 0
+}
+bot_main() {
+    local off="" r mx
+    echo "Бот меню запущен"
+    [[ -s "$STATE_DIR/bot_offset" ]] && off=$(cat "$STATE_DIR/bot_offset")
+    if [[ ! "$off" =~ ^[0-9]+$ ]]; then    # первый запуск: старые сообщения боту пропускаем
+        r=$(api getUpdates -d "offset=-1" -d "timeout=0")
+        mx=$(jq -r '[.result[]?.update_id] | max // empty' <<< "$r" 2>/dev/null)
+        off=0; [[ "$mx" =~ ^[0-9]+$ ]] && off=$(( mx + 1 ))
+        echo "$off" > "$STATE_DIR/bot_offset"
+    fi
+    # меню: при первом запуске и при смене языка
+    if [[ "$(cat "$STATE_DIR/bot_menu_lang" 2>/dev/null)" != "$LANG_UI" ]]; then
+        bot_send "$(t menu_ready)" "$(menu_kb)" && echo "$LANG_UI" > "$STATE_DIR/bot_menu_lang"
+    fi
+    while true; do
+        load_conf; set_minlvl
+        r=$(api getUpdates -d "offset=${off}" -d "timeout=50" -d 'allowed_updates=["message","callback_query"]')
+        if ! jq -e '.ok == true' <<< "$r" > /dev/null 2>&1; then sleep 10; continue; fi
+        while IFS= read -r u; do
+            [[ -n "$u" ]] && handle_update "$u"
+        done < <(jq -c '.result[]?' <<< "$r")
+        mx=$(jq -r '[.result[]?.update_id] | max // empty' <<< "$r" 2>/dev/null)
+        if [[ "$mx" =~ ^[0-9]+$ ]]; then off=$(( mx + 1 )); echo "$off" > "$STATE_DIR/bot_offset"; fi
+    done
+}
+if (( BOT )); then bot_main; exit 0; fi
 
 # ---- Режим --check: что отвечает CUB (ничего не отправляется и не запоминается)
 if (( CHECK )); then
@@ -1120,8 +1452,8 @@ if (( CHECK )); then
     total=$(jq '[.notice[]?] | length' "$BODY" 2>/dev/null || echo 0)
     eps=$(jq "$JQ_DEFS [.notice[]? | dd | select(try ((.card.seasons|type)==\"object\") catch false)] | length" "$BODY" 2>/dev/null || echo 0)
     withvoice=$(jq "$JQ_DEFS [.notice[]? | dd | select(try ((.card.seasons|type)==\"object\") catch false) | select(try ((.voice // \"\") != \"\") catch false)] | length" "$BODY" 2>/dev/null || echo 0)
-    sample=$(jq -r "$JQ_DEFS [.notice[]?] | sort_by(.time // 0) | last | select(. != null) | ($JQ_MSG)" "$BODY" 2>/dev/null)
     withposter=$(jq "$JQ_DEFS [.notice[]? | ($JQ_POSTER) | select(. != \"\")] | length" "$BODY" 2>/dev/null || echo 0)
+    sample=$(jq -r --argjson L "$LJSON" "$JQ_DEFS [.notice[]?] | sort_by(.time // 0) | last | select(. != null) | ($JQ_MSG)" "$BODY" 2>/dev/null)
     echo "✅ CUB ответил: ${FETCH_DOMAIN} (HTTP ${FETCH_CODE})"
     echo "   Уведомлений в колокольчике: ${total}"
     echo "   Из них о новых сериях: ${eps}, озвучка указана в: ${withvoice}"
@@ -1148,7 +1480,7 @@ if (( LAST )); then
         echo "ℹ️ В колокольчике пока нет уведомлений, присылать нечего."
         exit 3
     fi
-    if send_item "$last" "🧪 Проверка: так выглядит последнее уведомление из колокольчика"; then
+    if send_item "$last" "$(t chk_bell)"; then
         case "$SENT_AS" in
             photo) echo "✅ Отправлено в Telegram с постером." ;;
             text_posterfail) echo "✅ Отправлено в Telegram текстом: постер у уведомления есть, но его не удалось скачать или Telegram не принял картинку." ;;
@@ -1168,19 +1500,34 @@ if (( REL_CHECK )); then
         exit 1
     fi
     total=$(jq 'length' <<< "$RJSON")
-    ngood=$(jq "$JQ_RDEFS"'[.[] | select(good)] | length' <<< "$RJSON")
+    ngood=$(jqr "$JQ_RDEFS"'[.[] | select(good)] | length' <<< "$RJSON")
     labels=$(jq -r '[.[] | ((.release_quality // "нет") | tostring)] | group_by(.) | map("\(.[0]): \(length)") | join(", ")' <<< "$RJSON")
     ntitle=$(jq '[.[] | select(((.title // .name // .original_title // "") | tostring) != "")] | length' <<< "$RJSON")
     nover=$(jq '[.[] | select(((.overview // "") | tostring) != "")] | length' <<< "$RJSON")
     nposter=$(jq "[.[] | ($JQ_RPOSTER) | select(. != \"\")] | length" <<< "$RJSON")
     echo "✅ CUB отдал список релизов: фильмов в первых 3 страницах: ${total}"
     echo "   Качество в списке: ${labels:-нет данных}"
-    echo "   В хорошем качестве (WEBDL и выше): ${ngood}"
+    echo "   В качестве ${MINLABEL} и выше: ${ngood}"
     echo "   Есть название: ${ntitle}, описание: ${nover}, постер: ${nposter} (из ${total})"
-    first=$(jq -c "$JQ_RDEFS"'[.[] | select(good)] | .[0] // empty' <<< "$RJSON")
+    first=$(jqr -c "$JQ_RDEFS"'[.[] | select(good)] | .[0] // empty' <<< "$RJSON")
     if [[ -n "$first" ]]; then
+        if [[ -n "${TMDB_KEY:-}" ]]; then
+            info=$(tmdb_info "$first")
+            if [[ "$info" == "{}" || -z "$info" ]]; then
+                if [[ "$(jq -r '.imdb_id // ""' <<< "$first")" =~ ^tt[0-9]+$ ]]; then
+                    echo "   TMDB: ключ задан, но ответа нет (ключ неверный или TMDB недоступен): названия и трейлер берутся без TMDB"
+                else
+                    echo "   TMDB: ключ задан, но у этого фильма в списке нет IMDb id, поэтому TMDB для него не использован"
+                fi
+            else
+                echo "   TMDB: ключ работает, название и описание на языке бота, трейлер: $(jq -r '.trailer // "не найден (будет ссылка на поиск YouTube)"' <<< "$info")"
+            fi
+        else
+            echo "   TMDB: ключ не задан (пункт 5 → 6 → 4): без него названия как у CUB, а вместо трейлера ссылка на поиск YouTube"
+        fi
+        rel_build "$first"
         echo "   Самый свежий в хорошем качестве придёт в Telegram в таком виде:"
-        jq -r "$JQ_RMSG" <<< "$first" | sed 's/^/     | /'
+        sed 's/^/     | /' <<< "$REL_MSG"
     fi
     exit 0
 fi
@@ -1191,14 +1538,13 @@ if (( REL_LAST )); then
         echo "❌ CUB не отдал список релизов ни на одном зеркале. Попробуйте позже."
         exit 1
     fi
-    first=$(jq -c "$JQ_RDEFS"'[.[] | select(good)] | .[0] // empty' <<< "$RJSON")
+    first=$(jqr -c "$JQ_RDEFS"'[.[] | select(good)] | .[0] // empty' <<< "$RJSON")
     if [[ -z "$first" ]]; then
-        echo "ℹ️ В первых 3 страницах списка нет фильмов в хорошем качестве (WEBDL и выше), присылать нечего."
+        echo "ℹ️ В первых 3 страницах списка нет фильмов в качестве ${MINLABEL} и выше, присылать нечего."
         exit 3
     fi
-    msg=$(jq -r "$JQ_RMSG" <<< "$first" 2>/dev/null); [[ -z "$msg" ]] && msg="🎬 Новый релиз"
-    poster=$(jq -r "$JQ_RPOSTER" <<< "$first" 2>/dev/null)
-    if send_with_poster "$msg" "$poster" "🧪 Проверка: так выглядит релиз в хорошем качестве"; then
+    rel_build "$first"
+    if send_with_poster "$REL_MSG" "$REL_POSTER" "$(t chk_rel)"; then
         case "$SENT_AS" in
             photo) echo "✅ Отправлено в Telegram с постером." ;;
             text_posterfail) echo "✅ Отправлено в Telegram текстом: постер есть, но его не удалось скачать или Telegram не принял картинку." ;;
@@ -1210,7 +1556,11 @@ if (( REL_LAST )); then
     exit 1
 fi
 
-# ---- Обычный запуск
+# ---- Обычный запуск (по таймеру)
+exec 9>"$STATE_DIR/lock"
+flock -n 9 || { log "Другая проверка ещё идёт, пропускаю"; exit 0; }
+date +%s > "$STATE_DIR/last_run"
+[[ "${PAUSED:-0}" == 1 ]] && exit 0      # пауза из меню бота: ничего не проверяем, всё придёт после снятия паузы
 (( ${REL_ON:-0} == 1 )) && releases_run
 fetch; rc=$?
 if (( rc == 2 )); then
@@ -1218,7 +1568,7 @@ if (( rc == 2 )); then
     echo "$n" > "$STATE_DIR/auth_fail"
     log "CUB не принял токен (HTTP ${AUTH_CODE}, зеркало ${AUTH_DOMAIN}), подряд: ${n}"
     if (( n >= AUTH_ALERT_AFTER )) && [[ ! -f "$STATE_DIR/auth_alerted" ]]; then
-        tg "⚠️ Lampa: CUB перестал принимать вход в аккаунт. Уведомления о сериях не приходят. Запустите lampa.sh, пункт 5 (Уведомления в Telegram), пункт 1 и войдите в CUB заново." && touch "$STATE_DIR/auth_alerted"
+        tg "$(t auth_alert)" && touch "$STATE_DIR/auth_alerted"
     fi
     exit 0
 elif (( rc == 1 )); then
@@ -1235,9 +1585,9 @@ if [[ ! -f "$SEEN" ]]; then
     : > "$SEEN"
     for it in "${ITEMS[@]}"; do keyof "$it" >> "$SEEN"; done
     log "Первый запуск: ${#ITEMS[@]} старых уведомлений пропущено, дальше буду присылать только новые"
-    tg "✅ Lampa: уведомления подключены. Старые уведомления (${#ITEMS[@]}) пропущены, дальше буду присылать только новые." || log "Telegram не принял сообщение о подключении"
+    tg "$(printf "$(t conn_bell)" "${#ITEMS[@]}")" || log "Telegram не принял сообщение о подключении"
     if (( ${#ITEMS[@]} > 0 )); then
-        send_item "${ITEMS[$(( ${#ITEMS[@]} - 1 ))]}" "🧪 Пример: так будут приходить уведомления. Сейчас в колокольчике последнее такое:" || log "Telegram не принял пример уведомления"
+        send_item "${ITEMS[$(( ${#ITEMS[@]} - 1 ))]}" "$(t ex_bell)" || log "Telegram не принял пример уведомления"
     fi
     exit 0
 fi
@@ -1254,12 +1604,12 @@ for it in "${ITEMS[@]}"; do
         break
     fi
 done
-(( skipped )) && tg "🔔 Lampa: и ещё ${skipped} уведомлений, смотрите колокольчик в приложении."
+(( skipped )) && tg "$(printf "$(t more_bell)" "$skipped")"
 (( sent + skipped )) && log "Отправлено в Telegram: ${sent}$( (( skipped )) && echo ", ещё ${skipped} одной строкой")"
 [[ $(wc -l < "$SEEN") -gt 3000 ]] && tail -n 2000 "$SEEN" > "${SEEN}.tmp" && cat "${SEEN}.tmp" > "$SEEN" && rm -f "${SEEN}.tmp"
 exit 0
 WORKER_EOF
-    chmod 755 "$NOTIFY_WORKER"
+    chmod 755 "${NOTIFY_WORKER}.new" && mv -f "${NOTIFY_WORKER}.new" "$NOTIFY_WORKER"
 }
 
 # Службы systemd: служба (одна проверка) и таймер (каждые NOTIFY_EVERY)
@@ -1288,15 +1638,32 @@ Unit=${NOTIFY_UNIT}.service
 [Install]
 WantedBy=timers.target
 EOF
+    cat > "$NOTIFY_UNIT_DIR/${NOTIFY_BOT_UNIT}.service" <<EOF
+[Unit]
+Description=Lampa: меню и настройки бота в Telegram
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${NOTIFY_WORKER} --bot
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
 }
 
 # Удаление всего, что создаёт настройка (без вопросов; пакет jq отдельно: notify_offer_purge_pkgs)
 rm_notify() {
     echo "Удаление уведомлений Lampa в Telegram..."
+    systemctl disable --now "${NOTIFY_BOT_UNIT}.service" &> /dev/null
     systemctl disable --now "${NOTIFY_UNIT}.timer" &> /dev/null
     systemctl stop "${NOTIFY_UNIT}.service" &> /dev/null
-    rm -f "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.timer" "$NOTIFY_UNIT_DIR/${NOTIFY_UNIT}.service" \
-          "$NOTIFY_WORKER" "$NOTIFY_CONF" "$NOTIFY_LOG"
+    rm -f "${NOTIFY_UNIT_DIR:?}/${NOTIFY_UNIT:?}.timer" "${NOTIFY_UNIT_DIR:?}/${NOTIFY_UNIT:?}.service" \
+          "${NOTIFY_UNIT_DIR:?}/${NOTIFY_BOT_UNIT:?}.service" "${NOTIFY_WORKER:?}" "${NOTIFY_WORKER:?}.new" "${NOTIFY_CONF:?}" "${NOTIFY_LOG:?}"
     rm -rf "$NOTIFY_STATE_DIR"
     systemctl daemon-reload &> /dev/null
 }
@@ -1319,6 +1686,7 @@ notify_setup() {
     ensure_notify_deps || return 1
     notify_ask_bot || { echo "Настройка остановлена, ничего не изменено."; return 1; }
     notify_ask_cub || { echo "Настройка остановлена, ничего не изменено."; return 1; }
+    notify_ask_lang "$(notify_conf_get LANG_UI ru)"
 
     # Проверка на временных файлах: старые настройки не трогаем, пока новые не проверены
     echo ""
@@ -1343,7 +1711,10 @@ notify_setup() {
 
     echo ""
     echo "Включаю уведомления..."
-    N_REL_ON=0; notify_rel_on && N_REL_ON=1    # выбор по релизам фильмов при повторной настройке сохраняется
+    # остальные настройки (релизы, минимум качества, тихий режим, пауза, ключ TMDB) при повторной настройке сохраняются
+    N_REL_ON=$(notify_conf_get REL_ON 0); N_REL_MIN=$(notify_conf_get REL_MIN webdl); N_QUIET=$(notify_conf_get QUIET 0)
+    N_PAUSED=$(notify_conf_get PAUSED 0); N_TMDB_KEY=$(notify_conf_get TMDB_KEY "")
+    systemctl disable --now "${NOTIFY_BOT_UNIT}.service" &> /dev/null
     systemctl disable --now "${NOTIFY_UNIT}.timer" &> /dev/null
     rm -rf "$NOTIFY_STATE_DIR"; mkdir -p "$NOTIFY_STATE_DIR"
     write_notify_conf "$NOTIFY_CONF"
@@ -1355,8 +1726,10 @@ notify_setup() {
     systemctl start "${NOTIFY_UNIT}.service"   # первая проверка: запоминает старые уведомления и присылает «подключено»
     echo ""
     notify_log_since "$before"
+    systemctl enable --now "${NOTIFY_BOT_UNIT}.service" > /dev/null 2>&1 || echo "⚠️ Не удалось запустить службу меню бота ${NOTIFY_BOT_UNIT}.service: уведомления работают, но кнопок в Telegram не будет."
     echo ""
-    echo "✅ Готово. В Telegram должно прийти сообщение «уведомления подключены» и пример последнего уведомления."
+    echo "✅ Готово. В Telegram должно прийти сообщение «уведомления подключены», пример последнего уведомления и кнопки меню."
+    echo "   Меню и настройки бота: кнопки внизу экрана Telegram (значок из четырёх квадратов рядом со скрепкой)."
     echo "   Дальше скрипт проверяет колокольчик раз в ${NOTIFY_EVERY_TXT} и присылает только новое."
     echo "   Посмотреть состояние: пункт 2 этого меню."
     return 0
@@ -1371,14 +1744,16 @@ notify_status() {
     echo ""
     echo "Бот: ${tok:0:10}... (чат ${chat:-не задан})"
     echo "Проверка: раз в ${NOTIFY_EVERY_TXT}; таймер: $(systemctl is-active "${NOTIFY_UNIT}.timer" 2>/dev/null)"
+    echo "Меню бота в Telegram (кнопки): $(systemctl is-active "${NOTIFY_BOT_UNIT}.service" 2>/dev/null)"
+    echo "Язык бота: $(notify_conf_get LANG_UI ru); тихий режим ночью: $(notify_conf_get QUIET 0); пауза: $(notify_conf_get PAUSED 0) (1 = включено)"
     systemctl list-timers --no-pager "${NOTIFY_UNIT}.timer" 2>/dev/null | head -n 3
     n=0; [[ -f "$NOTIFY_STATE_DIR/seen" ]] && n=$(wc -l < "$NOTIFY_STATE_DIR/seen")
     echo "Уведомлений уже учтено: ${n}"
     if notify_rel_on; then
         nr=0; [[ -f "$NOTIFY_STATE_DIR/rel_seen" ]] && nr=$(wc -l < "$NOTIFY_STATE_DIR/rel_seen")
-        echo "Релизы фильмов (WEBDL и выше): включены, уже учтено ${nr}"
+        echo "Релизы фильмов (минимум $(notify_rel_min_label)): включены, уже учтено ${nr}; ключ TMDB: $(notify_tmdb_state)"
     else
-        echo "Релизы фильмов (WEBDL и выше): выключены (пункт 6)"
+        echo "Релизы фильмов: выключены (пункт 6)"
     fi
     [[ -f "$NOTIFY_STATE_DIR/auth_fail" ]] && echo "⚠️ CUB отказывает во входе (подряд: $(cat "$NOTIFY_STATE_DIR/auth_fail")). Если не пройдёт само, повторите настройку (пункт 1)."
     echo ""
@@ -1434,10 +1809,15 @@ notify_rel_toggle() {
         return 0
     fi
     echo ""
-    echo "Релизы фильмов: когда в разделе Lampa «Релизы» (цифровые релизы) фильм появляется в качестве WEBDL или выше"
-    echo "(WEBDL, BDRip, BluRay, Remux, 4K), вы получите уведомление с постером. WEBRIP и TS не считаются."
-    echo "Фильм, который сначала был TS, а потом стал WEBDL, придёт в тот момент, когда стал WEBDL. Каждый фильм один раз."
+    echo "Релизы фильмов: когда в разделе Lampa «Релизы» (цифровые релизы) фильм появляется в качестве WEB-DL или выше"
+    echo "(WEB-DL, BDRip, BluRay, Remux, 4K), вы получите уведомление с постером, качеством, рейтингом и ссылкой на трейлер."
+    echo "WEBRip и TS не считаются (минимум качества меняется кнопками бота: ⚙️ Настройки). Каждый фильм приходит один раз,"
+    echo "а фильм, который сначала был TS, а потом стал WEB-DL, придёт в тот момент, когда стал WEB-DL."
     echo "Что уже есть в хорошем качестве сейчас, будет пропущено."
+    if [[ -z "$(notify_conf_get TMDB_KEY "")" ]]; then
+        echo ""
+        echo "Совет: чтобы названия и описания были на языке бота, а ссылка вела на настоящий трейлер, укажите ключ TMDB (пункт 6 → 4, бесплатно)."
+    fi
     echo ""
     echo "Спрашиваю у CUB список релизов..."
     "$NOTIFY_WORKER" --rel-check
@@ -1467,22 +1847,66 @@ notify_rel_check() {
     "$NOTIFY_WORKER" --rel-check
 }
 
+# Ключ TMDB (необязательно): с ним релиз приходит с названием и описанием на языке бота и ссылкой на настоящий трейлер.
+# Ключ личный и бесплатный, хранится только в настройках (права 600). Без ключа названия берутся у CUB, а вместо трейлера
+# в сообщении ссылка на поиск трейлера в YouTube.
+notify_tmdb_key() {
+    if ! notify_installed; then echo "ℹ️ Сначала настройте уведомления (пункт 1)."; return 0; fi
+    local k cur
+    cur=$(notify_conf_get TMDB_KEY "")
+    echo ""
+    echo "Ключ TMDB нужен, чтобы в релизах были название и описание на языке бота (русский или украинский) и ссылка на трейлер."
+    echo "Как получить (бесплатно, 2 минуты): themoviedb.org → войти или зарегистрироваться → Settings → API → запросить ключ"
+    echo "(тип Developer, для личного использования). Нужен «API Key» (короткая строка из 32 букв и цифр), а не «Read Access Token»."
+    if [[ -n "$cur" ]]; then
+        echo "Сейчас ключ задан (${cur:0:4}...)."
+        echo "Введите новый ключ, или - чтобы удалить ключ, или Enter, чтобы ничего не менять."
+    else
+        echo "Сейчас ключ не задан. Вставьте ключ (ввод скрыт) или нажмите Enter, чтобы отменить."
+    fi
+    read -rsp "Ключ TMDB: " k || k=""
+    echo ""
+    if [[ -z "$k" ]]; then echo "Ничего не изменено."; return 0; fi
+    if [[ "$k" == "-" ]]; then
+        notify_conf_set TMDB_KEY ""
+        echo "✅ Ключ TMDB удалён: названия берутся у CUB, вместо трейлера ссылка на поиск YouTube."
+        return 0
+    fi
+    if ! [[ "$k" =~ ^[0-9a-fA-F]{32}$ ]]; then
+        echo "❌ Это не похоже на API Key TMDB (должно быть 32 символа: цифры и буквы a-f). Ничего не изменено."
+        return 0
+    fi
+    local code
+    code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' "https://api.themoviedb.org/3/configuration?api_key=${k}" 2>/dev/null </dev/null)
+    if [[ "$code" == 401 ]]; then
+        echo "❌ TMDB не принял этот ключ (ответ 401). Проверьте, что скопирован «API Key». Ничего не изменено."
+        return 0
+    elif [[ "$code" != 200 ]]; then
+        ask_no "TMDB не ответил (HTTP ${code:-нет}), ключ не проверен. Всё равно сохранить?" || { echo "Ничего не изменено."; return 0; }
+    fi
+    notify_conf_set TMDB_KEY "$k"
+    echo "✅ Ключ TMDB сохранён. Проверить, как выглядит релиз: пункт 2 (пришлёт в Telegram) или пункт 3 (покажет здесь)."
+}
+
 notify_rel_menu() {
     local c
     while true; do
         echo ""
-        echo " ===== Релизы фильмов (WEBDL и выше) ====="
-        if notify_rel_on; then echo "  Состояние: включено"; else echo "  Состояние: выключено"; fi
+        echo " ===== Релизы фильмов ====="
+        if notify_rel_on; then echo "  Состояние: включено (минимум $(notify_rel_min_label))"; else echo "  Состояние: выключено"; fi
+        echo "  Ключ TMDB: $(notify_tmdb_state)"
         echo " 1. Включить / выключить"
         echo " 2. Прислать самый свежий релиз в Telegram (проверка)"
         echo " 3. Что в списке релизов (диагностика, ничего не отправляет)"
+        echo " 4. Ключ TMDB (названия и описания на языке бота, трейлер)"
         echo " 0. Назад"
         echo ""
-        read -rp "Введите номер действия (0-3): " c || return 0
+        read -rp "Введите номер действия (0-4): " c || return 0
         case $c in
             1) notify_rel_toggle ;;
             2) notify_rel_last ;;
             3) notify_rel_check ;;
+            4) notify_tmdb_key ;;
             0) return 0 ;;
             *) echo "❌ Некорректный ввод. Попробуйте снова." ;;
         esac
@@ -1494,7 +1918,17 @@ notify_rel_menu() {
 notify_menu() {
     local c
     # Рабочий скрипт обновляем до версии этого lampa.sh (чтобы новые возможности работали без повторной настройки)
-    [[ -f "$NOTIFY_WORKER" ]] && write_notify_worker
+    if [[ -f "$NOTIFY_WORKER" ]]; then
+        write_notify_worker
+        if [[ ! -f "$NOTIFY_UNIT_DIR/${NOTIFY_BOT_UNIT}.service" ]]; then
+            # настройка сделана старой версией: добавляем службу меню бота (язык по умолчанию русский)
+            write_notify_units
+            systemctl daemon-reload
+            systemctl enable --now "${NOTIFY_BOT_UNIT}.service" > /dev/null 2>&1
+        elif systemctl is-active --quiet "${NOTIFY_BOT_UNIT}.service"; then
+            systemctl restart "${NOTIFY_BOT_UNIT}.service" > /dev/null 2>&1   # чтобы служба взяла свежий код
+        fi
+    fi
     while true; do
         echo ""
         echo " ===== Уведомления Lampa в Telegram ====="
@@ -1508,7 +1942,7 @@ notify_menu() {
         echo " 3. Проверить колокольчик сейчас (новое придёт в Telegram)"
         echo " 4. Прислать последнее уведомление в Telegram (проверка)"
         echo " 5. Что отвечает CUB (диагностика, ничего не отправляет)"
-        if notify_rel_on; then echo " 6. Релизы фильмов (WEBDL и выше): включены"; else echo " 6. Релизы фильмов (WEBDL и выше): выключены"; fi
+        if notify_rel_on; then echo " 6. Релизы фильмов и ключ TMDB (минимум $(notify_rel_min_label)): включены"; else echo " 6. Релизы фильмов и ключ TMDB: выключены"; fi
         echo " 7. Выключить и удалить уведомления"
         echo " 0. Назад"
         echo ""
