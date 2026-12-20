@@ -41,6 +41,11 @@ SSL_PORT=""      # порт HTTPS (если HTTPS включён через ssl.
 HTTPS_REMOVED_PORT=""   # порт HTTPS, правило UFW для которого удалено при удалении TorrServer (для напоминания про Oracle)
 TS_CONFIG="${TS_DIR}/torrserver.config"
 CACHE_DIR="/tmp/torrserver-cache"   # кэш на диске во временной папке (Ubuntu очищает /tmp при каждой перезагрузке; папку TorrServer создаёт сам)
+UPD_SCRIPT="/usr/local/sbin/torrserver-update.sh"   # автообновление TorrServer: создаётся на сервере, запускается из cron
+UPD_LOG="/var/log/torrserver-update.log"
+UPD_LAST="/var/lib/torrserver-update.last"          # версия, до которой обновлялись в последний раз (чтобы не повторять неудачное обновление каждую ночь)
+UPD_MARK="# TORRSERVER_AUTOUPDATE"                  # метка строки в crontab root
+UPD_CRON="20 2 * * *"                               # 2:20 по времени сервера; другие задачи: Lampa 3:00, система 4:00, копия AdGuard 4:20
 CERT_DIR="/etc/torrserver-cert"   # копия сертификата для TorrServer (кладёт ssl.sh)
 SSL_SCRIPT_URL="https://raw.githubusercontent.com/Joy096/server/refs/heads/main/ssl.sh"   # пункт 3 → 5 меню
 
@@ -608,6 +613,167 @@ change_profile() {
     fi
 }
 
+# ---------------------------------------------------------------- АВТООБНОВЛЕНИЕ TORRSERVER
+# TorrServer сам не обновляется. Скрипт создаёт на сервере файл ${UPD_SCRIPT} и задачу в cron (ежедневно ночью).
+# Файл смотрит последнюю версию MatriX.N на GitHub, и если она отличается от установленной, скачивает бинарник,
+# проверяет его, подменяет и перезапускает службу. Если после этого служба не запустилась, возвращает прежний бинарник.
+# Привязка к VPN (drop-in) и настройки (settings.json, torrserver.config) не затрагиваются.
+
+# Создаёт файл автообновления по пути $1 (из интернета он не скачивается)
+write_ts_updater() {
+    local target="$1"
+    mkdir -p "$(dirname "$UPD_LAST")"
+    cat > "$target" <<'UPDEOF'
+#!/bin/bash
+# Автообновление TorrServer. Создан скриптом torrserver.sh, запускается cron раз в сутки ночью.
+SVC="__SVC__"
+LOG="__LOG__"
+LAST="__LAST__"
+
+log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG"; }
+trim_log() { [ -f "$LOG" ] && tail -n 200 "$LOG" > "$LOG.tmp" && cat "$LOG.tmp" > "$LOG"; rm -f "$LOG.tmp"; }
+
+exec 9>/var/lock/torrserver-update.lock
+flock -n 9 || { log "Уже идёт другое обновление, выхожу."; exit 0; }
+trap trim_log EXIT
+
+# Путь к бинарнику берём из службы (установщик кладёт его в /opt/torrserver/TorrServer-linux-<архитектура>)
+BIN=$(systemctl cat "$SVC" 2>/dev/null | sed -nE 's/^ExecStart[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p' | head -n 1)
+if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+    log "Не нашёл бинарник TorrServer (${BIN:-пусто}), пропускаю."
+    exit 0
+fi
+
+case "$(uname -m)" in
+    x86_64) A=amd64 ;;
+    aarch64) A=arm64 ;;
+    armv7l) A=arm7 ;;
+    armv6l) A=arm5 ;;
+    i686|i386) A=386 ;;
+    *) log "Неизвестная архитектура $(uname -m), пропускаю."; exit 0 ;;
+esac
+ASSET="TorrServer-linux-$A"
+case "$(basename "$BIN")" in *gst*) ASSET="TorrServer-gst-linux-$A" ;; esac
+
+# Последняя версия: первая метка MatriX.N в списке релизов (так же делает официальный установщик)
+TAG=$(curl -fsSL --max-time 30 "https://api.github.com/repos/YouROK/TorrServer/releases?per_page=100" 2>/dev/null \
+    | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"MatriX\.[^"]+"' | head -n 1 | sed -E 's/.*"(MatriX\.[^"]+)"$/\1/')
+if [ -z "$TAG" ]; then
+    log "Не удалось узнать последнюю версию (нет связи с GitHub?). Попробую в следующий раз."
+    exit 0
+fi
+
+CUR=$("$BIN" --version 2>/dev/null | awk '{print $2}')
+LASTTAG=$(cat "$LAST" 2>/dev/null)
+if [ "$TAG" = "$CUR" ] || [ "$TAG" = "$LASTTAG" ]; then
+    log "Обновление не нужно: установлена ${CUR:-$LASTTAG}."
+    exit 0
+fi
+
+NEW="${BIN}.new"
+log "Вышла версия ${TAG} (сейчас: ${CUR:-неизвестно}). Скачиваю ${ASSET}..."
+if ! curl -fL --max-time 900 -o "$NEW" "https://github.com/YouROK/TorrServer/releases/download/${TAG}/${ASSET}" 2>/dev/null; then
+    log "Не удалось скачать. Попробую в следующий раз."
+    rm -f "$NEW"
+    exit 0
+fi
+chmod 755 "$NEW"
+if [ "$(stat -c %s "$NEW" 2>/dev/null || echo 0)" -lt 1000000 ] || ! "$NEW" --version >/dev/null 2>&1; then
+    log "Скачанный файл повреждён или не запускается. Обновление отменено, TorrServer не тронут."
+    rm -f "$NEW"
+    exit 1
+fi
+
+cp -a "$BIN" "${BIN}.bak" || { log "Не удалось сохранить прежний бинарник. Обновление отменено."; rm -f "$NEW"; exit 1; }
+systemctl stop "$SVC"
+chown --reference="${BIN}.bak" "$NEW" 2>/dev/null
+mv -f "$NEW" "$BIN"
+systemctl start "$SVC"
+sleep 15
+if systemctl is-active --quiet "$SVC"; then
+    echo "$TAG" > "$LAST"
+    rm -f "${BIN}.bak"
+    log "✅ Обновлено до ${TAG}, TorrServer работает."
+else
+    log "❌ После обновления служба не запустилась. Возвращаю прежнюю версию."
+    systemctl stop "$SVC"
+    mv -f "${BIN}.bak" "$BIN"
+    systemctl start "$SVC"
+    echo "$TAG" > "$LAST"
+    log "Прежняя версия возвращена. Версию ${TAG} повторять не буду, дождусь следующей."
+    exit 1
+fi
+UPDEOF
+    sed -i "s|__SVC__|${TS_SVC}|; s|__LOG__|${UPD_LOG}|; s|__LAST__|${UPD_LAST}|" "$target"
+    chmod 755 "$target"
+}
+
+# Автообновление включено: есть файл или задача cron
+autoupdate_present() {
+    [[ -f "$UPD_SCRIPT" ]] && return 0
+    command -v crontab &>/dev/null && crontab -l 2>/dev/null | grep -qF "$UPD_MARK"
+}
+
+enable_autoupdate() {
+    ts_need_installed || return 1
+    command -v curl &>/dev/null || apt_install_tracked curl || return 1
+    command -v crontab &>/dev/null || apt_install_tracked cron || return 1
+    if ! write_ts_updater "$UPD_SCRIPT"; then
+        echo -e "${RED}❌ Не удалось создать ${UPD_SCRIPT}.${NC}"
+        return 1
+    fi
+    if ! ( crontab -l 2>/dev/null | grep -vF "$UPD_MARK"; echo "${UPD_CRON} ${UPD_SCRIPT} >/dev/null 2>&1 ${UPD_MARK}" ) | crontab -; then
+        echo -e "${RED}❌ Не удалось добавить задачу в cron.${NC}"
+        return 1
+    fi
+    systemctl enable --now cron &>/dev/null
+    echo -e "${GREEN}✅ Автообновление включено: каждую ночь в 2:20 (по времени сервера) скрипт проверяет, вышла ли новая версия TorrServer.${NC}"
+    echo "   Журнал: ${UPD_LOG}. Проверить прямо сейчас: пункт 3 → 6."
+}
+
+# Убирает задачу cron, файл автообновления, журнал и служебные файлы (повторный вызов безопасен)
+remove_autoupdate() {
+    if command -v crontab &>/dev/null && crontab -l 2>/dev/null | grep -qF "$UPD_MARK"; then
+        crontab -l 2>/dev/null | grep -vF "$UPD_MARK" | crontab -
+    fi
+    rm -f "$UPD_SCRIPT" "$UPD_LOG" "$UPD_LAST" /var/lock/torrserver-update.lock
+}
+
+disable_autoupdate() {
+    remove_autoupdate
+    echo -e "${GREEN}✅ Автообновление выключено. Обновить вручную: пункт 3 → 6.${NC}"
+}
+
+# Обновление прямо сейчас (файл создаётся временно, автообновление при этом не включается)
+run_update_now() {
+    ts_need_installed || return
+    command -v curl &>/dev/null || apt_install_tracked curl || return 1
+    echo -e "\n${YELLOW}=== Обновление TorrServer ===${NC}"
+    echo "Проверяю последнюю версию на GitHub. Если она новее, TorrServer на минуту перезапустится."
+    local tmp
+    tmp=$(mktemp /tmp/ts-update.XXXXXX) || { echo -e "${RED}Не удалось создать временный файл.${NC}"; return 1; }
+    write_ts_updater "$tmp"
+    bash "$tmp"
+    rm -f "$tmp"
+    # Если автообновление не включали, журнал и служебные файлы не оставляем
+    autoupdate_present || rm -f "$UPD_LOG" /var/lock/torrserver-update.lock
+}
+
+# Вопрос при установке
+ask_autoupdate() {
+    local a
+    echo -e "\n${YELLOW}=== Автообновление TorrServer ===${NC}"
+    echo "TorrServer сам не обновляется. Можно включить ночную проверку: раз в сутки в 2:20 (по времени сервера)"
+    echo "скрипт смотрит, вышла ли новая версия, и если да, обновляет её и перезапускает TorrServer на минуту."
+    echo "Привязка к VPN и настройки не затрагиваются. Если новая версия не запустится, вернётся прежняя."
+    read -rp "Включить автообновление? [Y/n, Enter = Y (да)]: " a
+    if [[ "$a" == "n" || "$a" == "N" ]]; then
+        echo "Пропущено. Включить позже: пункт 3 → 7."
+    else
+        enable_autoupdate
+    fi
+}
+
 # ---------------------------------------------------------------- УСТАНОВКА
 
 setup_vpn() {
@@ -766,6 +932,7 @@ setup_torrserver() {
     fix_torrserver_binding
     echo -e "${GREEN}✅ TorrServer запущен на порту ${WEB_PORT}!${NC}"
     echo -e "${YELLOW}Не забудьте открыть порт ${WEB_PORT}/tcp в Security List / NSG в консоли Oracle Cloud.${NC}"
+    ask_autoupdate
     print_vlc_note
 }
 
@@ -786,6 +953,7 @@ setup_torrserver_only() {
 
     echo -e "${GREEN}✅ TorrServer запущен на порту ${WEB_PORT} (без VPN).${NC}"
     echo -e "${YELLOW}Не забудьте открыть порт ${WEB_PORT}/tcp в Security List / NSG в консоли Oracle Cloud.${NC}"
+    ask_autoupdate
     print_vlc_note
 }
 
@@ -1098,6 +1266,7 @@ remove_torrserver_parts() {
         rm -rf "$TS_DIR"
     fi
     rm -rf "$CACHE_DIR"
+    remove_autoupdate
     systemctl daemon-reload
     systemctl reset-failed "$TS_SVC" 2>/dev/null
     PROFILE=""
@@ -1145,12 +1314,13 @@ remove_packages() {
 uninstall_menu() {
     echo -e "\n${YELLOW}🗑️ [УДАЛЕНИЕ] Что удалить?${NC}"
 
-    local has_r=0 has_w=0 has_t=0 has_f=0 has_u=0 pkgs_now
+    local has_r=0 has_w=0 has_t=0 has_f=0 has_u=0 has_au=0 pkgs_now
     routing_present  && has_r=1
     wg_present       && has_w=1
     ts_present       && has_t=1
     ufw_rule_present && has_f=1
     user_present     && has_u=1
+    autoupdate_present && has_au=1
     pkgs_now=$(pkgs_present)
     if [[ -n "$pkgs_now" && -f /etc/qbittorrent-vpn.state ]]; then
         # qBittorrent (qbittorrent.sh) использует те же системные пакеты: их не трогаем
@@ -1167,7 +1337,7 @@ uninstall_menu() {
         pkgs_now="$removable"
     fi
 
-    if (( has_r + has_w + has_t + has_f + has_u == 0 )) && [[ -z "$pkgs_now" ]]; then
+    if (( has_r + has_w + has_t + has_f + has_u + has_au == 0 )) && [[ -z "$pkgs_now" ]]; then
         echo -e "${GREEN}Скрипт ничего не нашёл: удалять нечего.${NC}"
         [[ -f "$STATE_FILE" ]] && rm -f "$STATE_FILE"
         return
@@ -1181,6 +1351,7 @@ uninstall_menu() {
     (( has_t )) && echo "  • TorrServer: служба и папка ${TS_DIR} (настройки, база, кэш)"
     (( has_f )) && echo "  • правило UFW для порта ${UFW_PORT_ADDED}/tcp"
     (( has_u )) && echo "  • системный пользователь ${TS_USER}"
+    (( has_au )) && echo "  • автообновление TorrServer (задача cron, файл ${UPD_SCRIPT}, журнал)"
     [[ -n "$pkgs_now" ]] && echo "  • пакеты, поставленные скриптом: ${pkgs_now}"
     echo
     echo "1. Всё: вернуть систему к состоянию до установки"
@@ -1191,11 +1362,11 @@ uninstall_menu() {
     local sc
     read -p "Выберите [0-4]: " sc
 
-    local do_r=0 do_w=0 do_t=0 do_f=0 do_u=0 do_p=0 a
+    local do_r=0 do_w=0 do_t=0 do_f=0 do_u=0 do_p=0 do_au=0 a
     case "$sc" in
-        1) do_r=$has_r; do_w=$has_w; do_t=$has_t; do_f=$has_f; do_u=$has_u; [[ -n "$pkgs_now" ]] && do_p=1 ;;
+        1) do_r=$has_r; do_w=$has_w; do_t=$has_t; do_f=$has_f; do_u=$has_u; do_au=$has_au; [[ -n "$pkgs_now" ]] && do_p=1 ;;
         2) do_r=$has_r; do_w=$has_w ;;
-        3) do_r=$has_r; do_t=$has_t; do_f=$has_f; do_u=$has_u ;;
+        3) do_r=$has_r; do_t=$has_t; do_f=$has_f; do_u=$has_u; do_au=$has_au ;;
         4)
             ask_yn() { local r; read -p "$1 (y/n): " r; [[ "$r" == "y" || "$r" == "Y" ]]; }
             (( has_r )) && ask_yn "Убрать привязку к VPN (kill-switch, правила)?" && do_r=1
@@ -1203,6 +1374,7 @@ uninstall_menu() {
             (( has_t )) && ask_yn "Удалить TorrServer вместе с настройками и кэшем (${TS_DIR})?" && do_t=1
             (( has_f )) && ask_yn "Удалить правило UFW для порта ${UFW_PORT_ADDED}/tcp?" && do_f=1
             (( has_u )) && ask_yn "Удалить пользователя ${TS_USER}?" && do_u=1
+            (( has_au )) && ask_yn "Удалить автообновление TorrServer?" && do_au=1
             [[ -n "$pkgs_now" ]] && ask_yn "Удалить пакеты (${pkgs_now})?" && do_p=1
             unset -f ask_yn
             ;;
@@ -1221,7 +1393,10 @@ uninstall_menu() {
         if (( has_r && !do_r )); then do_r=1; extra+=("привязка к VPN (пакеты wireguard будут удалены)"); fi
     fi
 
-    if (( do_r + do_w + do_t + do_f + do_u + do_p == 0 )); then
+    if (( do_t && has_au && !do_au )); then do_au=1; extra+=("автообновление (оно относится к TorrServer)"); fi
+    if (( do_p && has_au && !do_au )) && [[ " $pkgs_now " == *" curl "* ]]; then do_au=1; extra+=("автообновление TorrServer (ему нужен curl)"); fi
+
+    if (( do_r + do_w + do_t + do_f + do_u + do_p + do_au == 0 )); then
         echo "Ничего не выбрано."
         return
     fi
@@ -1235,6 +1410,7 @@ uninstall_menu() {
     (( do_t )) && echo "  ✗ TorrServer: служба и папка ${TS_DIR} (настройки, база, кэш)"
     (( do_f )) && echo "  ✗ правило UFW ${UFW_PORT_ADDED}/tcp"
     (( do_u )) && echo "  ✗ пользователь ${TS_USER}"
+    (( do_au )) && echo "  ✗ автообновление TorrServer: задача cron, файл, журнал"
     (( do_p )) && echo "  ✗ пакеты: ${pkgs_now}"
     if (( do_r && !do_t && has_t )); then
         echo -e "  ${YELLOW}⚠ TorrServer продолжит работать, но с обычного IP сервера Oracle (без VPN)${NC}"
@@ -1255,6 +1431,7 @@ uninstall_menu() {
     elif (( do_r && has_w )); then
         restore_conf_backup
     fi
+    (( do_au )) && { echo "→ убираю автообновление TorrServer..."; remove_autoupdate; }
     if (( do_t )); then
         echo "→ удаляю TorrServer..."; remove_torrserver_parts
     elif (( do_r && has_t )); then
@@ -1313,7 +1490,7 @@ ts_installed() { systemctl cat "${TS_SVC}.service" &>/dev/null; }
 
 # Шапка: состояние TorrServer, VPN и HTTPS и подсказка, что делать дальше
 print_home() {
-    local ts vpn https hint tun prot dom
+    local ts vpn https hint tun prot dom au
     detect_port
     detect_ssl_port
     if ! ts_installed; then
@@ -1339,6 +1516,13 @@ print_home() {
         https="${YELLOW}выключен${NC} (включить: пункт 3 → 5)"
     fi
     if ! ts_installed; then
+        au="-"
+    elif autoupdate_present; then
+        au="${GREEN}включено${NC} (ежедневно в 2:20 по времени сервера)"
+    else
+        au="${YELLOW}выключено${NC} (включить: пункт 3 → 7)"
+    fi
+    if ! ts_installed; then
         hint="пункт 1 (установка)."
     elif ! vpn_configured; then
         hint="пункт 2 → 1 (добавить VPN-конфиг), затем пункт 2 → 2 (включить защиту)."
@@ -1355,6 +1539,7 @@ print_home() {
     echo -e "TorrServer:     ${ts}"
     echo -e "VPN:            ${vpn}"
     echo -e "HTTPS:          ${https}"
+    echo -e "Автообновление: ${au}"
     echo -e "Следующий шаг:  ${hint}"
     echo -e "${YELLOW}==================================================${NC}"
 }
@@ -1442,14 +1627,22 @@ torrserver_menu() {
         echo "3. Статус TorrServer"
         echo "4. Сменить профиль настроек (слабая / мощная VPS)"
         echo "5. Сертификат HTTPS: перейти в скрипт ssl.sh (выпуск и установка)"
+        echo "6. Обновить TorrServer сейчас (проверить новую версию и установить)"
+        if autoupdate_present; then
+            echo "7. Выключить автообновление TorrServer (сейчас: каждую ночь в 2:20 по времени сервера)"
+        else
+            echo "7. Включить автообновление TorrServer (каждую ночь в 2:20 по времени сервера)"
+        fi
         echo "0. Назад"
-        read -rp "Выберите [0-5]: " c || return
+        read -rp "Выберите [0-7]: " c || return
         case "$c" in
             1) if systemctl is-active --quiet "$TS_SVC"; then ts_stop; else ts_start; fi ;;
             2) ts_restart ;;
             3) check_torrserver ;;
             4) change_profile ;;
             5) run_ssl_script ;;
+            6) run_update_now ;;
+            7) if autoupdate_present; then disable_autoupdate; else enable_autoupdate; fi ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
         esac
