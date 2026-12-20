@@ -147,5 +147,33 @@ fi
 # Обновление пакетов с помощью aptitude
 sudo "${APT_ENV[@]}" aptitude upgrade -y
 
+# Защита Always Free сервера Oracle от отключения за простой (скрипт keepalive.sh).
+# Нужна только на бесплатных серверах Oracle Cloud; на других серверах ответьте n.
+# Если скачать keepalive.sh не получилось, настройка не прерывается: его можно поставить позже (меню main.sh, пункт 4).
+KEEPALIVE_URL="https://raw.githubusercontent.com/Joy096/server/refs/heads/main/keepalive.sh"
+echo ""
+echo "=== Защита от отключения за простой (keepalive) ==="
+echo "Oracle может отключить бесплатный сервер Always Free, если 7 дней подряд он почти ничего не делает."
+echo "Скрипт keepalive.sh это предотвращает (на Ampere занимает часть памяти, на Micro делает короткие всплески ЦП)."
+echo "Нужна только для бесплатных серверов Oracle Cloud; если сервер другой, ответьте n."
+while true; do
+    read -rp "Установить защиту от отключения? [Y/n, Enter = Y (да)]: " KA_ANSWER || { KA_ANSWER="n"; echo ""; }
+    case "$KA_ANSWER" in
+        ""|y|Y|д|Д) KA_INSTALL=1; break ;;
+        n|N|н|Н)    KA_INSTALL=0; break ;;
+        *) echo "Введите y (да) или n (нет). Enter = y." ;;
+    esac
+done
+if [ "$KA_INSTALL" = "1" ]; then
+    KA_TMP=$(mktemp /tmp/keepalive.XXXXXX.sh)
+    if { curl -fsSL --max-time 30 "$KEEPALIVE_URL" -o "$KA_TMP" 2>/dev/null || wget -q -T 30 -O "$KA_TMP" "$KEEPALIVE_URL" 2>/dev/null; } \
+        && [ -s "$KA_TMP" ] && head -n 1 "$KA_TMP" | grep -q '^#!.*bash'; then
+        sudo bash "$KA_TMP" --install || echo "Установка защиты не завершилась. Её можно повторить позже: main.sh, пункт 4 (Keepalive)."
+    else
+        echo "Не удалось скачать keepalive.sh (нет интернета или файла нет в репозитории). Установить защиту можно позже: main.sh, пункт 4 (Keepalive)."
+    fi
+    rm -f "$KA_TMP"
+fi
+
 # Перезагрузкв
 sudo reboot
