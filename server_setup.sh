@@ -6,6 +6,23 @@ SCRIPT_PATH=$(realpath "$0")
 # Удаляем скрипт после завершения
 trap 'rm -f "$SCRIPT_PATH"' EXIT
 
+# Выбор часового пояса (спрашиваем сразу, чтобы дальше скрипт шёл без остановок; применяется ниже, в блоке «Настройка часового пояса»)
+echo ""
+echo "=== Часовой пояс сервера ==="
+echo "По нему работают задания cron (например, ночное автообновление в 4:00) и время в журналах."
+echo "1. Украина (Europe/Kyiv)"
+echo "2. Германия (Europe/Berlin)"
+while true; do
+    read -rp "Выберите [1-2, Enter = 1 (Украина)]: " TZ_ANSWER || { TZ_ANSWER=""; echo ""; }
+    case "$TZ_ANSWER" in
+        ""|1) TIMEZONE="Europe/Kyiv"; break ;;
+        2)    TIMEZONE="Europe/Berlin"; break ;;
+        *) echo "Введите 1 или 2. Enter = 1." ;;
+    esac
+done
+echo "Выбран часовой пояс: ${TIMEZONE}"
+echo ""
+
 # Настройка SSH-ключей: копируем ключи того, кто запустил скрипт (в том числе через sudo), в root.
 # Если скрипт запущен от root или файла с ключами нет, этот шаг пропускается.
 KEY_USER="${SUDO_USER:-$(id -un)}"
@@ -66,8 +83,8 @@ sudo update-locale LANG=ru_UA.UTF-8
 echo "locales locales/default_environment_locale select ru_UA.UTF-8" | sudo debconf-set-selections # Устанавливаем выбор по умолчанию для локали
 sudo dpkg-reconfigure -f noninteractive locales # Переконфигурируем локали
 
-# Настройка часового пояса
-sudo timedatectl set-timezone Europe/Kyiv
+# Настройка часового пояса (выбран в начале; позже сменить вручную: sudo timedatectl set-timezone Europe/Berlin)
+sudo timedatectl set-timezone "$TIMEZONE"
 
 # Скрипт ночного обновления системы лежит прямо на сервере (из интернета он не скачивается)
 UPDATER="/usr/local/sbin/server-updater.sh"
