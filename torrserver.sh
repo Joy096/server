@@ -40,7 +40,9 @@ WEB_PORT=8090
 SSL_PORT=""      # порт HTTPS (если HTTPS включён через ssl.sh), иначе пусто
 HTTPS_REMOVED_PORT=""   # порт HTTPS, правило UFW для которого удалено при удалении TorrServer (для напоминания про Oracle)
 TS_CONFIG="${TS_DIR}/torrserver.config"
-CACHE_DIR="/tmp/torrserver-cache"   # кэш на диске во временной папке (Ubuntu очищает /tmp при каждой перезагрузке; папку TorrServer создаёт сам)
+CACHE_DIR="/var/tmp/torrserver-cache"   # кэш на диске (/var/tmp везде на диске; /tmp на Ubuntu 26.04 лежит в оперативной памяти). Папку TorrServer создаёт сам
+CACHE_OLD_DIR="/tmp/torrserver-cache"   # прежний путь кэша: на Ubuntu 26.04 это оперативная память, поэтому при применении профиля папка удаляется
+CACHE_TMPFILES="/etc/tmpfiles.d/torrserver.conf"   # правило systemd-tmpfiles: удалить кэш при загрузке сервера
 UPD_SCRIPT="/usr/local/sbin/torrserver-update.sh"   # автообновление TorrServer: создаётся на сервере, запускается из cron
 UPD_LOG="/var/log/torrserver-update.log"
 UPD_LAST="/var/lib/torrserver-update.last"          # версия, до которой обновлялись в последний раз (чтобы не повторять неудачное обновление каждую ночь)
@@ -533,8 +535,8 @@ fix_vpn_config() {
 
 # ---------------------------------------------------------------- ПРОФИЛИ НАСТРОЕК TORRSERVER
 #
-# Кэш в обоих профилях лежит на диске во временной папке ${CACHE_DIR}: оперативная память не занимается,
-# а Ubuntu сама очищает /tmp при каждой перезагрузке сервера (папку TorrServer создаёт сам при запуске торрента).
+# Кэш в обоих профилях лежит на диске в ${CACHE_DIR}: оперативная память не занимается. Не в /tmp: на Ubuntu 26.04 /tmp это tmpfs (RAM).
+# При каждой загрузке сервера кэш удаляется правилом systemd-tmpfiles (${CACHE_TMPFILES}, строка "R"); папку TorrServer создаёт сам.
 # weak   - слабая VPS (например, Oracle Micro, 1 ГБ RAM): кэш 2 ГБ, ConnectionsLimit=30
 # strong - мощная VPS: кэш 10 ГБ
 #
@@ -552,7 +554,7 @@ choose_profile() {
     echo "Обнаружено: RAM ${ram_mb} МБ, ядер CPU: ${cpus}"
     echo "1. Слабая VPS  - кэш 2 ГБ на диске (для 1 ГБ RAM)"
     echo "2. Мощная VPS  - кэш 10 ГБ на диске (нужно от 4 ГБ RAM и свободное место на диске)"
-    echo "   Кэш лежит в ${CACHE_DIR}: оперативную память не занимает, при перезагрузке сервера очищается сам."
+    echo "   Кэш лежит в ${CACHE_DIR} (на диске, не в памяти) и очищается при каждой перезагрузке сервера."
     read -p "Выберите профиль [1/2] (Enter - рекомендуемый: ${rec}): " answer
     [[ "$answer" != "1" && "$answer" != "2" ]] && answer=$rec
 
@@ -564,7 +566,7 @@ choose_profile() {
         PROFILE="weak"
         need_gb=4
     fi
-    free_gb=$(df -BG --output=avail /tmp 2>/dev/null | tail -n 1 | tr -dc '0-9')
+    free_gb=$(df -BG --output=avail /var/tmp 2>/dev/null | tail -n 1 | tr -dc '0-9')
     if [[ -n "$free_gb" && "$free_gb" -lt "$need_gb" ]]; then
         echo -e "${YELLOW}⚠️ Свободно на диске всего ${free_gb} ГБ, а для кэша этого профиля лучше иметь хотя бы ${need_gb} ГБ. Освободите место или выберите другой профиль.${NC}"
     fi
@@ -580,6 +582,18 @@ build_jq_filter() {
     else
         echo "${p}.CacheSize = 2147483648 | ${p}.ReaderReadAHead = 95 | ${p}.PreloadCache = 0 | ${p}.RemoveCacheOnDrop = true | ${p}.UseDisk = true | ${p}.TorrentsSavePath = \$path | ${p}.ConnectionsLimit = 30 | ${p}.DisableUTP = true"
     fi
+}
+
+# Очистка кэша при загрузке сервера: правило systemd-tmpfiles (есть на всех версиях Ubuntu с systemd)
+cache_cleanup_enable() {
+    command -v systemd-tmpfiles &>/dev/null || return 0
+    mkdir -p "$(dirname "$CACHE_TMPFILES")"
+    printf '# Создано torrserver.sh: удалять кэш TorrServer при загрузке сервера (папку TorrServer создаёт сам)\nR %s\n' "$CACHE_DIR" > "$CACHE_TMPFILES"
+    chmod 644 "$CACHE_TMPFILES"
+}
+
+cache_cleanup_remove() {
+    rm -f "$CACHE_TMPFILES"
 }
 
 # Применяет профиль к settings.json (служба TorrServer в это время должна быть остановлена)
@@ -604,6 +618,9 @@ apply_profile_settings() {
         chown "$owner" "$SETTINGS_FILE"
         chmod 644 "$SETTINGS_FILE"
         echo -e "${GREEN}✅ Профиль '${profile}' применён к settings.json.${NC}"
+        cache_cleanup_enable
+        # прежний кэш в /tmp (на Ubuntu 26.04 это оперативная память) больше не нужен
+        [[ -d "$CACHE_OLD_DIR" ]] && rm -rf "$CACHE_OLD_DIR"
     else
         rm -f "$tmp_file"
         echo -e "${RED}❌ Не удалось изменить settings.json (ошибка jq). Файл не тронут.${NC}"
@@ -1302,7 +1319,8 @@ remove_torrserver_parts() {
     if [[ -n "$TS_DIR" && "$TS_DIR" != "/" ]]; then
         rm -rf "$TS_DIR"
     fi
-    rm -rf "$CACHE_DIR"
+    rm -rf "$CACHE_DIR" "$CACHE_OLD_DIR"
+    cache_cleanup_remove
     remove_autoupdate
     systemctl daemon-reload
     systemctl reset-failed "$TS_SVC" 2>/dev/null
