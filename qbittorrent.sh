@@ -1739,7 +1739,7 @@ write_nas_sender() {
 #
 # Параметры: (без параметров) | --force | --tg-test | --test | --fingerprint | --ls [папка] | --dirs [папка] | --queue | --setup-qb [--replace-finish] | --unsetup-qb
 
-import sys, os, json, ssl, ftplib, time, fcntl, hashlib, socket, re, subprocess
+import sys, os, html, json, ssl, ftplib, time, fcntl, hashlib, socket, re, subprocess
 import urllib.request, urllib.parse, urllib.error, http.cookiejar
 
 CONF = "__CONF__"
@@ -1754,6 +1754,7 @@ DONEQ = "__DONEQ__"
 FINISH = "/usr/bin/touch " + DONEQ + "/%K"    # что qBittorrent запускает, когда торрент скачан
 
 TAG = "nas-sent"
+MARK = "NAS: "             # начало временной метки хода отправки: «NAS: 45%», «NAS: роутер недоступен»
 TAG_AUTO = "nas-auto"     # метка прежней версии: только чтобы её убрать
 SKIP_CAT = "__SKIPCAT__"  # категория «не отправлять»
 TAG_SKIP = "nas-skip"     # не трогать (свои торренты из пункта 3 → 4)
@@ -1824,11 +1825,12 @@ def human_size(n):
     return "%d Б" % n
 
 
-def tg_send(c, text):
+def tg_send(c, text, as_html=False):
     """True - отправлено; False - Telegram не настроен или ошибка (ошибка пишется в журнал)."""
     if not c or not c.get("tg_token") or not c.get("tg_chat"):
         return False
-    data = urllib.parse.urlencode({"chat_id": c["tg_chat"], "text": text, "disable_web_page_preview": "true"}).encode()
+    data = urllib.parse.urlencode({"chat_id": c["tg_chat"], "text": text, "disable_web_page_preview": "true",
+                                   **({"parse_mode": "HTML"} if as_html else {})}).encode()
     try:
         with urllib.request.urlopen("https://api.telegram.org/bot%s/sendMessage" % c["tg_token"], data=data, timeout=15) as r:
             return json.loads(r.read().decode()).get("ok") is True
@@ -1838,11 +1840,12 @@ def tg_send(c, text):
 
 
 def saved_text(c, t):
+    """HTML: имя в <code>, иначе Telegram превращает имена вида site.info в ссылки."""
     folder = c["dir"].strip("/")
-    lines = ["✅ Сохранено на флешке роутера", "", "📦 " + t["name"], "",
+    lines = ["✅ Сохранено на флешке роутера", "", "📦 <code>%s</code>" % html.escape(t["name"], quote=False), "",
              "💾 %s · 📄 файлов: %d" % (human_size(t.get("_size", 0)), t.get("_files", 0))]
     if folder:   # файлы в корне флешки: папку не показываем
-        lines.append("📁 Папка: " + folder)
+        lines.append("📁 Папка: " + html.escape(folder, quote=False))
     lines.append("🗑 С сервера удалено" if c.get("delete", True) else "🖥 Копия осталась на сервере")
     return "\n".join(lines)
 
@@ -1933,7 +1936,16 @@ class QB:
         return None
 
     def call(self, path, data=None):
-        return self._req(self.base, path, data)
+        try:
+            return self._req(self.base, path, data)
+        except urllib.error.HTTPError as e:
+            # Сессия могла закончиться за время долгой отправки: входим ещё раз
+            if e.code not in (401, 403) or self.login() is not True:
+                raise
+            return self._req(self.base, path, data)
+
+    def files(self, hash_):
+        return json.loads(self.call("/api/v2/torrents/files?" + urllib.parse.urlencode({"hash": hash_})))
 
     def torrents(self, hashes=None):
         q = "?" + urllib.parse.urlencode({"hashes": hashes}) if hashes else ""
@@ -1948,6 +1960,41 @@ class QB:
 
 def tags_of(t):
     return [x.strip() for x in (t.get("tags") or "").split(",") if x.strip()]
+
+
+def clear_marks(qb):
+    """Убирает метки хода отправки («NAS: 45%»)."""
+    old = [x for x in json.loads(qb.call("/api/v2/torrents/tags")) if x.startswith(MARK)]
+    if old:
+        qb.call("/api/v2/torrents/deleteTags", {"tags": ",".join(old)})
+
+
+class Progress:
+    """Ход отправки торрента: временная метка в qBittorrent (её показывают веб-интерфейс и расширение Chrome)."""
+
+    def __init__(self, qb, hash_, total=0):
+        self.qb, self.hash, self.total = qb, hash_, total
+        self.done, self.mark, self.last = 0, None, 0
+
+    def set(self, text):
+        mark = MARK + text if text else None
+        if mark == self.mark:
+            return
+        try:   # метка - только показ, из-за неё отправка сорваться не должна
+            if mark:
+                self.qb.call("/api/v2/torrents/addTags", {"hashes": self.hash, "tags": mark})
+            if self.mark:
+                self.qb.call("/api/v2/torrents/deleteTags", {"tags": self.mark})
+        except Exception:
+            pass
+        self.mark = mark
+
+    def add(self, n):
+        self.done += n
+        now = time.time()
+        if now - self.last >= 2:
+            self.last = now
+            self.set("%d%%" % (min(self.done, self.total) * 100 // max(self.total, 1)))
 
 
 def clear_queue(path):
@@ -2092,13 +2139,14 @@ def remote_size(ftp, name):
         return None
 
 
-def upload_file(conn, local, remote_dir, name):
+def upload_file(conn, local, remote_dir, name, progress):
     """Возвращает 'есть' (уже было) или 'загружен'. Бросает исключение при ошибке."""
     size = os.path.getsize(local)
     ftp = conn.ftp
     ensure_dir(ftp, remote_dir)
     rs = remote_size(ftp, name)
     if rs == size:
+        progress.add(size)
         return "есть"
     if rs is not None:
         ftp.delete(name)                 # на роутере файл другого размера (старый или битый)
@@ -2107,11 +2155,12 @@ def upload_file(conn, local, remote_dir, name):
     if ps > size:
         ftp.delete(part)
         ps = 0
+    progress.add(ps)
     if ps < size:
         with open(local, "rb") as f:
             if ps:
                 f.seek(ps)
-            ftp.storbinary("STOR " + part, f, 262144, rest=ps if ps else None)
+            ftp.storbinary("STOR " + part, f, 262144, rest=ps if ps else None, callback=lambda b: progress.add(len(b)))
     # управляющее соединение за время долгой передачи могло закрыться
     conn.ensure()
     ftp = conn.ftp
@@ -2124,44 +2173,43 @@ def upload_file(conn, local, remote_dir, name):
     return "загружен"
 
 
-def files_of(t):
-    """Список (путь на сервере, путь относительно папки загрузки) для торрента."""
-    cp = t.get("content_path") or os.path.join(t.get("save_path", ""), t.get("name", ""))
-    if not cp or not os.path.exists(cp):
-        return None
-    if os.path.isfile(cp):
-        return [(cp, os.path.basename(cp))]
-    base = os.path.dirname(cp.rstrip("/"))
+def files_of(qb, t):
+    """Файлы торрента: список (путь на сервере, путь внутри торрента). Список даёт qBittorrent: content_path не годится,
+    у торрента из нескольких файлов без общей папки он указывает на ВСЮ папку загрузок."""
     res = []
-    for root, dirs, files in os.walk(cp):
-        dirs[:] = [d for d in dirs if d != ".unwanted"]
-        for fn in sorted(files):
-            if fn.endswith(".!qB"):
-                continue
-            p = os.path.join(root, fn)
-            if os.path.islink(p) or not os.path.isfile(p):
-                continue
-            res.append((p, os.path.relpath(p, base)))
+    for f in qb.files(t["hash"]):
+        if f.get("priority") == 0:
+            continue   # файл снят с загрузки
+        p = os.path.join(t["save_path"], f["name"])
+        if os.path.islink(p) or not os.path.isfile(p) or os.path.getsize(p) != f["size"]:
+            raise RuntimeError("на сервере нет файла или он неполный: %s" % f["name"])
+        res.append((p, f["name"]))
     return res
 
 
-def send_torrent(conn, c, t):
-    files = files_of(t)
-    if files is None:
-        log("Торрент «%s»: файлов на сервере нет, пропускаю." % t["name"])
-        return False
+def real_name(t, files):
+    """Имя, как на флешке: папка или файл. Имя торрента из magnet-ссылки бывает любым (например, адрес трекера)."""
+    roots = {rel.split("/")[0] for _, rel in files}
+    return roots.pop() if len(roots) == 1 else t["name"]
+
+
+def send_torrent(qb, conn, c, t, progress):
+    files = files_of(qb, t)
     if not files:
         log("Торрент «%s»: нет файлов для отправки, пропускаю." % t["name"])
         return False
     total = sum(os.path.getsize(p) for p, _ in files)
     t["_size"], t["_files"] = total, len(files)
+    t["name"] = real_name(t, files)
+    progress.total = total
+    progress.set("0%")
     log("Отправляю «%s»: файлов %d, %s." % (t["name"], len(files), human_size(total)))
     base_dir = c["dir"].rstrip("/")
     start, sent, sent_size = time.time(), 0, 0
     for i, (local, rel) in enumerate(files):
         rdir = base_dir + "/" + os.path.dirname(rel) if os.path.dirname(rel) else (base_dir or "/")
         try:
-            if upload_file(conn, local, rdir, os.path.basename(rel)) == "загружен":
+            if upload_file(conn, local, rdir, os.path.basename(rel), progress) == "загружен":
                 sent += 1
                 sent_size += os.path.getsize(local)
         except Exception:
@@ -2171,6 +2219,11 @@ def send_torrent(conn, c, t):
     log("  Загружено файлов: %d, %s за %s%s." % (sent, human_size(sent_size), human_time(time.time() - start),
         ", уже были на роутере: %d" % skip if skip else ""))
     return True
+
+
+def mark_all(qb, torrents, text):
+    for t in torrents:
+        Progress(qb, t["hash"]).set(text)
 
 
 def run(force=False, signaled=False):
@@ -2204,15 +2257,20 @@ def run(force=False, signaled=False):
     except (urllib.error.URLError, OSError, ValueError) as e:
         log("Не удалось получить список торрентов: %s" % e)
         return 1
-    if not ready:
+    if ready and not force and now < st.get("connect_retry_at", 0):
         save_state(st)
         return 0
-    if not force and now < st.get("connect_retry_at", 0):
+    try:
+        clear_marks(qb)   # остатки прерванной отправки
+    except (urllib.error.URLError, OSError, ValueError):
+        pass
+    if not ready:
         save_state(st)
         return 0
     try:
         conn = Conn(c)
     except CertError as e:
+        mark_all(qb, ready, "роутер не принял вход")
         log("❌ Сертификат роутера не принят: %s. Отправка остановлена. Исправить: пункт 6 → 1." % e)
         tg_alert(c, st, "cert", "⚠️ Отправка на роутер остановлена: сертификат роутера не совпал с сохранённым.\n"
                  "Если вы его не меняли (сброс роутера, новый сертификат), это может быть подмена: пароль не отправлен.\n"
@@ -2221,6 +2279,7 @@ def run(force=False, signaled=False):
         save_state(st)
         return 1
     except ftplib.error_perm as e:
+        mark_all(qb, ready, "роутер не принял вход")
         log("❌ Роутер не принял логин или пароль (%s). Исправить: пункт 6 → 1. Повторю через 10 минут." % e)
         tg_alert(c, st, "ftplogin", "⚠️ Отправка на роутер остановлена: роутер не принимает логин или пароль пользователя "
                  "%s.\nПроверьте пользователя в роутере (System → FRITZ!Box Users) и qbittorrent.sh → пункт 6 → 1." % c["user"])
@@ -2228,6 +2287,7 @@ def run(force=False, signaled=False):
         save_state(st)
         return 1
     except (OSError, ftplib.Error, EOFError) as e:
+        mark_all(qb, ready, "роутер недоступен")
         log("Роутер недоступен (%s). Торрентов в очереди: %d. Повторю через 10 минут." % (e, len(ready)))
         st.setdefault("down_since", now)
         if now - st["down_since"] >= DOWN_ALERT_AFTER:
@@ -2242,11 +2302,13 @@ def run(force=False, signaled=False):
     errors = 0
     try:
         for t in ready:
+            progress = Progress(qb, t["hash"])
             try:
-                if not send_torrent(conn, c, t):
+                if not send_torrent(qb, conn, c, t, progress):
                     errors += 1
                     continue
-            except (OSError, ftplib.Error, EOFError, RuntimeError) as e:
+            except (OSError, ftplib.Error, EOFError, RuntimeError, ValueError, KeyError) as e:
+                progress.set("ошибка, будет повтор")
                 log("❌ Ошибка при отправке «%s»: %s. Попробую в следующий раз." % (t["name"], e))
                 errors += 1
                 try:
@@ -2256,6 +2318,7 @@ def run(force=False, signaled=False):
                 continue
             try:
                 qb.call("/api/v2/torrents/addTags", {"hashes": t["hash"], "tags": TAG})
+                progress.set(None)
                 now_t = qb.torrents(t["hash"])
                 if now_t and skipped(now_t[0]):
                     log("«%s» отправлен на роутер, но за это время ему выбрали «%s»: с сервера не удаляю." % (t["name"], SKIP_CAT))
@@ -2265,7 +2328,7 @@ def run(force=False, signaled=False):
                     log("✅ «%s» отправлен на роутер, торрент и файлы удалены с сервера." % t["name"])
                 else:
                     log("✅ «%s» отправлен на роутер (копия на сервере оставлена)." % t["name"])
-                tg_send(c, saved_text(c, t))
+                tg_send(c, saved_text(c, t), as_html=True)
             except (urllib.error.URLError, OSError) as e:
                 log("⚠️ «%s» отправлен, но qBittorrent не принял команду (%s)." % (t["name"], e))
                 errors += 1
@@ -2484,6 +2547,7 @@ def cmd_unsetup_qb():
     if not qb:
         return 1
     try:
+        clear_marks(qb)
         p = qb.prefs()
         off = {}
         if p.get("autorun_on_torrent_added_program") == AUTORUN:
@@ -3493,6 +3557,7 @@ chrome_ext_info() {
     echo
     echo -e "${YELLOW}  Как пользоваться${NC}"
     echo "    Правая кнопка мыши по ссылке → «Торрент на сервер» → нужный вариант."
+    echo "    Нажмите на значок расширения: видно, что скачивается и что передаётся на роутер."
     echo
     echo -e "${YELLOW}  Как обновить${NC}"
     echo "    1. Скачайте архив по той же ссылке и распакуйте в ту же папку с заменой файлов."

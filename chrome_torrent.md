@@ -1,4 +1,4 @@
-# Расширение Chrome «Торрент на сервер» (версия 1.0.0, 21.12.2026)
+# Расширение Chrome «Торрент на сервер» (версия 1.1.0, 21.12.2026)
 
 Добавляет торрент в qBittorrent правой кнопкой мыши по ссылке (magnet или .torrent). Просьба Vitalii; ставится вручную папкой («Режим разработчика» → «Загрузить распакованное расширение»), автообновление и отдельный репозиторий решено не делать.
 
@@ -13,6 +13,8 @@
 - Права: доступ к серверу и к другому сайту Chrome спрашивает при первом использовании; к текущей странице доступ даёт сам клик (activeTab).
 - Проверено в настоящем Chromium с qBittorrent 4.6.3 по HTTP реальными кликами. Не проверено: qBittorrent 5.1 и HTTPS вживую (по исходникам 5.1.4 и 5.2.0 совместимо).
 
+- **1.1.0:** клик по значку открывает окно `popup.html`: список торрентов, загрузка (процент, скорость, осталось), передача на роутер, итог. Обновляется раз в 1,5 с. Ход передачи сервер пишет во временную метку торрента `NAS: 45%` / `NAS: роутер недоступен` / `NAS: ошибка, будет повтор` (`MARK` в `qbittorrent.sh`; формат менять в обоих местах). После передачи торрент исчезает из qBittorrent, поэтому «✓ Передан на роутер» показывается, только если окно хотя бы раз видело эту передачу. Имя берётся из `content_path` (имя из magnet бывает адресом трекера). Настройки теперь по кнопке в окне.
+
 Иконки: белая стрелка вниз над лотком на скруглённом квадрате #0f766e (16, 32, 48, 128 px).
 
 ## manifest.json
@@ -21,15 +23,38 @@
 {
   "manifest_version": 3,
   "name": "Торрент на сервер",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Добавляет торрент на ваш сервер qBittorrent через правую кнопку мыши: с запуском или без, на роутер или «без NAS».",
   "minimum_chrome_version": "116",
-  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
-  "action": { "default_title": "Торрент на сервер: настройки" },
-  "background": { "service_worker": "background.js", "type": "module" },
-  "options_ui": { "page": "options.html", "open_in_tab": true },
-  "permissions": ["contextMenus", "storage", "notifications", "activeTab", "declarativeNetRequestWithHostAccess"],
-  "optional_host_permissions": ["https://*/*", "http://*/*"]
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "Торрент на сервер",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "permissions": [
+    "contextMenus",
+    "storage",
+    "notifications",
+    "activeTab",
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ]
 }
 ```
 
@@ -57,8 +82,6 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   }
   if (reason === "install") chrome.runtime.openOptionsPage();
 });
-
-chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
 
 chrome.notifications.onClicked.addListener(async (id) => {
   chrome.notifications.clear(id);
@@ -158,7 +181,7 @@ export function originPattern(url) {
 
 export async function getSettings() {
   const s = await chrome.storage.local.get(["url", "user", "pass"]);
-  if (!s.url) throw new UserError("Сначала укажите адрес сервера, логин и пароль: нажмите на значок расширения.");
+  if (!s.url) throw new UserError("Сначала укажите адрес сервера, логин и пароль: нажмите «Настройки» в окне расширения.");
   return s;
 }
 
@@ -254,7 +277,12 @@ export async function addTorrent(s, torrent, { category, stopped }) {
 export function parseMagnet(link) {
   const p = new URLSearchParams(link.slice(link.indexOf("?") + 1));
   const hash = p.getAll("xt").map(x => /^urn:btih:([0-9a-f]{40})$/i.exec(x)?.[1]).find(Boolean);
-  return { magnet: link, name: p.get("dn") || "", hash: hash?.toLowerCase() };
+  return { magnet: link, name: realName(p.get("dn")), hash: hash?.toLowerCase() };
+}
+
+// Некоторые трекеры пишут в magnet-ссылку вместо названия свой адрес (site.info): такое имя не показываем
+export function realName(name) {
+  return !name || /^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,6}$/.test(name) && !/\.(mkv|avi|mp4|iso|zip|rar|exe|apk|pdf|epub|mp3|flac)$/i.test(name) ? "" : name;
 }
 
 // Возвращает null, если это не торрент-файл
@@ -302,6 +330,185 @@ export async function parseTorrent(bytes) {
 }
 ```
 
+## popup.html
+
+```html
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Торрент на сервер</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header>
+  <h1>Торренты</h1>
+  <button type="button" id="open">qBittorrent</button>
+  <button type="button" id="settings">Настройки</button>
+</header>
+<p id="message" role="status">Загружаю…</p>
+<ul id="list"></ul>
+<script type="module" src="popup.js"></script>
+</body>
+</html>
+```
+
+## popup.css
+
+```css
+:root { color-scheme: light dark; --bg: #f4f6f5; --card: #fff; --text: #17211d; --muted: #56635d; --line: #d5dcd8; --track: #dfe6e2; --load: #0f766e; --nas: #c2570c; --ok: #15803d; --bad: #b91c1c; }
+@media (prefers-color-scheme: dark) { :root { --bg: #131917; --card: #1c2421; --text: #e8eeeb; --muted: #a3b1ab; --line: #323e39; --track: #33403a; --load: #2dd4bf; --nas: #fb923c; --ok: #4ade80; --bad: #fca5a5; } }
+* { box-sizing: border-box; }
+body { width: 380px; margin: 0; padding: 12px; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+h1 { flex: 1; margin: 0; font-size: 16px; }
+button { font: inherit; font-size: 13px; padding: 5px 9px; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 7px; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--load); outline-offset: 2px; }
+#message { margin: 0; padding: 14px 4px; color: var(--muted); }
+#message:empty { display: none; }
+#message.bad { color: var(--bad); }
+ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+li { padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.name { font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.bar { height: 6px; margin: 8px 0 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 3px; background: var(--load); transition: width .4s; }
+.nas .bar i { background: var(--nas); }
+.state { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.state b { font-weight: 600; color: var(--load); }
+.nas .state b { color: var(--nas); }
+.ok .state b { color: var(--ok); }
+.bad .state b { color: var(--bad); }
+.idle .state b { color: var(--muted); }
+.state span { white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
+```
+
+## popup.js
+
+```js
+// Окно по клику на значок: что скачивается на сервер и что передаётся на роутер.
+// Ход передачи на роутер сервер (qbittorrent-nas.py) пишет во временную метку торрента: «NAS: 45%».
+import { SKIP_CATEGORY, UserError, call, getSettings } from "./api.js";
+import { realName } from "./torrent.js";
+
+const $ = (id) => document.getElementById(id);
+const DAY = 24 * 3600 * 1000;
+
+$("settings").addEventListener("click", () => chrome.runtime.openOptionsPage());
+$("open").addEventListener("click", async () => {
+  const { url } = await chrome.storage.local.get("url");
+  if (url) chrome.tabs.create({ url }); else chrome.runtime.openOptionsPage();
+});
+
+function size(n) {
+  for (const [unit, k] of [["ГБ", 2 ** 30], ["МБ", 2 ** 20], ["КБ", 2 ** 10]]) {
+    if (n >= k) return (n / k).toFixed(1).replace(".", ",") + " " + unit;
+  }
+  return n + " Б";
+}
+
+function left(sec) {
+  if (sec >= 8640000 || sec < 0) return "";   // qBittorrent так обозначает «неизвестно»
+  if (sec < 60) return "меньше минуты";
+  if (sec < 3600) return Math.round(sec / 60) + " мин";
+  return Math.floor(sec / 3600) + " ч " + Math.round(sec % 3600 / 60) + " мин";
+}
+
+// Имя, как на флешке: папка или файл. Имя торрента из magnet-ссылки бывает адресом трекера
+function title(t) {
+  const trim = (p) => (p || "").replace(/[\\/]+$/, "");
+  const path = trim(t.content_path);
+  if (path && path !== trim(t.save_path) && path !== trim(t.download_path)) return path.split(/[\\/]/).pop().replace(/\.!qB$/, "");
+  return realName(t.name) || "Название пока неизвестно";
+}
+
+// → { kind, label, right, percent }
+function describe(t) {
+  const tags = (t.tags || "").split(",").map(s => s.trim());
+  const nas = tags.find(s => s.startsWith("NAS: "))?.slice(5);
+  const percent = Math.floor(t.progress * 100);
+  const st = t.state;
+
+  if (nas) {
+    const p = /^(\d+)%$/.exec(nas);
+    if (p) return { kind: "nas", label: `На роутер ${p[1]}%`, right: size(t.size), percent: Number(p[1]) };
+    return { kind: "bad", label: "На роутер: " + nas, right: size(t.size) };
+  }
+  if (st === "error" || st === "missingFiles") return { kind: "bad", label: st === "error" ? "Ошибка" : "Нет файлов на сервере", right: "" };
+  if (st === "moving") return { kind: "idle", label: "Перемещается", right: size(t.size) };
+  if (st.startsWith("checking")) return { kind: "idle", label: "Проверяется", right: size(t.size), percent };
+  if (t.progress < 1) {
+    if (/metaDL/i.test(st)) return { kind: "load", label: "Получаю данные о торренте", right: `пиров: ${t.num_leechs + t.num_seeds}` };
+    if (st === "pausedDL" || st === "stoppedDL") return { kind: "idle", label: `Не запущен, ${percent}%`, right: size(t.size), percent };
+    if (st === "queuedDL") return { kind: "idle", label: `В очереди, ${percent}%`, right: size(t.size), percent };
+    if (st === "stalledDL") return { kind: "load", label: `Ждёт раздающих, ${percent}%`, right: size(t.size), percent };
+    return { kind: "load", label: `Скачивается ${percent}%`, right: [size(t.dlspeed) + "/с", left(t.eta)].filter(Boolean).join(" · "), percent };
+  }
+  if (tags.includes("nas-sent")) return { kind: "ok", label: "На флешке роутера, копия на сервере", right: size(t.size) };
+  if (t.category === SKIP_CATEGORY || tags.includes("nas-skip")) return { kind: "ok", label: "Скачан, остаётся на сервере", right: size(t.size) };
+  // Отправка начинается сразу; если за 15 минут не началась, она, возможно, выключена
+  const fresh = Date.now() / 1000 - t.completion_on < 900;
+  return { kind: "ok", label: fresh ? "Скачан, ждёт отправки на роутер" : "Скачан", right: size(t.size) };
+}
+
+function row(name, d) {
+  const li = document.createElement("li");
+  li.className = d.kind;
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  const head = el("div", "name", name);
+  head.title = name;
+  li.append(head);
+  if (d.percent !== undefined) {
+    const bar = el("div", "bar"), fill = el("i");
+    fill.style.width = d.percent + "%";
+    bar.append(fill);
+    li.append(bar);
+  }
+  const state = el("div", "state");
+  state.append(el("b", "", d.label), el("span", "", d.right));
+  li.append(state);
+  return li;
+}
+
+// После отправки торрент сразу исчезает из qBittorrent. Если перед этим он передавался на роутер, значит, ушёл туда:
+// сервер удаляет торрент только после проверки всех файлов.
+async function remember(torrents) {
+  const { seen = {}, gone = [] } = await chrome.storage.session.get(["seen", "gone"]);
+  const now = {};
+  for (const t of torrents) if (/(^|, ?)NAS: \d+%/.test(t.tags || "")) now[t.hash] = { name: title(t), size: t.size };
+  const present = new Set(torrents.map(t => t.hash));
+  for (const [hash, t] of Object.entries(seen)) if (!present.has(hash)) gone.unshift({ ...t, at: Date.now() });
+  const recent = gone.filter(g => Date.now() - g.at < DAY).slice(0, 5);
+  await chrome.storage.session.set({ seen: now, gone: recent });
+  return recent;
+}
+
+async function update() {
+  try {
+    const s = await getSettings();
+    const r = await call(s, "/api/v2/torrents/info?sort=added_on&reverse=true&limit=50");
+    if (!r.ok) throw new UserError(`qBittorrent ответил ошибкой ${r.status}.`);
+    const torrents = await r.json();
+    const gone = await remember(torrents);
+    $("list").replaceChildren(
+      ...torrents.map(t => row(title(t), describe(t))),
+      ...gone.map(g => row(g.name, { kind: "ok", label: "✓ Передан на роутер", right: size(g.size) })));
+    $("message").className = "";
+    $("message").textContent = torrents.length + gone.length ? "" : "Сейчас ничего не скачивается. Готовые торренты после передачи на роутер отсюда исчезают.";
+    return true;
+  } catch (e) {
+    $("list").replaceChildren();
+    $("message").className = "bad";
+    $("message").textContent = e instanceof UserError ? e.message : "Ошибка: " + e.message;
+    return !/логин|Сначала/.test(e.message);
+  }
+}
+
+(async function loop() {
+  if (await update()) setTimeout(loop, 1500);
+})();
+```
+
 ## options.html
 
 ```html
@@ -332,6 +539,7 @@ export async function parseTorrent(bytes) {
   <section>
     <h2>Как пользоваться</h2>
     <p>Правая кнопка мыши по magnet-ссылке или по ссылке на торрент-файл → «Торрент на сервер».</p>
+    <p>Нажмите на значок расширения, чтобы увидеть, что скачивается и что передаётся на роутер.</p>
   </section>
 </main>
 <script type="module" src="options.js"></script>
