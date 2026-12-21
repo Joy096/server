@@ -1736,7 +1736,7 @@ write_nas_sender() {
 # и торрент без категории получает категорию nas и метку nas-auto. Метка нужна, чтобы снятую вами категорию
 # скрипт не вернул. Торренты с меткой nas-skip (созданные в пункте 3 → 4) не трогаются.
 #
-# Параметры: (без параметров) | --force | --assign | --test | --fingerprint | --ls [папка] | --queue | --setup-qb [--replace] | --unsetup-qb
+# Параметры: (без параметров) | --force | --assign | --tg-test | --test | --fingerprint | --ls [папка] | --queue | --setup-qb [--replace] | --unsetup-qb
 
 import sys, os, json, ssl, ftplib, time, fcntl, hashlib, socket, re, subprocess
 import urllib.request, urllib.parse, urllib.error, http.cookiejar
@@ -1795,7 +1795,50 @@ def load_conf():
     c.setdefault("delete", True)
     c.setdefault("pin", "")
     c.setdefault("since", 0)
+    c.setdefault("tg_token", "")
+    c.setdefault("tg_chat", "")
     return c
+
+
+# ---------------------------------------------------------------- Telegram
+
+DOWN_ALERT_AFTER = 3600   # о недоступном роутере пишем, только если он недоступен дольше часа
+
+
+def human_size(n):
+    for unit, k in (("ГБ", 1 << 30), ("МБ", 1 << 20), ("КБ", 1 << 10)):
+        if n >= k:
+            return ("%.1f %s" % (n / k, unit)).replace(".", ",")
+    return "%d Б" % n
+
+
+def tg_send(c, text):
+    """True - отправлено; False - Telegram не настроен или ошибка (ошибка пишется в журнал)."""
+    if not c or not c.get("tg_token") or not c.get("tg_chat"):
+        return False
+    data = urllib.parse.urlencode({"chat_id": c["tg_chat"], "text": text, "disable_web_page_preview": "true"}).encode()
+    try:
+        with urllib.request.urlopen("https://api.telegram.org/bot%s/sendMessage" % c["tg_token"], data=data, timeout=15) as r:
+            return json.loads(r.read().decode()).get("ok") is True
+    except Exception as e:
+        log("Telegram: сообщение не отправлено (%s)." % str(e).replace(c["tg_token"], "***"))
+        return False
+
+
+def tg_alert(c, st, kind, text):
+    """Сообщение о проблеме - один раз, пока проблема та же."""
+    if st.get("tg_alert") == kind:
+        return
+    if tg_send(c, text):
+        st["tg_alert"] = kind
+
+
+def tg_resolved(c, st):
+    """Проблема ушла: если о ней писали, сообщаем, что всё снова работает."""
+    kind = st.pop("tg_alert", None)
+    st.pop("down_since", None)
+    if kind:
+        tg_send(c, "✅ Отправка на роутер снова работает.")
 
 
 def load_state():
@@ -2065,6 +2108,7 @@ def send_torrent(conn, c, t):
         log("Торрент «%s»: нет файлов для отправки, пропускаю." % t["name"])
         return False
     total = sum(os.path.getsize(p) for p, _ in files)
+    t["_size"], t["_files"] = total, len(files)
     log("Отправляю «%s»: файлов %d, %.1f МБ." % (t["name"], len(files), total / 1048576))
     base_dir = c["dir"].rstrip("/")
     for local, rel in files:
@@ -2092,6 +2136,9 @@ def run(force=False):
         save_state(st)
         log("qBittorrent не принял логин и пароль из %s (пароль меняли в веб-интерфейсе?). Следующая попытка через час. "
             "Исправить: пункт 3 → 6 в qbittorrent.sh." % CRED)
+        tg_alert(c, st, "qblogin", "⚠️ Отправка на роутер остановлена: qBittorrent не принимает сохранённый пароль "
+                 "(его меняли в веб-интерфейсе?).\nИсправить: qbittorrent.sh → пункт 3 → 6.")
+        save_state(st)
         return 1
     st.pop("login_ban_until", None)
     try:
@@ -2110,20 +2157,30 @@ def run(force=False):
         conn = Conn(c)
     except CertError as e:
         log("❌ Сертификат роутера не принят: %s. Отправка остановлена. Исправить: пункт 6 → 1." % e)
+        tg_alert(c, st, "cert", "⚠️ Отправка на роутер остановлена: сертификат роутера не совпал с сохранённым.\n"
+                 "Если вы его не меняли (сброс роутера, новый сертификат), это может быть подмена: пароль не отправлен.\n"
+                 "Проверить и принять заново: qbittorrent.sh → пункт 6 → 1.")
         st["connect_retry_at"] = now + CONNECT_BACKOFF
         save_state(st)
         return 1
     except ftplib.error_perm as e:
         log("❌ Роутер не принял логин или пароль (%s). Исправить: пункт 6 → 1. Повторю через 10 минут." % e)
+        tg_alert(c, st, "ftplogin", "⚠️ Отправка на роутер остановлена: роутер не принимает логин или пароль пользователя "
+                 "%s.\nПроверьте пользователя в роутере (System → FRITZ!Box Users) и qbittorrent.sh → пункт 6 → 1." % c["user"])
         st["connect_retry_at"] = now + CONNECT_BACKOFF
         save_state(st)
         return 1
     except (OSError, ftplib.Error, EOFError) as e:
         log("Роутер недоступен (%s). Торрентов в очереди: %d. Повторю через 10 минут." % (e, len(ready)))
+        st.setdefault("down_since", now)
+        if now - st["down_since"] >= DOWN_ALERT_AFTER:
+            tg_alert(c, st, "down", "⚠️ Роутер недоступен уже больше часа, ждут отправки: %d.\n"
+                     "Проверьте интернет дома. Когда роутер появится, отправка продолжится сама." % len(ready))
         st["connect_retry_at"] = now + CONNECT_BACKOFF
         save_state(st)
         return 1
     st.pop("connect_retry_at", None)
+    tg_resolved(c, st)
     save_state(st)
     errors = 0
     try:
@@ -2147,6 +2204,9 @@ def run(force=False):
                     log("✅ «%s» отправлен на роутер, торрент и файлы удалены с сервера." % t["name"])
                 else:
                     log("✅ «%s» отправлен на роутер (копия на сервере оставлена)." % t["name"])
+                tg_send(c, "✅ Сохранено на флешке роутера:\n%s\n\n%s · файлов: %d · папка %s\n%s" % (
+                    t["name"], human_size(t.get("_size", 0)), t.get("_files", 0), c["dir"] or "/",
+                    "С сервера удалено." if c.get("delete", True) else "Копия на сервере оставлена."))
             except (urllib.error.URLError, OSError) as e:
                 log("⚠️ «%s» отправлен, но qBittorrent не принял команду (%s)." % (t["name"], e))
                 errors += 1
@@ -2288,6 +2348,14 @@ def qb_login_or_print():
     return qb
 
 
+def cmd_tg_test():
+    c = load_conf()
+    ok = tg_send(c, "✅ Отправка на NAS: уведомления работают. Сюда будут приходить сообщения о торрентах, "
+                    "сохранённых на флешке роутера, и о проблемах с отправкой.")
+    print("OK" if ok else "FAIL")
+    return 0 if ok else 1
+
+
 def cmd_setup_qb():
     """Категория + запуск touch при добавлении торрента. Печатает строки KEY=значение для qbittorrent.sh."""
     c = load_conf()
@@ -2384,6 +2452,8 @@ def main():
         return cmd_setup_qb()
     if args and args[0] == "--unsetup-qb":
         return cmd_unsetup_qb()
+    if args and args[0] == "--tg-test":
+        return cmd_tg_test()
     if args and args[0] == "--assign":
         return cmd_assign()
     lock = open(LOCK, "w")
@@ -2425,7 +2495,7 @@ nas_write_conf() {
 e=os.environ.get
 c={"host":e("NAS_IN_HOST"),"port":int(e("NAS_IN_PORT")),"user":e("NAS_IN_USER"),"password":e("NAS_IN_PASS"),
    "dir":e("NAS_IN_DIR"),"category":e("NAS_IN_CAT"),"delete":e("NAS_IN_DEL")=="yes","pin":e("NAS_IN_PIN",""),
-   "since":int(e("NAS_IN_SINCE","0") or 0)}
+   "since":int(e("NAS_IN_SINCE","0") or 0),"tg_token":e("NAS_IN_TGTOKEN",""),"tg_chat":e("NAS_IN_TGCHAT","")}
 json.dump(c,open(sys.argv[1],"w",encoding="utf-8"),ensure_ascii=False)' "$NAS_CONF" ) || return 1
     chmod 600 "$NAS_CONF"
 }
@@ -2637,7 +2707,8 @@ nas_wizard() {
 # Сохраняет настройки из переменных вызывающей функции (host port user pass dir del pin since)
 nas_save() {
     NAS_IN_HOST="$host" NAS_IN_PORT="$port" NAS_IN_USER="$user" NAS_IN_PASS="$pass" NAS_IN_DIR="$dir" \
-        NAS_IN_CAT="$NAS_CATEGORY" NAS_IN_DEL="$del" NAS_IN_PIN="$pin" NAS_IN_SINCE="$since" nas_write_conf \
+        NAS_IN_CAT="$NAS_CATEGORY" NAS_IN_DEL="$del" NAS_IN_PIN="$pin" NAS_IN_SINCE="$since" \
+        NAS_IN_TGTOKEN="$(nas_get tg_token)" NAS_IN_TGCHAT="$(nas_get tg_chat)" nas_write_conf \
         || { echo -e "${RED}❌ Не удалось записать ${NAS_CONF}.${NC}"; return 1; }
 }
 
@@ -2777,6 +2848,7 @@ nas_setup() {
     echo -e "  ${GREEN}✅ Запись на роутер работает.${NC}"
 
     nas_setup_qb
+    nas_tg_setup
 
     echo
     if nas_timer_on; then
@@ -2838,6 +2910,161 @@ nas_setup_qb() {
     esac
 }
 
+# ---------------------------------------------------------------- Telegram для отправки на NAS
+
+# Сохраняет только поля Telegram в настройках (остальное не трогает): nas_set_tg ТОКЕН ЧАТ
+nas_set_tg() {
+    python3 -I -c 'import json,sys
+p=sys.argv[1]; c=json.load(open(p,encoding="utf-8"))
+c["tg_token"]=sys.argv[2]; c["tg_chat"]=sys.argv[3]
+json.dump(c,open(p,"w",encoding="utf-8"),ensure_ascii=False)' "$NAS_CONF" "$1" "$2" && chmod 600 "$NAS_CONF"
+}
+
+# Имя бота по токену (пусто, если токен не подошёл)
+nas_tg_botname() {
+    curl -s --max-time 15 "https://api.telegram.org/bot$1/getMe" 2>/dev/null \
+        | python3 -I -c 'import json,sys
+try:
+    d=json.load(sys.stdin); print(d["result"]["username"] if d.get("ok") else "")
+except Exception: print("")' 2>/dev/null
+}
+
+# Боты, уже настроенные на этом сервере другими скриптами: строки «токен|чат|откуда»
+nas_tg_found() {
+    local f src tok chat seen=""
+    for f in /etc/oracle-arm.conf:oracle.sh /etc/lampa-notify.conf:lampa.sh; do
+        src="${f#*:}"; f="${f%%:*}"
+        [[ -f "$f" ]] || continue
+        tok=$(bash -c 'source "$1" 2>/dev/null; printf %s "$TG_TOKEN"' _ "$f")
+        chat=$(bash -c 'source "$1" 2>/dev/null; printf %s "$TG_CHAT"' _ "$f")
+        [[ -n "$tok" && -n "$chat" ]] || continue
+        [[ " $seen " == *" $tok "* ]] && continue
+        seen="$seen $tok"
+        echo "${tok}|${chat}|${src}"
+    done
+}
+
+# Новый бот через BotFather. Заполняет tok и chat вызывающей функции. Возврат 1 = отмена.
+nas_tg_new_bot() {
+    local info="" bot="" attempt ups _
+    nas_line; echo -e "${YELLOW}   Telegram · шаг 1 из 2 · Новый бот${NC}"; nas_line
+    echo "  1. В Telegram найдите @BotFather (с синей галочкой) → Start"
+    echo "  2. Отправьте ему: /newbot"
+    echo "  3. Имя бота: любое, например  Флешка роутера"
+    echo "  4. Адрес бота: уникальный, в конце bot, например  vitalii_nas_bot"
+    echo "  5. Он пришлёт токен вида  123456789:AAH-xxxxxxxx  → нажмите на него, он скопируется"
+    echo
+    nas_note "Токен никому не показывайте: с ним можно управлять ботом."
+    nas_input
+    for attempt in 1 2 3; do
+        read -rp "    Токен бота [Enter = отмена]: " tok
+        tok="${tok// /}"
+        [[ -n "$tok" ]] || { echo "  Отменено."; return 1; }
+        bot=$(nas_tg_botname "$tok")
+        [[ -n "$bot" ]] && { echo -e "  ${GREEN}✅ Бот @${bot}${NC}"; break; }
+        echo -e "  ${RED}Токен не подошёл (${attempt}/3). Скопируйте его целиком, вместе с двоеточием.${NC}"
+        tok=""
+    done
+    [[ -n "$tok" ]] || return 1
+
+    echo
+    nas_line; echo -e "${YELLOW}   Telegram · шаг 2 из 2 · Напишите боту${NC}"; nas_line
+    echo "  Бот не может написать первым, поэтому сначала пишете вы:"
+    echo -e "  Откройте  ${GREEN}t.me/${bot}${NC}  → Start → отправьте любое сообщение, например: привет"
+    nas_pause
+    for attempt in 1 2 3; do
+        ups=$(curl -s --max-time 15 "https://api.telegram.org/bot${tok}/getUpdates" 2>/dev/null)
+        chat=$(printf '%s' "$ups" | python3 -I -c 'import json,sys
+try:
+    r=[u["message"]["chat"]["id"] for u in json.load(sys.stdin).get("result",[]) if "message" in u]
+    print(r[-1] if r else "")
+except Exception: print("")' 2>/dev/null)
+        [[ -n "$chat" ]] && break
+        echo -e "  ${YELLOW}Сообщение боту не найдено (${attempt}/3). Напишите именно @${bot}, не BotFather.${NC}"
+        read -rp "  Напишите ещё раз и нажмите Enter (или введите chat id числом): " chat
+        [[ "$chat" =~ ^-?[0-9]+$ ]] && break
+        chat=""
+    done
+    [[ -n "$chat" ]] || { echo -e "  ${RED}Не удалось узнать chat id. Уведомления не включены.${NC}"; return 1; }
+    return 0
+}
+
+# Настройка уведомлений (в конце пункта 6 → 1 и пункт 6 → 7)
+nas_tg_setup() {
+    nas_configured || { echo -e "${RED}Сначала настройте подключение: пункт 6 → 1.${NC}"; return 1; }
+    [[ -f "$NAS_SCRIPT" ]] || write_nas_sender "$NAS_SCRIPT"
+    local cur_tok cur_chat cur_bot a tok="" chat="" found=() i line
+    cur_tok=$(nas_get tg_token); cur_chat=$(nas_get tg_chat)
+    echo
+    nas_line
+    echo -e "${YELLOW}   Уведомления в Telegram${NC}"
+    nas_line
+    echo "  Бот напишет, когда торрент сохранится на флешке роутера,"
+    echo "  и если отправка остановится (пароль, сертификат, роутер недоступен больше часа)."
+    echo
+    if [[ -n "$cur_tok" && -n "$cur_chat" ]]; then
+        cur_bot=$(nas_tg_botname "$cur_tok")
+        echo -e "  Сейчас: ${GREEN}включены${NC}, бот @${cur_bot:-?}"
+        echo
+        echo "  1) Оставить и отправить проверочное сообщение"
+        echo "  2) Подключить другого бота"
+        echo "  3) Выключить уведомления"
+        read -rp "  Выберите [1-3, Enter = 1]: " a
+        case "${a:-1}" in
+            1) if [[ "$(python3 "$NAS_SCRIPT" --tg-test 2>/dev/null)" == "OK" ]]; then
+                   echo -e "  ${GREEN}✅ Проверочное сообщение отправлено.${NC}"
+               else
+                   echo -e "  ${RED}❌ Не отправилось. Проверьте, что бот не заблокирован, или подключите другого (пункт 6 → 7).${NC}"
+               fi
+               return 0 ;;
+            2) ;;
+            3) nas_set_tg "" ""; echo -e "  ${GREEN}Уведомления выключены.${NC} Включить: пункт 6 → 7."; return 0 ;;
+            *) echo "  Неверный выбор."; return 1 ;;
+        esac
+    else
+        read -rp "  Включить уведомления? [Y/n, Enter = Y (да)]: " a
+        [[ "$a" == "n" || "$a" == "N" ]] && { echo "  Пропущено. Включить позже: пункт 6 → 7."; return 0; }
+    fi
+
+    mapfile -t found < <(nas_tg_found)
+    if (( ${#found[@]} )); then
+        echo
+        echo "  На сервере уже есть бот, можно взять его:"
+        for i in "${!found[@]}"; do
+            line="${found[$i]}"
+            echo "  $((i + 1))) @$(nas_tg_botname "${line%%|*}") (из ${line##*|})"
+        done
+        echo "  $(( ${#found[@]} + 1 ))) Создать нового бота"
+        read -rp "  Выберите [Enter = 1]: " a
+        a="${a:-1}"
+        if [[ "$a" =~ ^[0-9]+$ ]] && (( a >= 1 && a <= ${#found[@]} )); then
+            line="${found[$((a - 1))]}"
+            tok="${line%%|*}"; line="${line#*|}"; chat="${line%%|*}"
+        fi
+    fi
+    if [[ -z "$tok" ]]; then
+        echo
+        nas_tg_new_bot || return 1
+    fi
+
+    nas_set_tg "$tok" "$chat" || { echo -e "  ${RED}❌ Не удалось сохранить настройки.${NC}"; return 1; }
+    echo
+    echo "  Отправляю проверочное сообщение..."
+    if [[ "$(python3 "$NAS_SCRIPT" --tg-test 2>/dev/null)" != "OK" ]]; then
+        echo -e "  ${RED}❌ Telegram не принял сообщение (чаще всего боту не нажали Start). Уведомления выключены.${NC}"
+        echo "  Повторить: пункт 6 → 7."
+        nas_set_tg "" ""
+        return 1
+    fi
+    read -rp "  Сообщение пришло в Telegram? [Y/n, Enter = Y (да)]: " a
+    if [[ "$a" == "n" || "$a" == "N" ]]; then
+        nas_set_tg "" ""
+        echo -e "  ${YELLOW}Уведомления выключены.${NC} Проверьте, что бот не заблокирован, и повторите: пункт 6 → 7."
+        return 1
+    fi
+    echo -e "  ${GREEN}✅ Уведомления включены.${NC}"
+}
+
 nas_status() {
     echo -e "\n${YELLOW}=== Статус отправки на NAS ===${NC}"
     if ! nas_configured; then
@@ -2849,6 +3076,7 @@ nas_status() {
     echo "Категория:   $(nas_get category)"
     echo "Удалять с сервера после отправки: $(nas_get delete | sed 's/yes/да/; s/no/нет/')"
     if [[ -n "$(nas_get pin)" ]]; then echo "Сертификат:  по сохранённому отпечатку"; else echo "Сертификат:  обычная проверка"; fi
+    if [[ -n "$(nas_get tg_token)" ]]; then echo "Telegram:    уведомления включены"; else echo "Telegram:    выключен (включить: пункт 6 → 7)"; fi
     if nas_timer_on; then
         echo -e "Автоотправка: ${GREEN}включена${NC}"
     else
@@ -2898,8 +3126,9 @@ nas_menu() {
         echo "4. Отправить готовые торренты прямо сейчас"
         echo "5. Журнал отправки"
         echo "6. Удалить настройки отправки на NAS"
+        echo "7. Уведомления в Telegram"
         echo "0. Назад"
-        read -rp "Выберите [0-6]: " c || return
+        read -rp "Выберите [0-7]: " c || return
         case "$c" in
             1) nas_setup ;;
             2) if nas_timer_on; then nas_disable; else nas_enable; fi ;;
@@ -2907,6 +3136,7 @@ nas_menu() {
             4) nas_run_now ;;
             5) nas_log ;;
             6) nas_remove_ask ;;
+            7) nas_tg_setup ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
         esac
