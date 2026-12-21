@@ -540,6 +540,7 @@ fix_vpn_config() {
 # weak   - слабая VPS (например, Oracle Micro, 1 ГБ RAM): кэш 2 ГБ, ConnectionsLimit=30
 # strong - мощная VPS: кэш 10 ГБ
 #
+# TrackTimecode = true в обоих профилях: запоминание позиции просмотра (тайм-код), в веб-интерфейсе: Настройки → РАСШИРЕННЫЕ. Старые версии TorrServer (до MatriX.152) ключ игнорируют.
 # DisableUTP = true в обоих профилях: uTP идёт по UDP, а внутри UDP-туннеля WireGuard (MTU 1420)
 # такие пакеты фрагментируются и теряются, из-за чего бывало 0 пиров. Через TCP стабильнее.
 
@@ -578,9 +579,9 @@ choose_profile() {
 build_jq_filter() {
     local p="$1"
     if [[ "$2" == "strong" ]]; then
-        echo "${p}.CacheSize = 10485760000 | ${p}.ReaderReadAHead = 95 | ${p}.PreloadCache = 0 | ${p}.RemoveCacheOnDrop = true | ${p}.UseDisk = true | ${p}.TorrentsSavePath = \$path | ${p}.DisableUTP = true"
+        echo "${p}.CacheSize = 10485760000 | ${p}.ReaderReadAHead = 95 | ${p}.PreloadCache = 0 | ${p}.RemoveCacheOnDrop = true | ${p}.UseDisk = true | ${p}.TorrentsSavePath = \$path | ${p}.DisableUTP = true | ${p}.TrackTimecode = true"
     else
-        echo "${p}.CacheSize = 2147483648 | ${p}.ReaderReadAHead = 95 | ${p}.PreloadCache = 0 | ${p}.RemoveCacheOnDrop = true | ${p}.UseDisk = true | ${p}.TorrentsSavePath = \$path | ${p}.ConnectionsLimit = 30 | ${p}.DisableUTP = true"
+        echo "${p}.CacheSize = 2147483648 | ${p}.ReaderReadAHead = 95 | ${p}.PreloadCache = 0 | ${p}.RemoveCacheOnDrop = true | ${p}.UseDisk = true | ${p}.TorrentsSavePath = \$path | ${p}.ConnectionsLimit = 30 | ${p}.DisableUTP = true | ${p}.TrackTimecode = true"
     fi
 }
 
