@@ -57,6 +57,11 @@ TRACKERS_FILE="/etc/qbittorrent-trackers.txt"
 QB_CERT_DIR="/etc/qbittorrent-cert"      # сертификат для HTTPS веб-интерфейса (создаёт ssl.sh)
 SSL_SCRIPT_URL="https://raw.githubusercontent.com/Joy096/server/refs/heads/main/ssl.sh"   # пункт 3 → 7 меню
 STATE_FILE="/etc/qbittorrent-vpn.state"
+UPD_SCRIPT="/usr/local/sbin/qbittorrent-update.sh"   # автообновление qBittorrent: создаётся на сервере, запускается из cron
+UPD_LOG="/var/log/qbittorrent-update.log"
+UPD_LAST="/var/lib/qbittorrent-update.last"          # версия пакета, на которую обновлялись в последний раз (чтобы не повторять неудачное обновление каждую ночь)
+UPD_MARK="# QBITTORRENT_AUTOUPDATE"                  # метка строки в crontab root
+UPD_CRON="40 2 * * *"                                # 2:40 по времени сервера; другие задачи: TorrServer 2:20, Lampa 3:00, система 4:00, копия AdGuard 4:20
 TS_STATE="/etc/torrserver-vpn.state"     # состояние torrserver.sh (чтобы подхватить название провайдера)
 DEFAULT_WEB_PORT=8080
 
@@ -844,6 +849,7 @@ setup_full() {
     install_qbittorrent_core || return 1
     fix_qbit_binding || return 1
     echo -e "${YELLOW}Не забудьте открыть порт ${WEB_PORT}/tcp в Security List / NSG в консоли Oracle Cloud.${NC}"
+    ask_autoupdate
     show_address
 }
 
@@ -867,6 +873,7 @@ setup_qbit_only() {
         fi
     fi
     echo -e "${YELLOW}Не забудьте открыть порт ${WEB_PORT}/tcp (и порт для пиров) в Security List / NSG в консоли Oracle Cloud.${NC}"
+    ask_autoupdate
     show_address
 }
 
@@ -1308,6 +1315,7 @@ remove_qbit_service() {
     systemctl reset-failed "$QB_SVC" 2>/dev/null
     rm -f "$CRED_FILE"
     rm -rf "$QB_CERT_DIR"   # копия сертификата для HTTPS (её создаёт ssl.sh)
+    remove_autoupdate
 }
 
 remove_user_and_home() {
@@ -1321,11 +1329,12 @@ remove_user_and_home() {
 uninstall_menu() {
     echo -e "\n${YELLOW}🗑️ [УДАЛЕНИЕ] Что удалить?${NC}"
 
-    local has_r=0 has_v=0 has_s=0 has_h=0 has_u=0 ufw_now pkgs_now
+    local has_r=0 has_v=0 has_s=0 has_h=0 has_u=0 has_au=0 ufw_now pkgs_now
     routing_present && has_r=1
     vpn_present     && has_v=1
     qb_installed    && has_s=1
     user_present    && has_u=1
+    autoupdate_present && has_au=1
     # Домашняя папка имеет смысл как отдельный пункт, только если пользователя создали мы
     (( has_u )) && home_present && has_h=1
     ufw_now=$(ufw_rules_present)
@@ -1334,7 +1343,7 @@ uninstall_menu() {
         # TorrServer (torrserver.sh) использует те же системные пакеты: их не трогаем
         local kept="" removable="" pk
         for pk in $pkgs_now; do
-            case " wireguard wireguard-tools curl ufw jq iproute2 python3 " in
+            case " wireguard wireguard-tools curl ufw jq iproute2 python3 cron " in
                 *" $pk "*) kept="${kept:+$kept }$pk" ;;
                 *) removable="${removable:+$removable }$pk" ;;
             esac
@@ -1345,7 +1354,7 @@ uninstall_menu() {
         pkgs_now="$removable"
     fi
 
-    if (( has_r + has_v + has_s + has_u == 0 )) && [[ -z "$ufw_now" && -z "$pkgs_now" ]]; then
+    if (( has_r + has_v + has_s + has_u + has_au == 0 )) && [[ -z "$ufw_now" && -z "$pkgs_now" ]]; then
         echo -e "${GREEN}Скрипт ничего не нашёл: удалять нечего.${NC}"
         rm -f "$STATE_FILE"
         return
@@ -1358,6 +1367,7 @@ uninstall_menu() {
         || echo "  • WireGuard: ${VPN_LABEL:-$VPN_NAME} (${CONF} и резервные копии)"; }
     (( has_s )) && echo "  • служба qBittorrent (пакет остаётся до удаления пакетов)"
     (( has_u )) && echo "  • пользователь ${QB_USER} и его папка ${QB_HOME} (скачанные файлы, .torrent, настройки)"
+    (( has_au )) && echo "  • автообновление qBittorrent (задача cron, файл ${UPD_SCRIPT}, журнал)"
     [[ -n "$ufw_now" ]] && echo "  • правила UFW: ${ufw_now}"
     [[ -n "$pkgs_now" ]] && echo "  • пакеты, поставленные скриптом: ${pkgs_now}"
     echo
@@ -1369,17 +1379,18 @@ uninstall_menu() {
     local sc
     read -rp "Выберите [0-4]: " sc
 
-    local d_r=0 d_v=0 d_s=0 d_u=0 d_f=0 d_p=0
+    local d_r=0 d_v=0 d_s=0 d_u=0 d_f=0 d_p=0 d_au=0
     case "$sc" in
-        1) d_r=$has_r; d_v=$has_v; d_s=$has_s; d_u=$has_u; [[ -n "$ufw_now" ]] && d_f=1; [[ -n "$pkgs_now" ]] && d_p=1 ;;
+        1) d_r=$has_r; d_v=$has_v; d_s=$has_s; d_u=$has_u; d_au=$has_au; [[ -n "$ufw_now" ]] && d_f=1; [[ -n "$pkgs_now" ]] && d_p=1 ;;
         2) d_r=$has_r; d_v=$has_v ;;
-        3) d_r=$has_r; d_s=$has_s; d_u=$has_u; [[ -n "$ufw_now" ]] && d_f=1
+        3) d_r=$has_r; d_s=$has_s; d_u=$has_u; d_au=$has_au; [[ -n "$ufw_now" ]] && d_f=1
            [[ " $pkgs_now " == *" qbittorrent-nox "* || " $pkgs_now " == *" mktorrent "* ]] && d_p=1 ;;
         4)
             (( has_r )) && yn "Убрать привязку к VPN (kill-switch, правила)?" && d_r=1
             (( has_v )) && yn "Убрать VPN (WireGuard-конфиг или подключение к общему)?" && d_v=1
             (( has_s )) && yn "Удалить службу qBittorrent?" && d_s=1
             (( has_u )) && yn "Удалить пользователя ${QB_USER} и ВСЕ его файлы (${QB_HOME}), включая скачанное?" && d_u=1
+            (( has_au )) && yn "Убрать автообновление qBittorrent (задача cron, файл, журнал)?" && d_au=1
             [[ -n "$ufw_now" ]] && yn "Удалить правила UFW (${ufw_now})?" && d_f=1
             [[ -n "$pkgs_now" ]] && yn "Удалить пакеты (${pkgs_now})?" && d_p=1
             ;;
@@ -1401,13 +1412,19 @@ uninstall_menu() {
         if (( has_r && !d_r )); then d_r=1; extra+=("привязка к VPN (пакеты wireguard будут удалены)"); fi
     fi
 
-    if (( d_r + d_v + d_s + d_u + d_f + d_p == 0 )); then echo "Ничего не выбрано."; return; fi
+    if (( d_s && has_au && !d_au )); then d_au=1; extra+=("автообновление (оно относится к qBittorrent)"); fi
+    if (( d_p && has_au && !d_au )) && [[ " $pkgs_now " == *" qbittorrent-nox "* || " $pkgs_now " == *" curl "* || " $pkgs_now " == *" cron "* ]]; then
+        d_au=1; extra+=("автообновление qBittorrent (ему нужны удаляемые пакеты)")
+    fi
+
+    if (( d_r + d_v + d_s + d_u + d_f + d_p + d_au == 0 )); then echo "Ничего не выбрано."; return; fi
 
     echo -e "\n${YELLOW}Будет выполнено:${NC}"
     (( d_r )) && echo "  ✗ привязка к VPN: kill-switch, правила, drop-in, скрипты"
     (( d_v )) && { wg_shared && echo "  ✗ подключение к общему туннелю (сам конфиг и туннель остаются)" || echo "  ✗ WireGuard: остановка туннеля, удаление ${CONF}"; }
     (( d_r && !d_v && has_v )) && ! wg_shared && echo "  ↩ конфиг WireGuard вернётся к исходному виду, туннель будет выключен"
     (( d_s )) && echo "  ✗ служба qBittorrent"
+    (( d_au )) && echo "  ✗ автообновление qBittorrent: задача cron, файл, журнал"
     (( d_u )) && echo "  ✗ пользователь ${QB_USER} и папка ${QB_HOME} (скачанное, .torrent, настройки)"
     (( d_f )) && echo "  ✗ правила UFW: ${ufw_now}"
     (( d_p )) && echo "  ✗ пакеты: ${pkgs_now}"
@@ -1434,6 +1451,7 @@ uninstall_menu() {
     elif (( d_r && has_v )); then
         restore_conf_backup
     fi
+    (( d_au )) && { echo "→ убираю автообновление qBittorrent..."; remove_autoupdate; }
     if (( d_s )); then
         echo "→ удаляю службу qBittorrent..."; remove_qbit_service
     elif (( d_r && has_s )); then
@@ -1462,7 +1480,7 @@ uninstall_menu() {
     UFW_RULES=$(ufw_rules_present)
     id -u "$QB_USER" &>/dev/null || USER_CREATED=""
 
-    if [[ -z "$VPN_NAME" ]] && ! qb_installed && ! routing_present \
+    if [[ -z "$VPN_NAME" ]] && ! qb_installed && ! routing_present && ! autoupdate_present \
         && [[ -z "$PKGS_ADDED" && -z "$UFW_RULES" && -z "$USER_CREATED" ]]; then
         rm -f "$STATE_FILE"
         echo -e "\n${GREEN}✅ Всё удалено. Система возвращена к состоянию до установки.${NC}"
@@ -1475,6 +1493,178 @@ uninstall_menu() {
     (( d_f || d_s )) && echo "  • закрыть порт ${WEB_PORT} в Oracle Cloud (Security List / NSG), если открывали"
     (( d_v && !was_shared )) && echo "  • отозвать (удалить) ключ/устройство в кабинете VPN-провайдера"
     [[ -d /root/torrents ]] && echo "  • копии приватных торрентов в /root/torrents скрипт не удаляет"
+}
+
+# ---------------------------------------------------------------- АВТООБНОВЛЕНИЕ QBITTORRENT
+# qBittorrent ставится пакетом qbittorrent-nox из репозитория Ubuntu и сам не обновляется. Скрипт создаёт на сервере файл
+# ${UPD_SCRIPT} и задачу в cron (ежедневно ночью). Файл смотрит, появилась ли в репозитории Ubuntu новая версия пакета,
+# и если да, ставит её через apt и перезапускает службу. Если после этого веб-интерфейс не ответил, пробует вернуть
+# прежнюю версию. Привязка к VPN (drop-in) и настройки qBittorrent не затрагиваются.
+# Версия берётся только из репозитория Ubuntu: новее, чем там, она не станет.
+
+# Создаёт файл автообновления по пути $1 (из интернета он не скачивается)
+write_qb_updater() {
+    local target="$1"
+    mkdir -p "$(dirname "$UPD_LAST")"
+    cat > "$target" <<'UPDEOF'
+#!/bin/bash
+# Автообновление qBittorrent. Создан скриптом qbittorrent.sh, запускается cron раз в сутки ночью.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export DEBIAN_FRONTEND=noninteractive
+SVC="__SVC__"
+LOG="__LOG__"
+LAST="__LAST__"
+CONF="__CONF__"
+PKG="qbittorrent-nox"
+
+log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG"; }
+trim_log() { [ -f "$LOG" ] && tail -n 200 "$LOG" > "$LOG.tmp" && cat "$LOG.tmp" > "$LOG"; rm -f "$LOG.tmp"; }
+
+exec 9>/var/lock/qbittorrent-update.lock
+flock -n 9 || { log "Уже идёт другое обновление, выхожу."; exit 0; }
+trap trim_log EXIT
+
+APT=(apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold -y)
+
+CUR=$(dpkg-query -W -f='${Version}' "$PKG" 2>/dev/null)
+if [ -z "$CUR" ]; then
+    log "Пакет ${PKG} не установлен, пропускаю."
+    exit 0
+fi
+
+if ! "${APT[@]}" -qq update >/dev/null 2>&1; then
+    log "Не удалось обновить список пакетов (apt update). Попробую в следующий раз."
+    exit 0
+fi
+CAND=$(apt-cache policy "$PKG" 2>/dev/null | awk '/Candidate:/ {print $2}')
+LASTV=$(cat "$LAST" 2>/dev/null)
+if [ -z "$CAND" ] || [ "$CAND" = "(none)" ] || [ "$CAND" = "$CUR" ]; then
+    log "Обновление не нужно: установлена ${CUR}."
+    exit 0
+fi
+if [ "$CAND" = "$LASTV" ]; then
+    log "Версию ${CAND} уже пробовали (обновление не удалось), повторять не буду. Дождусь следующей."
+    exit 0
+fi
+
+WAS_ACTIVE=0
+systemctl is-active --quiet "$SVC" && WAS_ACTIVE=1
+
+web_ok() {
+    local port code s
+    port=$(grep -oP '^WebUI\\Port=\K[0-9]+' "$CONF" 2>/dev/null | head -n 1)
+    port=${port:-8080}
+    for s in https http; do
+        code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 "${s}://127.0.0.1:${port}/" 2>/dev/null)
+        [ "$code" = "200" ] && return 0
+    done
+    return 1
+}
+
+log "В репозитории Ubuntu вышла версия ${CAND} (сейчас: ${CUR}). Обновляю ${PKG}..."
+if ! "${APT[@]}" install --only-upgrade "$PKG" >>"$LOG" 2>&1; then
+    log "❌ apt не смог обновить пакет. Смотрите журнал выше. Попробую в следующий раз."
+    exit 1
+fi
+NEW=$(dpkg-query -W -f='${Version}' "$PKG" 2>/dev/null)
+if [ "$NEW" = "$CUR" ]; then
+    log "Версия не изменилась (${CUR}), пропускаю."
+    exit 0
+fi
+
+# Служба перезапускается, только если работала до обновления (остановленную не запускаем)
+if [ "$WAS_ACTIVE" = "1" ]; then
+    systemctl restart "$SVC"
+    sleep 15
+    if systemctl is-active --quiet "$SVC" && web_ok; then
+        echo "$CAND" > "$LAST"
+        log "✅ Обновлено до ${NEW}, qBittorrent работает."
+        exit 0
+    fi
+    log "❌ После обновления qBittorrent не ответил. Пробую вернуть версию ${CUR}..."
+    systemctl stop "$SVC"
+    if "${APT[@]}" install --allow-downgrades "${PKG}=${CUR}" >>"$LOG" 2>&1; then
+        systemctl start "$SVC"
+        echo "$CAND" > "$LAST"
+        log "Прежняя версия ${CUR} возвращена. Версию ${CAND} повторять не буду, дождусь следующей."
+    else
+        systemctl start "$SVC"
+        echo "$CAND" > "$LAST"
+        log "⚠️ Вернуть ${CUR} не удалось (в репозитории её уже может не быть). Смотрите: journalctl -u ${SVC} -n 30"
+    fi
+    exit 1
+fi
+echo "$CAND" > "$LAST"
+log "✅ Обновлено до ${NEW}. Служба была остановлена, я её не запускал."
+UPDEOF
+    sed -i "s|__SVC__|${QB_SVC}|; s|__LOG__|${UPD_LOG}|; s|__LAST__|${UPD_LAST}|; s|__CONF__|${QB_CONF}|" "$target"
+    chmod 755 "$target"
+}
+
+# Автообновление включено: есть файл или задача cron
+autoupdate_present() {
+    [[ -f "$UPD_SCRIPT" ]] && return 0
+    command -v crontab &>/dev/null && crontab -l 2>/dev/null | grep -qF "$UPD_MARK"
+}
+
+enable_autoupdate() {
+    qb_need_installed || return 1
+    command -v curl &>/dev/null || apt_install_tracked curl || return 1
+    command -v crontab &>/dev/null || apt_install_tracked cron || return 1
+    if ! write_qb_updater "$UPD_SCRIPT"; then
+        echo -e "${RED}❌ Не удалось создать ${UPD_SCRIPT}.${NC}"
+        return 1
+    fi
+    if ! ( crontab -l 2>/dev/null | grep -vF "$UPD_MARK"; echo "${UPD_CRON} ${UPD_SCRIPT} >/dev/null 2>&1 ${UPD_MARK}" ) | crontab -; then
+        echo -e "${RED}❌ Не удалось добавить задачу в cron.${NC}"
+        return 1
+    fi
+    systemctl enable --now cron &>/dev/null
+    echo -e "${GREEN}✅ Автообновление включено: каждую ночь в 2:40 (по времени сервера) скрипт проверяет, вышла ли новая версия qBittorrent в репозитории Ubuntu.${NC}"
+    echo "   Журнал: ${UPD_LOG}. Проверить прямо сейчас: пункт 3 → 8."
+}
+
+# Убирает задачу cron, файл автообновления, журнал и служебные файлы (повторный вызов безопасен)
+remove_autoupdate() {
+    if command -v crontab &>/dev/null && crontab -l 2>/dev/null | grep -qF "$UPD_MARK"; then
+        crontab -l 2>/dev/null | grep -vF "$UPD_MARK" | crontab -
+    fi
+    rm -f "$UPD_SCRIPT" "$UPD_LOG" "$UPD_LAST" /var/lock/qbittorrent-update.lock
+}
+
+disable_autoupdate() {
+    remove_autoupdate
+    echo -e "${GREEN}✅ Автообновление выключено. Обновить вручную: пункт 3 → 8.${NC}"
+}
+
+# Обновление прямо сейчас (файл создаётся временно, автообновление при этом не включается)
+run_update_now() {
+    qb_need_installed || return
+    command -v curl &>/dev/null || apt_install_tracked curl || return 1
+    echo -e "\n${YELLOW}=== Обновление qBittorrent ===${NC}"
+    echo "Проверяю, есть ли в репозитории Ubuntu новая версия. Если есть, qBittorrent на минуту перезапустится."
+    local tmp
+    tmp=$(mktemp /tmp/qb-update.XXXXXX) || { echo -e "${RED}Не удалось создать временный файл.${NC}"; return 1; }
+    write_qb_updater "$tmp"
+    bash "$tmp"
+    rm -f "$tmp"
+    # Если автообновление не включали, журнал и служебные файлы не оставляем
+    autoupdate_present || rm -f "$UPD_LOG" /var/lock/qbittorrent-update.lock
+}
+
+# Вопрос при установке
+ask_autoupdate() {
+    local a
+    echo -e "\n${YELLOW}=== Автообновление qBittorrent ===${NC}"
+    echo "qBittorrent сам не обновляется. Можно включить ночную проверку: раз в сутки в 2:40 (по времени сервера)"
+    echo "скрипт смотрит, появилась ли в репозитории Ubuntu новая версия, и если да, обновляет её и перезапускает qBittorrent на минуту."
+    echo "Привязка к VPN и настройки не затрагиваются. Если новая версия не запустится, будет попытка вернуть прежнюю."
+    read -rp "Включить автообновление? [Y/n, Enter = Y (да)]: " a
+    if [[ "$a" == "n" || "$a" == "N" ]]; then
+        echo "Пропущено. Включить позже: пункт 3 → 9."
+    else
+        enable_autoupdate
+    fi
 }
 
 # ---------------------------------------------------------------- ПЕРЕХОД В ssl.sh
@@ -1516,7 +1706,7 @@ ask_https() {
 
 # Шапка: состояние qBittorrent, VPN и HTTPS и подсказка, что делать дальше
 print_home() {
-    local qb vpn https hint tun prot dom
+    local qb vpn https au hint tun prot dom
     detect_port
     if ! qb_installed; then
         qb="${YELLOW}не установлен${NC}"
@@ -1541,6 +1731,13 @@ print_home() {
         https="${YELLOW}выключен${NC} (включить: пункт 3 → 7)"
     fi
     if ! qb_installed; then
+        au="-"
+    elif autoupdate_present; then
+        au="${GREEN}включено${NC} (ежедневно в 2:40 по времени сервера)"
+    else
+        au="${YELLOW}выключено${NC} (включить: пункт 3 → 9)"
+    fi
+    if ! qb_installed; then
         hint="пункт 1 (установка)."
     elif ! vpn_configured; then
         hint="пункт 2 → 1 (добавить VPN-конфиг), затем пункт 2 → 2 (включить защиту)."
@@ -1557,6 +1754,7 @@ print_home() {
     echo -e "qBittorrent:    ${qb}"
     echo -e "VPN:            ${vpn}"
     echo -e "HTTPS:          ${https}"
+    echo -e "Автообновление: ${au}"
     echo -e "Следующий шаг:  ${hint}"
     echo -e "${YELLOW}==================================================${NC}"
 }
@@ -1679,8 +1877,14 @@ qbit_menu() {
         echo "5. Показать адрес и логин веб-интерфейса"
         echo "6. Сменить логин/пароль веб-интерфейса"
         echo "7. Сертификат HTTPS: перейти в скрипт ssl.sh (выпуск и установка)"
+        echo "8. Обновить qBittorrent сейчас (проверить новую версию и установить)"
+        if autoupdate_present; then
+            echo "9. Выключить автообновление qBittorrent (сейчас: каждую ночь в 2:40 по времени сервера)"
+        else
+            echo "9. Включить автообновление qBittorrent (каждую ночь в 2:40 по времени сервера)"
+        fi
         echo "0. Назад"
-        read -rp "Выберите [0-7]: " c || return
+        read -rp "Выберите [0-9]: " c || return
         case "$c" in
             1) if systemctl is-active --quiet "$QB_SVC"; then qb_stop; else qb_start; fi ;;
             2) qb_restart ;;
@@ -1689,6 +1893,8 @@ qbit_menu() {
             5) show_address ;;
             6) change_password ;;
             7) run_ssl_script ;;
+            8) run_update_now ;;
+            9) if autoupdate_present; then disable_autoupdate; else enable_autoupdate; fi ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
         esac
@@ -1716,7 +1922,7 @@ while true; do
     print_home
     echo "1. Установка (полная или только qBittorrent)"
     echo "2. VPN (WireGuard: конфиг, защита, статус)"
-    echo "3. qBittorrent (запуск, торренты, доступ, HTTPS)"
+    echo "3. qBittorrent (запуск, торренты, доступ, HTTPS, обновление)"
     echo "4. Проверка безопасности"
     echo "5. Удаление (вернуть систему к состоянию до установки)"
     echo "0. Выход"
