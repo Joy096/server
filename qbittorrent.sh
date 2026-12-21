@@ -1736,7 +1736,7 @@ write_nas_sender() {
 # и торрент без категории получает категорию nas и метку nas-auto. Метка нужна, чтобы снятую вами категорию
 # скрипт не вернул. Торренты с меткой nas-skip (созданные в пункте 3 → 4) не трогаются.
 #
-# Параметры: (без параметров) | --force | --assign | --tg-test | --test | --fingerprint | --ls [папка] | --queue | --setup-qb [--replace] | --unsetup-qb
+# Параметры: (без параметров) | --force | --assign | --tg-test | --test | --fingerprint | --ls [папка] | --dirs [папка] | --queue | --setup-qb [--replace] | --unsetup-qb
 
 import sys, os, json, ssl, ftplib, time, fcntl, hashlib, socket, re, subprocess
 import urllib.request, urllib.parse, urllib.error, http.cookiejar
@@ -2322,6 +2322,34 @@ def cmd_ls():
     return 0
 
 
+def cmd_dirs():
+    """Имена вложенных папок, по одному в строке (для окна выбора папки)."""
+    c = load_conf()
+    if not c:
+        return 1
+    path = sys.argv[2] if len(sys.argv) > 2 else "/"
+    conn = None
+    try:
+        conn = Conn(c)
+        conn.ftp.cwd(path)
+        lines = []
+        conn.ftp.retrlines("LIST", lines.append)
+    except (CertError, OSError, ftplib.Error, EOFError, ValueError) as e:
+        print("Не удалось открыть папку %s: %s" % (path, e))
+        return 1
+    finally:
+        if conn:
+            conn.close()
+    names = []
+    for ln in lines:
+        p = ln.split(None, 8)
+        if ln.startswith("d") and len(p) == 9 and p[8] not in (".", "..", "System Volume Information"):
+            names.append(p[8])
+    for n in sorted(names, key=str.lower):
+        print(n)
+    return 0
+
+
 def cmd_queue():
     c = load_conf()
     if not c:
@@ -2446,6 +2474,8 @@ def main():
         return cmd_fingerprint()
     if args and args[0] == "--ls":
         return cmd_ls()
+    if args and args[0] == "--dirs":
+        return cmd_dirs()
     if args and args[0] == "--queue":
         return cmd_queue()
     if args and args[0] == "--setup-qb":
@@ -2750,8 +2780,93 @@ nas_connect_check() {
     NAS_OUT=$(python3 "$NAS_SCRIPT" "$@" 2>&1); NAS_OUT_RC=$?
 }
 
-# Выбор папки на флешке по списку корня FTP (вывод --ls /). Результат в переменной dir вызывающей функции.
+# Можно ли показать окно whiptail: настоящий терминал нормального размера и сама программа (при отсутствии ставится)
+nas_ui_ok() {
+    local rows cols
+    [[ -t 0 && -t 1 && -t 2 && -n "$TERM" && "$TERM" != "dumb" ]] || return 1
+    read -r rows cols < <(stty size 2>/dev/null)
+    (( ${rows:-0} >= 16 && ${cols:-0} >= 40 )) || return 1
+    command -v whiptail &>/dev/null && return 0
+    echo "  Ставлю whiptail (окна для выбора папки)..."
+    apt_install_tracked whiptail &>/dev/null
+    command -v whiptail &>/dev/null
+}
+
+# Окно whiptail. Аргументы как у whiptail, ответ в UI_OUT. Возврат: 0 = выбрано, 1 = «Отмена», 255 = Esc или окно не открылось
+nas_ui() {
+    UI_OUT=$(LC_ALL=C.UTF-8 whiptail --title "Папка на флешке роутера" "$@" 3>&1 1>&2 2>&3)
+}
+
+# Проводник по флешке: стрелки и Enter. Результат в dir вызывающей функции.
+# Возврат: 0 = выбрано, 1 = отмена, 2 = окно недоступно или закрыто по Esc (тогда выбор по номеру)
+nas_browse_dir() {
+    local path="${cur_dir:-/}" out rc rows cols w h lh items name i dirs msg="" where
+    path="/${path#/}"; [[ "$path" != "/" ]] && path="${path%/}"
+    while true; do
+        echo "  Читаю папку ${path}..."
+        if ! out=$(python3 "$NAS_SCRIPT" --dirs "$path" 2>&1); then
+            # Корень не открылся: окно не поможет. Другая папка (её удалили, нет прав): возвращаемся в корень
+            [[ "$path" == "/" ]] && { echo -e "  ${RED}${out}${NC}"; return 2; }
+            msg="Папка ${path} не открылась, показываю корень."
+            path="/"
+            continue
+        fi
+        dirs=(); [[ -n "$out" ]] && mapfile -t dirs <<< "$out"
+        items=(here "[ Класть файлы сюда ]")
+        [[ "$path" != "/" ]] && items+=(up "[ Назад ]")
+        for i in "${!dirs[@]}"; do items+=("$i" "  ${dirs[$i]}/"); done
+        items+=(new "[ Создать здесь новую папку ]")
+
+        read -r rows cols < <(stty size 2>/dev/null)
+        w=$(( cols - 4 )); (( w > 70 )) && w=70
+        lh=$(( ${#items[@]} / 2 )); (( lh > rows - 12 )) && lh=$(( rows - 12 ))
+        h=$(( lh + 10 ))
+        if [[ "$path" == "/" ]]; then where="прямо на флешке"; else where="$path"; fi
+        nas_ui --notags --ok-button "Выбрать" --cancel-button "Отмена" \
+            --menu "${msg:+$msg
+}Вы здесь: ${where}
+Стрелки - выбор, Enter - открыть" "$h" "$w" "$lh" "${items[@]}"
+        rc=$?; msg=""
+        (( rc == 1 )) && return 1
+        (( rc == 0 )) || return 2
+        case "$UI_OUT" in
+            here) dir="$path"; return 0 ;;
+            up)   path="${path%/*}"; path="${path:-/}" ;;
+            new)
+                nas_ui --ok-button "Создать" --cancel-button "Назад" \
+                    --inputbox "Имя новой папки (${where}):" 10 "$w" "Torrents" || continue
+                name="${UI_OUT#"${UI_OUT%%[![:space:]]*}"}"; name="${name%"${name##*[![:space:]]}"}"
+                if [[ -z "$name" || "$name" == "." || "$name" == ".." || "$name" == *[\\/:*?\"\<\>\|]* ]]; then
+                    msg="Такое имя не подходит: нужны символы кроме \\ / : * ? \" < > |"
+                    continue
+                fi
+                dir="${path%/}/${name}"; return 0 ;;
+            *) path="${path%/}/${dirs[$UI_OUT]}" ;;
+        esac
+    done
+}
+
+# Выбор папки: окно со стрелками, а если оно недоступно, список с номерами
 nas_pick_dir() {
+    local rc
+    if nas_ui_ok; then
+        nas_browse_dir; rc=$?
+        (( rc == 1 )) && { echo "  Выбор папки отменён, настройка не закончена. Повторить: пункт 6 → 1."; return 1; }
+        (( rc == 0 )) && { nas_show_dir; return 0; }
+    fi
+    nas_pick_dir_list "$1"
+}
+
+nas_show_dir() {
+    if [[ "$dir" == "/" ]]; then
+        echo -e "  Файлы будут класться: ${GREEN}прямо на флешку${NC}"
+    else
+        echo -e "  Файлы будут класться: ${GREEN}в папку ${dir#/} на флешке${NC}"
+    fi
+}
+
+# Запасной вариант без окна: выбор по списку корня FTP (вывод --ls /). Результат в dir вызывающей функции.
+nas_pick_dir_list() {
     local listing="$1" dirs=() nfiles i a def=0 defname
     mapfile -t dirs < <(echo "$listing" | awk '$1 ~ /^d/ { for (i = 0; i < 8; i++) sub(/^[^ ]+ +/, ""); print }' \
         | grep -vx 'System Volume Information')
@@ -2795,11 +2910,7 @@ nas_pick_dir() {
         dir="$a"
         [[ "$dir" == /* ]] || dir="/$dir"
     fi
-    if [[ "$dir" == "/" ]]; then
-        echo -e "  Файлы будут класться: ${GREEN}прямо на флешку${NC}"
-    else
-        echo -e "  Файлы будут класться: ${GREEN}в папку ${dir#/} на флешке${NC}"
-    fi
+    nas_show_dir
 }
 
 # Пункт 6 → 1: пошаговая настройка роутера, подключение, проверка, категория по умолчанию в qBittorrent
