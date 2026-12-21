@@ -69,6 +69,9 @@ NAS_CONF="/etc/qbittorrent-nas.conf"                 # настройки под
 NAS_LOG="/var/log/qbittorrent-nas.log"
 NAS_LOCK="/var/lock/qbittorrent-nas.lock"
 NAS_STATE="/var/lib/qbittorrent-nas.state"
+NAS_QUEUE="/var/lib/qbittorrent-nas/new"             # сюда qBittorrent кладёт пустой файл при добавлении торрента
+NAS_PATH="qbittorrent-nas-new.path"                  # systemd следит за папкой и сразу назначает категорию новому торренту
+NAS_CATEGORY="nas"                                   # категория по умолчанию для новых торрентов (их отправляем на роутер)
 TS_STATE="/etc/torrserver-vpn.state"     # состояние torrserver.sh (чтобы подхватить название провайдера)
 DEFAULT_WEB_PORT=8080
 
@@ -1020,7 +1023,7 @@ create_torrent() {
     local attempt
     for attempt in 1 2 3; do
         res=$(curl -sk -b "$jar" --max-time 60 \
-            -F "torrents=@${tfile}" -F "savepath=${DL_DIR}" -F "skip_checking=true" \
+            -F "torrents=@${tfile}" -F "savepath=${DL_DIR}" -F "skip_checking=true" -F "tags=nas-skip" \
             "$(web_base)/api/v2/torrents/add")
         [[ "$res" == "Ok." ]] && break
         sleep 3
@@ -1707,7 +1710,10 @@ run_ssl_script() {
 # проверяет размер и только потом удаляет торрент и файлы с сервера (если так настроено).
 # Сам qBittorrent к роутеру и домашней сети не подключается, VPN и kill-switch не затрагиваются.
 # Файл работает от root и делает только исходящее соединение FTPS на адрес роутера (MyFRITZ).
-# Торренты без категории (например, ваши собственные, созданные в пункте 3 → 4) не отправляются и не удаляются.
+# Категория по умолчанию: при настройке скрипт создаёт в qBittorrent категорию nas и прописывает в qBittorrent
+# «Run external program on torrent added» = touch ${NAS_QUEUE}/%K. Как только торрент добавлен, systemd (qbittorrent-nas-new.path)
+# запускает отправщик с --assign, и торрент без категории получает nas (и метку nas-auto, чтобы снятую категорию не возвращать).
+# Торренты, которые были до настройки, и свои торренты из пункта 3 → 4 (метка nas-skip) не трогаются.
 
 # Создаёт файл отправщика по пути $1 (из интернета он не скачивается)
 write_nas_sender() {
@@ -1725,7 +1731,12 @@ write_nas_sender() {
 #   4. Когда все файлы торрента на месте: ставит метку nas-sent и (если включено) удаляет торрент с файлами с сервера.
 # Сам qBittorrent ни к роутеру, ни к домашней сети не подключается: все сетевые действия делает этот файл.
 #
-# Параметры: (без параметров) | --force | --test | --fingerprint | --ls [папка] | --queue | --create-category
+# Категория по умолчанию: при добавлении торрента qBittorrent запускает «touch __QUEUE__/<id>» (настройка
+# «Run external program on torrent added»), systemd (qbittorrent-nas-new.path) сразу запускает этот файл с --assign,
+# и торрент без категории получает категорию nas и метку nas-auto. Метка нужна, чтобы снятую вами категорию
+# скрипт не вернул. Торренты с меткой nas-skip (созданные в пункте 3 → 4) не трогаются.
+#
+# Параметры: (без параметров) | --force | --assign | --test | --fingerprint | --ls [папка] | --queue | --setup-qb [--replace] | --unsetup-qb
 
 import sys, os, json, ssl, ftplib, time, fcntl, hashlib, socket, re, subprocess
 import urllib.request, urllib.parse, urllib.error, http.cookiejar
@@ -1736,8 +1747,12 @@ QBCONF = "__QBCONF__"
 LOG = "__LOG__"
 LOCK = "__LOCK__"
 STATE = "__STATE__"
+QUEUE = "__QUEUE__"
+AUTORUN = "/usr/bin/touch " + QUEUE + "/%K"   # что qBittorrent запускает при добавлении торрента
 
 TAG = "nas-sent"
+TAG_AUTO = "nas-auto"     # категорию назначил скрипт (снятую вами не вернёт)
+TAG_SKIP = "nas-skip"     # не трогать (свои торренты из пункта 3 → 4)
 DONE_STATES = {"uploading", "stalledUP", "pausedUP", "stoppedUP", "queuedUP", "forcedUP"}
 CONNECT_BACKOFF = 600   # после неудачного подключения к роутеру следующая попытка через 10 минут
 LOGIN_BACKOFF = 3600    # после отказа во входе в qBittorrent ждём час (qBittorrent банит адрес после 5 неверных входов)
@@ -1779,6 +1794,7 @@ def load_conf():
     c.setdefault("category", "nas")
     c.setdefault("delete", True)
     c.setdefault("pin", "")
+    c.setdefault("since", 0)
     return c
 
 
@@ -1854,16 +1870,51 @@ class QB:
     def call(self, path, data=None):
         return self._req(self.base, path, data)
 
-    def torrents(self, category):
-        q = urllib.parse.urlencode({"category": category})
-        return json.loads(self.call("/api/v2/torrents/info?" + q))
+    def torrents(self, category=None):
+        q = "?" + urllib.parse.urlencode({"category": category}) if category is not None else ""
+        return json.loads(self.call("/api/v2/torrents/info" + q))
+
+    def prefs(self):
+        return json.loads(self.call("/api/v2/app/preferences"))
+
+    def set_prefs(self, d):
+        self.call("/api/v2/app/setPreferences", {"json": json.dumps(d)})
+
+
+def tags_of(t):
+    return [x.strip() for x in (t.get("tags") or "").split(",") if x.strip()]
+
+
+def clear_queue():
+    try:
+        for n in os.listdir(QUEUE):
+            try:
+                os.remove(os.path.join(QUEUE, n))
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def assign_new(qb, c):
+    """Новые торренты без категории получают категорию по умолчанию (один раз)."""
+    clear_queue()   # очищаем до запроса: торрент, добавленный после этого, снова запустит --assign
+    cat = c["category"]
+    for t in qb.torrents():
+        tags = tags_of(t)
+        if t.get("category") or TAG_AUTO in tags or TAG_SKIP in tags:
+            continue
+        if t.get("added_on", 0) < c.get("since", 0):
+            continue   # торренты, добавленные до включения функции, не трогаем
+        qb.call("/api/v2/torrents/setCategory", {"hashes": t["hash"], "category": cat})
+        qb.call("/api/v2/torrents/addTags", {"hashes": t["hash"], "tags": TAG_AUTO})
+        log("Новый торрент «%s»: категория «%s» (после скачивания уйдёт на роутер)." % (t.get("name", t["hash"]), cat))
 
 
 def ready_torrents(qb, category):
     out = []
     for t in qb.torrents(category):
-        tags = [x.strip() for x in (t.get("tags") or "").split(",")]
-        if TAG in tags:
+        if TAG in tags_of(t):
             continue
         if t.get("progress", 0) < 1 or t.get("state") not in DONE_STATES:
             continue
@@ -2044,6 +2095,7 @@ def run(force=False):
         return 1
     st.pop("login_ban_until", None)
     try:
+        assign_new(qb, c)
         ready = ready_torrents(qb, c["category"])
     except (urllib.error.URLError, OSError, ValueError) as e:
         log("Не удалось получить список торрентов: %s" % e)
@@ -2226,25 +2278,94 @@ def cmd_queue():
     return 0
 
 
-def cmd_create_category():
-    c = load_conf()
-    if not c:
-        return 1
+def qb_login_or_print():
     qb = QB()
     if qb.login() is not True:
         print("qBittorrent не отвечает или не принял пароль.")
+        return None
+    return qb
+
+
+def cmd_setup_qb():
+    """Категория + запуск touch при добавлении торрента. Печатает строки KEY=значение для qbittorrent.sh."""
+    c = load_conf()
+    if not c:
+        return 1
+    qb = qb_login_or_print()
+    if not qb:
         return 1
     try:
         cats = json.loads(qb.call("/api/v2/torrents/categories"))
         if c["category"] in cats:
-            print("EXISTS")
+            print("CATEGORY=EXISTS")
+        else:
+            qb.call("/api/v2/torrents/createCategory", {"category": c["category"], "savePath": ""})
+            print("CATEGORY=CREATED")
+        p = qb.prefs()
+        print("SAVEPATH=%s" % p.get("save_path", ""))
+        if "autorun_on_torrent_added_enabled" not in p:
+            print("AUTORUN=UNSUPPORTED")
             return 0
-        qb.call("/api/v2/torrents/createCategory", {"category": c["category"], "savePath": ""})
-        print("CREATED")
+        cur = p.get("autorun_on_torrent_added_program", "") or ""
+        on = p.get("autorun_on_torrent_added_enabled", False)
+        if on and cur and cur != AUTORUN and "--replace" not in sys.argv:
+            print("AUTORUN=CONFLICT:%s" % cur)
+            return 0
+        qb.set_prefs({"autorun_on_torrent_added_enabled": True, "autorun_on_torrent_added_program": AUTORUN})
+        p = qb.prefs()
+        if p.get("autorun_on_torrent_added_enabled") and p.get("autorun_on_torrent_added_program") == AUTORUN:
+            print("AUTORUN=OK")
+        else:
+            print("AUTORUN=FAILED")
         return 0
     except Exception as e:
-        print("Не удалось создать категорию: %s" % e)
+        print("Ошибка настройки qBittorrent: %s" % e)
         return 1
+
+
+def cmd_unsetup_qb():
+    """Выключает свой запуск при добавлении торрента (чужую программу не трогает). Категорию не удаляет."""
+    qb = qb_login_or_print()
+    if not qb:
+        return 1
+    try:
+        p = qb.prefs()
+        if p.get("autorun_on_torrent_added_program") == AUTORUN:
+            qb.set_prefs({"autorun_on_torrent_added_enabled": False, "autorun_on_torrent_added_program": ""})
+            print("AUTORUN=REMOVED")
+        else:
+            print("AUTORUN=NOT_OURS")
+        return 0
+    except Exception as e:
+        print("Ошибка: %s" % e)
+        return 1
+
+
+def cmd_assign():
+    c = load_conf()
+    if not c:
+        clear_queue()
+        return 0
+    lock = open(LOCK + ".assign", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except OSError:
+        return 0
+    st = load_state()
+    if time.time() < st.get("login_ban_until", 0):
+        return 0
+    qb = QB()
+    ok = qb.login()
+    if ok is not True:
+        return 0   # ошибку входа запишет обычный запуск (таймер), чтобы не плодить попытки входа
+    try:
+        assign_new(qb, c)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        log("Не удалось назначить категорию новому торренту: %s" % e)
+        return 1
+    finally:
+        trim_log()
+    return 0
 
 
 def main():
@@ -2257,8 +2378,12 @@ def main():
         return cmd_ls()
     if args and args[0] == "--queue":
         return cmd_queue()
-    if args and args[0] == "--create-category":
-        return cmd_create_category()
+    if args and args[0] == "--setup-qb":
+        return cmd_setup_qb()
+    if args and args[0] == "--unsetup-qb":
+        return cmd_unsetup_qb()
+    if args and args[0] == "--assign":
+        return cmd_assign()
     lock = open(LOCK, "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -2274,13 +2399,13 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 NASEOF
-    sed -i "s|__CONF__|${NAS_CONF}|; s|__CRED__|${CRED_FILE}|; s|__QBCONF__|${QB_CONF}|; s|__LOG__|${NAS_LOG}|; s|__LOCK__|${NAS_LOCK}|; s|__STATE__|${NAS_STATE}|" "$target"
+    sed -i "s|__CONF__|${NAS_CONF}|; s|__CRED__|${CRED_FILE}|; s|__QBCONF__|${QB_CONF}|; s|__LOG__|${NAS_LOG}|; s|__LOCK__|${NAS_LOCK}|; s|__STATE__|${NAS_STATE}|; s|__QUEUE__|${NAS_QUEUE}|" "$target"
     chmod 755 "$target"
 }
 
 nas_configured() { [[ -f "$NAS_CONF" ]]; }
 nas_timer_on()   { systemctl is-enabled --quiet "$NAS_TIMER" 2>/dev/null; }
-nas_present()    { nas_configured || [[ -f "$NAS_SCRIPT" || -f "/etc/systemd/system/${NAS_TIMER}" ]]; }
+nas_present()    { nas_configured || [[ -f "$NAS_SCRIPT" || -f "/etc/systemd/system/${NAS_TIMER}" || -f "/etc/systemd/system/${NAS_PATH}" ]]; }
 
 # Значение из конфига (пароль не выводится нигде, кроме записи в файл)
 nas_get() {
@@ -2297,7 +2422,8 @@ nas_write_conf() {
       python3 -I -c 'import json,os,sys
 e=os.environ.get
 c={"host":e("NAS_IN_HOST"),"port":int(e("NAS_IN_PORT")),"user":e("NAS_IN_USER"),"password":e("NAS_IN_PASS"),
-   "dir":e("NAS_IN_DIR"),"category":e("NAS_IN_CAT"),"delete":e("NAS_IN_DEL")=="yes","pin":e("NAS_IN_PIN","")}
+   "dir":e("NAS_IN_DIR"),"category":e("NAS_IN_CAT"),"delete":e("NAS_IN_DEL")=="yes","pin":e("NAS_IN_PIN",""),
+   "since":int(e("NAS_IN_SINCE","0") or 0)}
 json.dump(c,open(sys.argv[1],"w",encoding="utf-8"),ensure_ascii=False)' "$NAS_CONF" ) || return 1
     chmod 600 "$NAS_CONF"
 }
@@ -2311,6 +2437,29 @@ nas_need_ready() {
 
 write_nas_units() {
     write_nas_sender "$NAS_SCRIPT"
+    # Папка-очередь: сюда qBittorrent (от пользователя qbittorrent) кладёт пустой файл при добавлении торрента
+    mkdir -p "$NAS_QUEUE"
+    chown "$QB_USER:$QB_USER" "$NAS_QUEUE" 2>/dev/null
+    chmod 750 "$NAS_QUEUE"
+    cat > "/etc/systemd/system/${NAS_SVC}-new.service" <<EOF
+[Unit]
+Description=Новый торрент в qBittorrent: категория для отправки на NAS
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 ${NAS_SCRIPT} --assign
+EOF
+    cat > "/etc/systemd/system/${NAS_PATH}" <<EOF
+[Unit]
+Description=Следит за новыми торрентами qBittorrent (категория для NAS)
+
+[Path]
+DirectoryNotEmpty=${NAS_QUEUE}
+Unit=${NAS_SVC}-new.service
+
+[Install]
+WantedBy=paths.target
+EOF
     cat > "/etc/systemd/system/${NAS_SVC}.service" <<EOF
 [Unit]
 Description=Отправка завершённых торрентов qBittorrent на NAS (FRITZ!Box, FTPS)
@@ -2340,7 +2489,7 @@ nas_enable() {
     nas_configured || { echo -e "${RED}Сначала настройте подключение: пункт 6 → 1.${NC}"; return 1; }
     nas_need_ready || return 1
     write_nas_units
-    systemctl enable --now "$NAS_TIMER" &>/dev/null
+    systemctl enable --now "$NAS_TIMER" "$NAS_PATH" &>/dev/null
     if nas_timer_on; then
         echo -e "${GREEN}✅ Автоотправка включена: раз в пару минут скрипт проверяет, нет ли готовых торрентов категории «$(nas_get category)».${NC}"
         echo "   Журнал: пункт 6 → 5. Отправить прямо сейчас: пункт 6 → 4."
@@ -2351,15 +2500,28 @@ nas_enable() {
 }
 
 nas_disable() {
-    systemctl disable --now "$NAS_TIMER" &>/dev/null
+    systemctl disable --now "$NAS_TIMER" "$NAS_PATH" &>/dev/null
     echo -e "${GREEN}✅ Автоотправка выключена (настройки подключения сохранены). Включить снова: пункт 6 → 2.${NC}"
+    echo "   Пока она выключена, новым торрентам категория «$(nas_get category)» не назначается и ничего не отправляется."
 }
 
 # Полное удаление: таймер, файлы, настройки, журнал (повторный вызов безопасен)
 remove_nas() {
-    systemctl disable --now "$NAS_TIMER" &>/dev/null
-    systemctl stop "${NAS_SVC}.service" &>/dev/null
-    rm -f "/etc/systemd/system/${NAS_SVC}.service" "/etc/systemd/system/${NAS_TIMER}" "$NAS_SCRIPT" "$NAS_CONF" "$NAS_LOG" "$NAS_STATE" "$NAS_LOCK"
+    systemctl disable --now "$NAS_TIMER" "$NAS_PATH" &>/dev/null
+    systemctl stop "${NAS_SVC}.service" "${NAS_SVC}-new.service" &>/dev/null
+    # Убираем из qBittorrent свою команду «при добавлении торрента» (чужую не трогаем). Категория nas остаётся.
+    if [[ -f "$NAS_SCRIPT" ]] && systemctl is-active --quiet "$QB_SVC"; then
+        if [[ "$(python3 "$NAS_SCRIPT" --unsetup-qb 2>/dev/null)" == "AUTORUN=REMOVED" ]]; then
+            echo "   В qBittorrent выключен запуск команды при добавлении торрента (категория «nas» осталась, удалить можно в веб-интерфейсе)."
+        fi
+    elif [[ -f "$NAS_SCRIPT" ]]; then
+        echo -e "   ${YELLOW}qBittorrent остановлен: в его настройках (Tools → Options → Downloads → Run external program on torrent added) осталась команда touch ${NAS_QUEUE}/%K, уберите её вручную.${NC}"
+    fi
+    rm -f "/etc/systemd/system/${NAS_SVC}.service" "/etc/systemd/system/${NAS_TIMER}" \
+          "/etc/systemd/system/${NAS_SVC}-new.service" "/etc/systemd/system/${NAS_PATH}" \
+          "$NAS_SCRIPT" "$NAS_CONF" "$NAS_LOG" "$NAS_STATE" "$NAS_LOCK" "${NAS_LOCK}.assign"
+    rm -rf "$NAS_QUEUE"
+    rmdir "$(dirname "$NAS_QUEUE")" 2>/dev/null
     systemctl daemon-reload
 }
 
@@ -2369,90 +2531,197 @@ nas_ask() {  # nas_ask "вопрос" "значение по умолчанию"
     REPLY="${a:-$2}"
 }
 
-# Настройка подключения: вопросы, проверка, при необходимости запоминание отпечатка сертификата
+nas_pause() { local _; read -rp "   Готово? Нажмите Enter, чтобы продолжить (выйти: Ctrl+C): " _; }
+
+# Пошаговая инструкция для роутера (названия как в английском интерфейсе FRITZ!OS 8; в вашей версии могут чуть отличаться)
+nas_guide() {
+    echo -e "\n${YELLOW}--- Шаг 1 из 5. Флешка и папка для торрентов ---${NC}"
+    echo "• Вверху справа кнопка FRITZ!NAS → откройте флешку → создайте папку Torrents (сюда будут приходить файлы)."
+    echo "• Home Network → USB / Storage → вкладка Devices and Users: у флешки посмотрите файловую систему (File system)."
+    echo "  Если FAT32: файлы больше 4 ГБ (почти любой фильм в хорошем качестве) не запишутся. Лучше exFAT или NTFS"
+    echo "  (форматировать на компьютере, всё содержимое флешки при этом удалится)."
+    nas_pause
+    echo -e "\n${YELLOW}--- Шаг 2 из 5. FTP на флешке ---${NC}"
+    echo "• Home Network → USB / Storage → вкладка Home Network Sharing: включите «Access via FTP enabled» → Apply."
+    echo "  Без этого не заработает и доступ из интернета."
+    nas_pause
+    echo -e "\n${YELLOW}--- Шаг 3 из 5. Отдельный пользователь только для сервера ---${NC}"
+    echo "• System → FRITZ!Box Users → Add User."
+    echo "  User account enabled: ВКЛ."
+    echo "  Username: например oracle-nas. Password: длинный (16+ символов) и уникальный, не от роутера и не от Wi-Fi."
+    echo "  FRITZ!Box Settings: ВЫКЛ.  Voice messages, faxes...: ВЫКЛ.  Smart Home: ВЫКЛ.  VPN enabled: ВЫКЛ."
+    echo "  Access to NAS contents: ВКЛ → Individual settings → Add directory → папка Torrents → права Read и Write."
+    echo "    (Full access тоже работает, но тогда сервер видит и может менять всю флешку.)"
+    echo "  Access from the internet allowed: ВКЛ (иначе сервер не сможет войти)."
+    echo "• Apply. Роутер может попросить подтверждение кнопкой на корпусе или телефоном."
+    nas_pause
+    echo -e "\n${YELLOW}--- Шаг 4 из 5. Доступ к флешке из интернета только по FTPS ---${NC}"
+    echo "• Internet → Permit Access → вкладка FRITZ!Box Services:"
+    echo "  «Internet access to storage media via FTP/FTPS enabled»: ВКЛ."
+    echo "  «Allow secure connections (FTPS) only» (только защищённые соединения): ВКЛ."
+    echo "  Порт TCP: можно оставить 21 или задать свой, например 50021 (меньше случайных подключений). Запомните его."
+    echo "• Apply."
+    nas_pause
+    echo -e "\n${YELLOW}--- Шаг 5 из 5. Адрес роутера в интернете ---${NC}"
+    echo "• Internet → MyFRITZ! Account: зарегистрируйте MyFRITZ! (по почте). Появится адрес вида xxxxxx.myfritz.net."
+    echo "• Internet → Online Monitor: если у подключения есть IPv4-адрес, всё в порядке."
+    echo "  Если там DS-Lite (только IPv6), сервер Oracle по IPv4 до роутера не достучится: остановитесь и напишите в чат."
+    nas_pause
+}
+
+# Сохраняет настройки из переменных вызывающей функции (host port user pass dir del pin since)
+nas_save() {
+    NAS_IN_HOST="$host" NAS_IN_PORT="$port" NAS_IN_USER="$user" NAS_IN_PASS="$pass" NAS_IN_DIR="$dir" \
+        NAS_IN_CAT="$NAS_CATEGORY" NAS_IN_DEL="$del" NAS_IN_PIN="$pin" NAS_IN_SINCE="$since" nas_write_conf \
+        || { echo -e "${RED}❌ Не удалось записать ${NAS_CONF}.${NC}"; return 1; }
+}
+
+# Подключение к роутеру с проверкой сертификата; при самоподписанном сертификате предлагает запомнить отпечаток.
+# Результат: код в NAS_OUT_RC, вывод в NAS_OUT.
+nas_connect_check() {
+    local a fp newpin
+    NAS_OUT=$(python3 "$NAS_SCRIPT" "$@" 2>&1); NAS_OUT_RC=$?
+    (( NAS_OUT_RC == 2 )) || return 0
+    echo -e "${YELLOW}⚠️ Сертификат роутера не прошёл обычную проверку (у FRITZ!Box он часто самоподписанный):${NC} ${NAS_OUT#CERT_ERROR: }"
+    echo "Можно запомнить отпечаток сертификата: дальше пароль будет уходить только на роутер с этим же сертификатом."
+    fp=$(python3 "$NAS_SCRIPT" --fingerprint 2>&1)
+    newpin=$(echo "$fp" | sed -n 's/^PIN=//p' | head -n 1)
+    if [[ -z "$newpin" ]]; then
+        echo -e "${RED}❌ Не удалось получить сертификат роутера:${NC} $fp"
+        NAS_OUT_RC=1; return 1
+    fi
+    echo "$fp" | grep -v '^PIN='
+    echo "Отпечаток (SHA-256): $newpin"
+    read -rp "Доверять этому сертификату? [y/N, Enter = N (нет)]: " a
+    if [[ "$a" != "y" && "$a" != "Y" ]]; then
+        echo "Отпечаток не сохранён, подключение не настроено."
+        NAS_OUT_RC=1; return 1
+    fi
+    pin="$newpin"
+    nas_save || return 1
+    NAS_OUT=$(python3 "$NAS_SCRIPT" "$@" 2>&1); NAS_OUT_RC=$?
+}
+
+# Пункт 6 → 1: инструкция для роутера, подключение, проверка, категория по умолчанию в qBittorrent
 nas_setup() {
     nas_need_ready || return 1
-    local cur_host cur_port cur_user cur_dir cur_cat cur_del
+    if ! systemctl is-active --quiet "$QB_SVC"; then
+        echo -e "${RED}qBittorrent не запущен: запустите его (пункт 3 → 1) и повторите.${NC}"
+        return 1
+    fi
+    local cur_host cur_port cur_user cur_dir cur_del a
     cur_host=$(nas_get host); cur_port=$(nas_get port); cur_user=$(nas_get user)
-    cur_dir=$(nas_get dir); cur_cat=$(nas_get category); cur_del=$(nas_get delete)
-    echo -e "\n${YELLOW}=== Отправка на NAS: подключение к FRITZ!Box ===${NC}"
-    echo "Подготовьте в роутере (интерфейс FRITZ!Box):"
-    echo "  1) Система → Пользователи FRITZ!Box: пользователь с правами «Доступ из интернета разрешён» и «Доступ к содержимому NAS»."
-    echo "  2) Домашняя сеть → Накопители (NAS) → вкладка «Передача данных»: включить доступ к накопителям через интернет по FTP"
-    echo "     и «Разрешить только безопасные соединения FTPS»."
-    echo "  3) Интернет → Доступ извне → вкладка «Динамический DNS» или MyFRITZ: адрес вида xxxx.myfritz.net."
-    echo "  4) Файловая система флешки: если FAT32, файл больше 4 ГБ не запишется (нужна exFAT/NTFS/ext). Видно в «Накопители (NAS)»."
-    echo
-    nas_ask "Адрес роутера (например xxxx.myfritz.net)" "$cur_host"; local host="$REPLY"
+    cur_dir=$(nas_get dir); cur_del=$(nas_get delete)
+    echo -e "\n${YELLOW}=== Отправка на NAS: настройка FRITZ!Box и сервера ===${NC}"
+    echo "Скачанные торренты будут сами уходить на флешку в роутере по FTPS (шифруется и пароль, и файлы)."
+    echo "Сначала настроим роутер (5 коротких шагов), потом подключение."
+    if nas_configured; then
+        read -rp "Показать инструкцию для роутера ещё раз? [y/N, Enter = N (нет, сразу к подключению)]: " a
+        [[ "$a" == "y" || "$a" == "Y" ]] && nas_guide
+    else
+        nas_guide
+    fi
+
+    echo -e "\n${YELLOW}--- Подключение к роутеру ---${NC}"
+    local host port user pass dir del pin since
+    nas_ask "Адрес роутера (xxxxxx.myfritz.net из шага 5)" "$cur_host"; host="$REPLY"
     [[ -n "$host" ]] || { echo "Адрес не указан, отмена."; return 1; }
-    nas_ask "Порт FTPS" "${cur_port:-21}"; local port="$REPLY"
+    nas_ask "Порт FTPS (из шага 4)" "${cur_port:-21}"; port="$REPLY"
     [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) || { echo -e "${RED}Порт должен быть числом 1-65535.${NC}"; return 1; }
-    nas_ask "Пользователь FRITZ!Box" "$cur_user"; local user="$REPLY"
-    [[ -n "$user" ]] || { echo "Пользователь не указан, отмена."; return 1; }
-    local pass
-    read -rsp "Пароль (ввод не виден${cur_user:+, Enter = оставить прежний}): " pass; echo
+    nas_ask "Пользователь FRITZ!Box (из шага 3)" "${cur_user:-oracle-nas}"; user="$REPLY"
+    read -rsp "Пароль этого пользователя (ввод не виден${cur_user:+, Enter = оставить прежний}): " pass; echo
     if [[ -z "$pass" ]]; then
         pass=$(nas_get password)
         [[ -n "$pass" ]] || { echo "Пароль не указан, отмена."; return 1; }
     fi
-    nas_ask "Папка на роутере для торрентов (путь внутри FTP, например /FRITZ.NAS/USB-Stick/Torrents)" "${cur_dir:-/Torrents}"; local dir="$REPLY"
-    nas_ask "Категория qBittorrent, торренты которой отправлять" "${cur_cat:-nas}"; local cat="$REPLY"
-    local del_def="yes"; [[ "$cur_del" == "no" ]] && del_def="no"
-    local del a
-    read -rp "Удалять торрент и файлы с сервера после успешной отправки? [Y/n, Enter = $([[ $del_def == yes ]] && echo 'Y (да)' || echo 'N (нет)')]: " a
-    case "$a" in n|N) del=no ;; y|Y) del=yes ;; *) del=$del_def ;; esac
-
-    local old_pin; old_pin=$(nas_get pin)
-    [[ "$host" != "$cur_host" || "$port" != "$cur_port" ]] && old_pin=""
-    NAS_IN_HOST="$host" NAS_IN_PORT="$port" NAS_IN_USER="$user" NAS_IN_PASS="$pass" NAS_IN_DIR="$dir" \
-        NAS_IN_CAT="$cat" NAS_IN_DEL="$del" NAS_IN_PIN="$old_pin" nas_write_conf \
-        || { echo -e "${RED}❌ Не удалось записать ${NAS_CONF}.${NC}"; return 1; }
+    dir="${cur_dir:-/}"
+    del="yes"; [[ "$cur_del" == "no" ]] && del="no"
+    pin=$(nas_get pin)
+    [[ "$host" != "$cur_host" || "$port" != "$cur_port" ]] && pin=""
+    since=$(nas_get since); [[ "$since" =~ ^[0-9]+$ && "$since" != 0 ]] || since=$(date +%s)
+    nas_save || return 1
     write_nas_sender "$NAS_SCRIPT"
 
-    echo -e "\nПроверяю подключение к ${host}:${port} (FTPS)..."
-    local out rc
-    out=$(python3 "$NAS_SCRIPT" --test 2>&1); rc=$?
-    if (( rc == 2 )); then
-        echo -e "${YELLOW}⚠️ Сертификат роутера не прошёл обычную проверку (у FRITZ!Box он часто самоподписанный): ${out#CERT_ERROR: }${NC}"
-        echo "Можно запомнить отпечаток его сертификата: дальше пароль будет отправляться только на роутер с таким же сертификатом."
-        local fp; fp=$(python3 "$NAS_SCRIPT" --fingerprint 2>&1)
-        echo "$fp" | grep -v '^PIN='
-        local pin; pin=$(echo "$fp" | sed -n 's/^PIN=//p' | head -n 1)
-        if [[ -z "$pin" ]]; then
-            echo -e "${RED}❌ Не удалось получить сертификат роутера:${NC} $fp"
-            return 1
-        fi
-        echo "Отпечаток (SHA-256): $pin"
-        echo "Сверьте его с отпечатком в роутере (Система → Резервное копирование / сертификат), если хотите убедиться, что это ваш роутер."
-        read -rp "Доверять этому сертификату? [y/N, Enter = N (нет)]: " a
-        if [[ "$a" == "y" || "$a" == "Y" ]]; then
-            NAS_IN_HOST="$host" NAS_IN_PORT="$port" NAS_IN_USER="$user" NAS_IN_PASS="$pass" NAS_IN_DIR="$dir" \
-                NAS_IN_CAT="$cat" NAS_IN_DEL="$del" NAS_IN_PIN="$pin" nas_write_conf
-            out=$(python3 "$NAS_SCRIPT" --test 2>&1); rc=$?
-        else
-            echo "Отпечаток не сохранён. Подключение не настроено."
-            return 1
-        fi
-    fi
-    if (( rc != 0 )); then
-        echo -e "${RED}❌ ${out}${NC}"
-        echo "Настройки сохранены. Исправьте причину (адрес, порт, пароль, права пользователя, FTPS в роутере) и повторите: пункт 6 → 1."
+    echo -e "\nПодключаюсь к ${host}:${port} по FTPS..."
+    nas_connect_check --ls / || return 1
+    if (( NAS_OUT_RC != 0 )); then
+        echo -e "${RED}❌ ${NAS_OUT}${NC}"
+        echo "Проверьте адрес, порт, пароль, «Access from the internet allowed» у пользователя и шаг 4. Потом снова пункт 6 → 1."
         return 1
     fi
-    echo -e "${GREEN}✅ ${out}${NC}"
-    case "$(python3 "$NAS_SCRIPT" --create-category 2>&1)" in
-        CREATED) echo "Категория «${cat}» создана в qBittorrent." ;;
-        EXISTS)  echo "Категория «${cat}» уже есть в qBittorrent." ;;
-        *)       echo -e "${YELLOW}Категорию «${cat}» создайте сами в веб-интерфейсе qBittorrent (ПКМ по «Категории» → Добавить).${NC}" ;;
-    esac
-    echo -e "${YELLOW}Важно:${NC} отправляются только торренты с категорией «${cat}». Назначайте её при добавлении торрента."
+    echo -e "${GREEN}✅ Вход выполнен.${NC} Что пользователь видит на роутере (корень FTP):"
+    echo "$NAS_OUT" | sed 's/^/   /'
+    echo "Путь к папке пишется от корня, например /имя_флешки/Torrents или просто /Torrents (смотрите список выше)."
+    nas_ask "Папка для торрентов на роутере" "$cur_dir"; dir="$REPLY"
+    [[ -n "$dir" ]] || { echo "Папка не указана, отмена."; return 1; }
+    [[ "$dir" == /* ]] || dir="/$dir"
+    read -rp "Удалять торрент и файлы с сервера после успешной отправки? [Y/n, Enter = $([[ $del == yes ]] && echo 'Y (да)' || echo 'N (нет)')]: " a
+    case "$a" in n|N) del=no ;; y|Y) del=yes ;; esac
+    nas_save || return 1
+
+    echo -e "\nПроверяю запись в ${dir}..."
+    nas_connect_check --test || return 1
+    if (( NAS_OUT_RC != 0 )); then
+        echo -e "${RED}❌ ${NAS_OUT}${NC}"
+        echo "Проверьте путь и права пользователя на папку (шаг 3: Read и Write). Потом снова пункт 6 → 1."
+        return 1
+    fi
+    echo -e "${GREEN}✅ ${NAS_OUT}${NC}"
+
+    nas_setup_qb
+
     if nas_timer_on; then
         write_nas_units
-        systemctl restart "$NAS_TIMER" &>/dev/null
+        systemctl restart "$NAS_TIMER" "$NAS_PATH" &>/dev/null
+        echo -e "${GREEN}Автоотправка уже была включена, новые настройки применены.${NC}"
     else
         read -rp "Включить автоотправку сейчас? [Y/n, Enter = Y (да)]: " a
         [[ "$a" == "n" || "$a" == "N" ]] || nas_enable
     fi
+}
+
+# Категория nas и назначение её по умолчанию всем новым торрентам (через настройку qBittorrent «при добавлении торрента»)
+nas_setup_qb() {
+    local out a cur savepath
+    echo -e "\n${YELLOW}--- Категория «${NAS_CATEGORY}» в qBittorrent ---${NC}"
+    out=$(python3 "$NAS_SCRIPT" --setup-qb 2>&1)
+    if [[ "$out" == *"AUTORUN=CONFLICT:"* ]]; then
+        cur=$(echo "$out" | sed -n 's/^AUTORUN=CONFLICT://p')
+        echo -e "${YELLOW}В qBittorrent уже задана другая программа «при добавлении торрента»:${NC} ${cur}"
+        echo "Для категории по умолчанию её нужно заменить командой touch (сама программа с диска не удаляется)."
+        read -rp "Заменить? [y/N, Enter = N (нет, назначать категорию вручную)]: " a
+        [[ "$a" == "y" || "$a" == "Y" ]] && out=$(python3 "$NAS_SCRIPT" --setup-qb --replace 2>&1)
+    fi
+    case "$out" in
+        *CATEGORY=CREATED*) echo "Категория «${NAS_CATEGORY}» создана." ;;
+        *CATEGORY=EXISTS*)  echo "Категория «${NAS_CATEGORY}» уже есть." ;;
+        *) echo -e "${RED}❌ Не удалось настроить qBittorrent:${NC} $out"; return 1 ;;
+    esac
+    savepath=$(echo "$out" | sed -n 's/^SAVEPATH=//p')
+    [[ -n "$savepath" ]] && echo "Папка загрузок (из настроек qBittorrent): ${savepath}. Файлы отправляются оттуда, где их сохранил qBittorrent."
+    case "$out" in
+        *AUTORUN=OK*)
+            echo -e "${GREEN}✅ Категория «${NAS_CATEGORY}» теперь назначается по умолчанию ВСЕМ новым торрентам:${NC}"
+            if [[ "$(nas_get delete)" == "yes" ]]; then
+                echo "   после скачивания они сами уйдут на роутер и удалятся с сервера."
+            else
+                echo "   после скачивания они сами уйдут на роутер (копия на сервере останется)."
+            fi
+            echo -e "${YELLOW}⚠️ Если торрент НЕ нужно отправлять на роутер, уберите у него категорию сразу после добавления:${NC}"
+            echo "   веб-интерфейс qBittorrent → правая кнопка мыши по торренту → Category → Reset"
+            echo "   (или при добавлении выберите другую категорию). Снятую категорию скрипт больше не вернёт."
+            echo "   Торренты, добавленные до этой настройки, и свои торренты из пункта 3 → 4 не трогаются."
+            echo "   В qBittorrent (Tools → Options → Downloads → Run external program on torrent added) прописано:"
+            echo "   touch ${NAS_QUEUE}/%K. Не удаляйте эту строку, иначе категория перестанет назначаться."
+            ;;
+        *AUTORUN=CONFLICT*)
+            echo "Команда не заменена: назначайте категорию «${NAS_CATEGORY}» вручную при добавлении торрента."
+            ;;
+        *)
+            echo -e "${YELLOW}⚠️ Эта версия qBittorrent не умеет запускать команду при добавлении торрента, поэтому категорию по умолчанию задать нельзя.${NC}"
+            echo "   Назначайте категорию «${NAS_CATEGORY}» вручную при добавлении торрента или обновите qBittorrent (пункт 3 → 8)."
+            ;;
+    esac
 }
 
 nas_status() {
@@ -2505,7 +2774,7 @@ nas_menu() {
     local c
     while true; do
         echo -e "\n${YELLOW}=== Отправка на NAS (FRITZ!Box, FTPS) ===${NC}"
-        echo "1. Настроить или изменить подключение к роутеру"
+        echo "1. Настроить: пошаговая инструкция для роутера, подключение, категория по умолчанию"
         if nas_timer_on; then
             echo "2. Выключить автоотправку"
         else
