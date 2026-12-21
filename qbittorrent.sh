@@ -2533,50 +2533,105 @@ nas_ask() {  # nas_ask "вопрос" "значение по умолчанию"
     REPLY="${a:-$2}"
 }
 
-nas_pause() { local _; read -rp "   Готово? Нажмите Enter, чтобы продолжить (выйти: Ctrl+C): " _; }
+nas_pause() { local _; echo; read -rp "  ↵ Готово? Enter - дальше (выйти: Ctrl+C) " _; }
+nas_line()  { echo -e "${YELLOW}  ────────────────────────────────────────────────────────────${NC}"; }
+nas_step()  { echo; nas_line; echo -e "${YELLOW}   Шаг $1 из 5 · $2${NC}"; nas_line; }
+nas_where() { echo -e "  Где:  ${GREEN}$1${NC}"; }
+nas_on()    { echo -e "    ${GREEN}✓${NC} $1"; }
+nas_off()   { echo -e "    ${RED}✗${NC} $1"; }
+nas_note()  { echo -e "  ${YELLOW}!${NC} $1"; }
+nas_input() { echo; echo -e "  ${GREEN}▸ Введите${NC}"; }
 
-# Пошаговая инструкция для роутера (названия как в английском интерфейсе FRITZ!OS 8.50 на FRITZ!Box 7530 AX)
-nas_guide() {
-    echo -e "\n${YELLOW}--- Шаг 1 из 5. Флешка ---${NC}"
-    echo "• Home Network → USB/Storage → вкладка Overview of Devices: в списке должна быть флешка (USB storage media),"
-    echo "  ниже переключатель «NAS storage function» = enabled."
-    echo "• Файловая система флешки: значок (i) рядом со свободным местом или на компьютере (свойства диска)."
-    echo "  Если FAT32: файлы больше 4 ГБ (почти любой фильм в хорошем качестве) не запишутся. Лучше exFAT или NTFS"
-    echo "  (форматировать на компьютере, всё содержимое флешки при этом удалится)."
-    echo "• Отдельная папка не обязательна: по умолчанию файлы идут в корень флешки. Если хотите папку:"
-    echo "  кнопка FRITZ!NAS вверху → откройте флешку → New Folder."
-    nas_pause
-    echo -e "\n${YELLOW}--- Шаг 2 из 5. FTP для накопителя ---${NC}"
-    echo "• Home Network → USB/Storage → вкладка Home Network Sharing: «Access via FTP» = ВКЛ → Apply."
-    echo "  Без этого не заработает и доступ из интернета."
-    nas_pause
-    echo -e "\n${YELLOW}--- Шаг 3 из 5. Отдельный пользователь только для сервера ---${NC}"
-    echo "• System → FRITZ!Box Users → Add User (или откройте уже созданного):"
-    echo "  User account enabled: ВКЛ."
-    echo "  Username: любое, например ampere или oracle-nas. Password: длинный (16+ символов) и уникальный."
-    echo "  FRITZ!Box Settings: ВЫКЛ.  Voice messages, faxes...: ВЫКЛ.  Smart Home: ВЫКЛ.  VPN enabled: ВЫКЛ."
-    echo "  Access to NAS contents: ВКЛ → Individual settings → кнопка Configure Access Rights →"
-    echo "    в окне Select Directories for Sharing отметьте только флешку в разделе External storage (например SANDISK_USB) → Apply."
-    echo "    В таблице в столбце Right должно быть «Read and write access» (если нет, нажмите карандаш и включите запись)."
-    echo "  Access from the internet allowed: ВКЛ (иначе сервер не сможет войти)."
-    echo "• Apply внизу. Роутер может попросить подтверждение кнопкой на корпусе или телефоном."
-    nas_pause
-    echo -e "\n${YELLOW}--- Шаг 4 из 5. MyFRITZ! (постоянный адрес роутера) ---${NC}"
-    echo "• Internet → MyFRITZ! Account: «MyFRITZ! enabled for this FRITZ!Box» = ВКЛ и зелёная строка"
-    echo "  «Your FRITZ!Box is registered with MyFRITZ!». Если нет: введите почту и подтвердите письмо."
-    echo "  Там же «Your MyFRITZ! address» вида xxxxxx.myfritz.net."
-    nas_pause
-    echo -e "\n${YELLOW}--- Шаг 5 из 5. Доступ к флешке из интернета только по FTPS ---${NC}"
-    echo "• Internet → Permit Access → вкладка FRITZ!Box Services:"
-    echo "  «Internet access to your storage media via FTP/FTPS enabled» = ВКЛ."
-    echo "  «TCP Port for FTP/FTPS»: оставьте, как предложил роутер."
-    echo "  «Allow only secure FTP connections (FTPS)» = ВКЛ.  → Apply."
-    echo "• Ниже появится «FTP address of your FRITZ!Box»: ftps://xxxxxx.myfritz.net:ПОРТ. Скопируйте его (значок справа),"
-    echo "  скрипт сейчас его спросит."
-    echo "• В списке адресов должна быть строка с обычным IPv4 (ftps://84.x.x.x:ПОРТ). Если там только IPv6 [2003:...],"
-    echo "  сервер Oracle до роутера не достучится: остановитесь и напишите в чат."
-    echo "• Там же внизу, в разделе Certificate, есть «SHA-1 fingerprint»: скрипт покажет такой же, чтобы вы сверили."
-    nas_pause
+# Пошаговая настройка роутера с вводом данных прямо в нужном шаге (названия как в FRITZ!OS 8.50, английский интерфейс).
+# show=1 - показывать инструкции; show=0 - только спросить данные (повторная настройка).
+# Заполняет переменные вызывающей функции: user pass host port
+nas_wizard() {
+    local show="$1"
+    if (( show )); then
+        nas_step 1 "Флешка"
+        nas_where "Home Network → USB/Storage → Overview of Devices"
+        echo
+        nas_on "флешка есть в списке (USB storage media)"
+        nas_on "NAS storage function: enabled"
+        echo
+        nas_note "Файловая система: значок (i) рядом со свободным местом или свойства диска на компьютере."
+        echo "    FAT32 - файлы больше 4 ГБ не запишутся. Нужна exFAT или NTFS."
+        nas_note "Отдельная папка не нужна: папку выберете в конце из списка (или впишете новую)."
+        nas_pause
+
+        nas_step 2 "FTP для флешки"
+        nas_where "Home Network → USB/Storage → Home Network Sharing"
+        echo
+        nas_on "Access via FTP"
+        echo
+        echo "  Сохранить: Apply"
+        nas_pause
+
+        nas_step 3 "Пользователь для сервера"
+        nas_where "System → FRITZ!Box Users → Add User (или откройте уже созданного)"
+        echo
+        echo "  Включить:"
+        nas_on "User account enabled"
+        nas_on "Access to NAS contents → Individual settings"
+        nas_on "Access from the internet allowed"
+        echo
+        echo "  Выключить:"
+        nas_off "FRITZ!Box Settings"
+        nas_off "Voice messages, faxes, FRITZ!App Fon and call list"
+        nas_off "Smart Home"
+        nas_off "VPN enabled"
+        echo
+        echo "  Доступ к флешке:"
+        echo "    Configure Access Rights → External storage → отметьте флешку → Apply"
+        echo "    в столбце Right должно быть: Read and write access"
+        echo
+        echo "  Пароль: длинный (16+ символов) и уникальный."
+        echo "  Сохранить: Apply (роутер может попросить подтверждение кнопкой или телефоном)"
+    fi
+    nas_input
+    nas_ask "    Имя пользователя" "${cur_user:-ampere}"; user="$REPLY"
+    [[ -n "$user" ]] || { echo "  Пользователь не указан, отмена."; return 1; }
+    read -rp "    Пароль${cur_user:+ [Enter = прежний]}: " pass
+    if [[ -z "$pass" ]]; then
+        pass=$(nas_get password)
+        [[ -n "$pass" ]] || { echo "  Пароль не указан, отмена."; return 1; }
+    fi
+
+    if (( show )); then
+        nas_step 4 "MyFRITZ! (постоянный адрес роутера)"
+        nas_where "Internet → MyFRITZ! Account"
+        echo
+        nas_on "MyFRITZ! enabled for this FRITZ!Box"
+        nas_on "зелёная строка: Your FRITZ!Box is registered with MyFRITZ!"
+        echo
+        nas_note "Если не зарегистрирован: введите почту и подтвердите письмо."
+        nas_pause
+
+        nas_step 5 "Доступ к флешке из интернета (FTPS)"
+        nas_where "Internet → Permit Access → FRITZ!Box Services"
+        echo
+        nas_on "Internet access to your storage media via FTP/FTPS enabled"
+        nas_on "Allow only secure FTP connections (FTPS)"
+        echo "    TCP Port for FTP/FTPS: оставьте как есть"
+        echo
+        echo "  Сохранить: Apply"
+        echo
+        nas_note "Ниже в «FTP address of your FRITZ!Box» должна быть строка с обычным IPv4 (ftps://84.x.x.x:...)."
+        echo "    Если там только IPv6 [2003:...], сервер не достучится: остановитесь и напишите в чат."
+        echo
+        echo "  Скопируйте первую строку оттуда (значок справа): ftps://xxxxxx.myfritz.net:ПОРТ"
+    fi
+    nas_input
+    nas_ask "    FTP address" "${cur_host:+ftps://${cur_host}:${cur_port}}"; host="$REPLY"
+    host="${host#*://}"; host="${host%%/*}"; host="${host// /}"
+    [[ -n "$host" ]] || { echo "  Адрес не указан, отмена."; return 1; }
+    if [[ "$host" =~ ^([^:\[]+):([0-9]+)$ ]]; then
+        host="${BASH_REMATCH[1]}"; port="${BASH_REMATCH[2]}"
+    else
+        nas_ask "    Порт (TCP Port for FTP/FTPS)" "${cur_port:-21}"; port="$REPLY"
+    fi
+    [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) || { echo -e "  ${RED}Порт должен быть числом 1-65535.${NC}"; return 1; }
+    return 0
 }
 
 # Сохраняет настройки из переменных вызывающей функции (host port user pass dir del pin since)
@@ -2589,25 +2644,34 @@ nas_save() {
 # Подключение к роутеру с проверкой сертификата; при самоподписанном сертификате предлагает запомнить отпечаток.
 # Результат: код в NAS_OUT_RC, вывод в NAS_OUT.
 nas_connect_check() {
-    local a fp newpin
+    local a fp newpin sha1 subj
     NAS_OUT=$(python3 "$NAS_SCRIPT" "$@" 2>&1); NAS_OUT_RC=$?
     (( NAS_OUT_RC == 2 )) || return 0
-    echo -e "${YELLOW}⚠️ Сертификат роутера не прошёл обычную проверку (у FRITZ!Box он часто самоподписанный):${NC} ${NAS_OUT#CERT_ERROR: }"
-    echo "Можно запомнить отпечаток сертификата: дальше пароль будет уходить только на роутер с этим же сертификатом."
     fp=$(python3 "$NAS_SCRIPT" --fingerprint 2>&1)
     newpin=$(echo "$fp" | sed -n 's/^PIN=//p' | head -n 1)
     if [[ -z "$newpin" ]]; then
-        echo -e "${RED}❌ Не удалось получить сертификат роутера:${NC} $fp"
+        echo -e "  ${RED}❌ Не удалось получить сертификат роутера:${NC} $fp"
         NAS_OUT_RC=1; return 1
     fi
-    echo "$fp" | grep -v '^PIN=\|^SHA1='
-    echo "Отпечаток SHA-1:   $(echo "$fp" | sed -n 's/^SHA1=//p')"
-    echo "Отпечаток SHA-256: $newpin"
-    echo "Сверьте SHA-1 с роутером: Internet → Permit Access → FRITZ!Box Services → внизу Certificate (SHA-1 fingerprint)."
-    echo "Совпадает: это ваш роутер. Не совпадает: отвечайте N."
-    read -rp "Доверять этому сертификату? [y/N, Enter = N (нет)]: " a
+    sha1=$(echo "$fp" | sed -n 's/^SHA1=//p')
+    subj=$(echo "$fp" | sed -n 's/^subject= *CN *= *//p')
+    echo
+    nas_line
+    echo -e "${YELLOW}   Сертификат роутера${NC}"
+    nas_line
+    echo "  Сертификат самоподписанный (у FRITZ!Box это нормально)."
+    echo "  Можно запомнить его: тогда пароль будет уходить только на роутер с этим сертификатом."
+    echo
+    [[ -n "$subj" ]] && echo "  Выдан для:  $subj"
+    echo -e "  SHA-1:      ${GREEN}${sha1}${NC}"
+    echo
+    echo "  Сверьте с роутером:"
+    nas_where "Internet → Permit Access → FRITZ!Box Services → внизу Certificate"
+    echo "  Совпадает - отвечайте y. Не совпадает - n."
+    echo
+    read -rp "  Доверять этому сертификату? [y/N, Enter = N (нет)]: " a
     if [[ "$a" != "y" && "$a" != "Y" ]]; then
-        echo "Отпечаток не сохранён, подключение не настроено."
+        echo "  Отпечаток не сохранён, подключение не настроено."
         NAS_OUT_RC=1; return 1
     fi
     pin="$newpin"
@@ -2615,46 +2679,69 @@ nas_connect_check() {
     NAS_OUT=$(python3 "$NAS_SCRIPT" "$@" 2>&1); NAS_OUT_RC=$?
 }
 
-# Пункт 6 → 1: инструкция для роутера, подключение, проверка, категория по умолчанию в qBittorrent
+# Выбор папки на роутере по списку корня FTP (вывод --ls /). Результат в переменной dir вызывающей функции.
+nas_pick_dir() {
+    local listing="$1" dirs=() nfiles i a def=0
+    mapfile -t dirs < <(echo "$listing" | awk '$1 ~ /^d/ { for (i = 0; i < 8; i++) sub(/^[^ ]+ +/, ""); print }' \
+        | grep -vx 'System Volume Information')
+    nfiles=$(echo "$listing" | grep -c '^-')
+    echo
+    nas_line
+    echo -e "${YELLOW}   Куда класть файлы на роутере${NC}"
+    nas_line
+    echo "  0) /  (корень: то, что вы видите в FRITZ!NAS, открыв флешку)"
+    for i in "${!dirs[@]}"; do
+        echo "  $((i + 1))) /${dirs[$i]}"
+    done
+    (( nfiles > 0 )) && echo "     (и файлов в корне: ${nfiles})"
+    echo
+    echo "  Или впишите свою папку, например /Torrents (если её нет, скрипт создаст)."
+    # Если в корне только одна папка и нет файлов, это сама флешка (доступ Full access): предлагаем её
+    if (( ${#dirs[@]} == 1 && nfiles == 0 )); then def=1; fi
+    [[ -n "$cur_dir" ]] && def="$cur_dir"
+    echo
+    read -rp "  Номер или путь [Enter = ${def}]: " a
+    a="${a:-$def}"
+    if [[ "$a" =~ ^[0-9]+$ ]]; then
+        if (( a == 0 )); then
+            dir="/"
+        elif (( a >= 1 && a <= ${#dirs[@]} )); then
+            dir="/${dirs[$((a - 1))]}"
+        else
+            echo -e "  ${RED}Нет такого номера.${NC}"; return 1
+        fi
+    else
+        dir="$a"
+        [[ "$dir" == /* ]] || dir="/$dir"
+    fi
+    echo -e "  Папка: ${GREEN}${dir}${NC}"
+}
+
+# Пункт 6 → 1: пошаговая настройка роутера, подключение, проверка, категория по умолчанию в qBittorrent
 nas_setup() {
     nas_need_ready || return 1
     if ! systemctl is-active --quiet "$QB_SVC"; then
         echo -e "${RED}qBittorrent не запущен: запустите его (пункт 3 → 1) и повторите.${NC}"
         return 1
     fi
-    local cur_host cur_port cur_user cur_dir cur_del a
+    local cur_host cur_port cur_user cur_dir cur_del a show=1
     cur_host=$(nas_get host); cur_port=$(nas_get port); cur_user=$(nas_get user)
     cur_dir=$(nas_get dir); cur_del=$(nas_get delete)
-    echo -e "\n${YELLOW}=== Отправка на NAS: настройка FRITZ!Box и сервера ===${NC}"
-    echo "Скачанные торренты будут сами уходить на флешку в роутере по FTPS (шифруется и пароль, и файлы)."
-    echo "Сначала настроим роутер (5 коротких шагов, после каждого Enter), потом подключение."
+    echo
+    nas_line
+    echo -e "${YELLOW}   Отправка на NAS: настройка FRITZ!Box${NC}"
+    nas_line
+    echo "  Скачанные торренты будут сами уходить на флешку в роутере."
+    echo "  Связь шифруется (FTPS): и пароль, и файлы."
+    echo "  Дальше 5 шагов. В каждом: где в роутере, что включить, и там же ввод нужных данных."
     if nas_configured; then
-        read -rp "Показать инструкцию для роутера ещё раз? [y/N, Enter = N (нет, сразу к подключению)]: " a
-        [[ "$a" == "y" || "$a" == "Y" ]] && nas_guide
-    else
-        nas_guide
+        echo
+        read -rp "  Показать инструкции для роутера? [y/N, Enter = N (только изменить данные)]: " a
+        [[ "$a" == "y" || "$a" == "Y" ]] || show=0
     fi
 
-    echo -e "\n${YELLOW}--- Подключение к роутеру ---${NC}"
     local host port user pass dir del pin since
-    echo "Вставьте FTP-адрес из шага 5 целиком (ftps://xxxxxx.myfritz.net:ПОРТ) или только имя xxxxxx.myfritz.net."
-    nas_ask "Адрес роутера" "$cur_host"; host="$REPLY"
-    host="${host#*://}"; host="${host%%/*}"; host="${host// /}"
-    [[ -n "$host" ]] || { echo "Адрес не указан, отмена."; return 1; }
-    port=""
-    if [[ "$host" =~ ^([^:\[]+):([0-9]+)$ ]]; then
-        host="${BASH_REMATCH[1]}"; port="${BASH_REMATCH[2]}"
-        echo "Порт взят из адреса: ${port}"
-    else
-        nas_ask "Порт FTPS (TCP Port for FTP/FTPS из шага 5)" "${cur_port:-21}"; port="$REPLY"
-    fi
-    [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) || { echo -e "${RED}Порт должен быть числом 1-65535.${NC}"; return 1; }
-    nas_ask "Пользователь FRITZ!Box (из шага 3)" "${cur_user:-oracle-nas}"; user="$REPLY"
-    read -rsp "Пароль этого пользователя (ввод не виден${cur_user:+, Enter = оставить прежний}): " pass; echo
-    if [[ -z "$pass" ]]; then
-        pass=$(nas_get password)
-        [[ -n "$pass" ]] || { echo "Пароль не указан, отмена."; return 1; }
-    fi
+    nas_wizard "$show" || return 1
     dir="${cur_dir:-/}"
     del="yes"; [[ "$cur_del" == "no" ]] && del="no"
     pin=$(nas_get pin)
@@ -2663,47 +2750,41 @@ nas_setup() {
     nas_save || return 1
     write_nas_sender "$NAS_SCRIPT"
 
-    echo -e "\nПодключаюсь к ${host}:${port} по FTPS..."
+    echo
+    echo "  Подключаюсь к ${host}:${port} по FTPS..."
     nas_connect_check --ls / || return 1
     if (( NAS_OUT_RC != 0 )); then
-        echo -e "${RED}❌ ${NAS_OUT}${NC}"
-        echo "Проверьте адрес, порт, пароль, «Access from the internet allowed» у пользователя (шаг 3) и FTPS из интернета (шаг 5). Потом снова пункт 6 → 1."
+        echo -e "  ${RED}❌ ${NAS_OUT}${NC}"
+        echo "  Проверьте адрес, пароль, «Access from the internet allowed» (шаг 3) и шаг 5. Потом снова пункт 6 → 1."
         return 1
     fi
-    echo -e "${GREEN}✅ Вход выполнен.${NC} Что пользователь видит на роутере (корень FTP):"
-    echo "$NAS_OUT" | sed 's/^/   /'
-    local dirs def_dir
-    dirs=$(echo "$NAS_OUT" | awk '$1 ~ /^d/ { for (i = 0; i < 8; i++) sub(/^[^ ]+ +/, ""); print }')
-    def_dir="$cur_dir"
-    if [[ -z "$def_dir" || "$def_dir" == "/" ]] && [[ -n "$dirs" && $(echo "$dirs" | wc -l) -eq 1 ]]; then
-        def_dir="/${dirs}"
-    fi
-    echo "Корень флешки: /ИМЯ_ФЛЕШКИ (например /SANDISK_USB). Отдельная папка не обязательна."
-    echo "Если создали её в шаге 1, укажите /ИМЯ_ФЛЕШКИ/ПАПКА (например /SANDISK_USB/Torrents)."
-    nas_ask "Куда класть файлы на роутере" "$def_dir"; dir="$REPLY"
-    [[ -n "$dir" ]] || { echo "Папка не указана, отмена."; return 1; }
-    [[ "$dir" == /* ]] || dir="/$dir"
-    read -rp "Удалять торрент и файлы с сервера после успешной отправки? [Y/n, Enter = $([[ $del == yes ]] && echo 'Y (да)' || echo 'N (нет)')]: " a
+    echo -e "  ${GREEN}✅ Вход выполнен.${NC}"
+    nas_pick_dir "$NAS_OUT" || return 1
+
+    echo
+    read -rp "  Удалять торрент и файлы с сервера после отправки? [Y/n, Enter = $([[ $del == yes ]] && echo 'Y (да)' || echo 'N (нет)')]: " a
     case "$a" in n|N) del=no ;; y|Y) del=yes ;; esac
     nas_save || return 1
 
-    echo -e "\nПроверяю запись в ${dir}..."
+    echo
+    echo "  Проверяю запись в ${dir}..."
     nas_connect_check --test || return 1
     if (( NAS_OUT_RC != 0 )); then
-        echo -e "${RED}❌ ${NAS_OUT}${NC}"
-        echo "Проверьте путь и права пользователя на папку (шаг 3: Read и Write). Потом снова пункт 6 → 1."
+        echo -e "  ${RED}❌ ${NAS_OUT}${NC}"
+        echo "  Проверьте папку и права пользователя (шаг 3: Read and write access). Потом снова пункт 6 → 1."
         return 1
     fi
-    echo -e "${GREEN}✅ ${NAS_OUT}${NC}"
+    echo -e "  ${GREEN}✅ Запись на роутер работает.${NC}"
 
     nas_setup_qb
 
+    echo
     if nas_timer_on; then
         write_nas_units
         systemctl restart "$NAS_TIMER" "$NAS_PATH" &>/dev/null
-        echo -e "${GREEN}Автоотправка уже была включена, новые настройки применены.${NC}"
+        echo -e "  ${GREEN}Автоотправка уже была включена, новые настройки применены.${NC}"
     else
-        read -rp "Включить автоотправку сейчас? [Y/n, Enter = Y (да)]: " a
+        read -rp "  Включить автоотправку сейчас? [Y/n, Enter = Y (да)]: " a
         [[ "$a" == "n" || "$a" == "N" ]] || nas_enable
     fi
 }
@@ -2711,43 +2792,48 @@ nas_setup() {
 # Категория nas и назначение её по умолчанию всем новым торрентам (через настройку qBittorrent «при добавлении торрента»)
 nas_setup_qb() {
     local out a cur savepath
-    echo -e "\n${YELLOW}--- Категория «${NAS_CATEGORY}» в qBittorrent ---${NC}"
+    echo
+    nas_line
+    echo -e "${YELLOW}   Категория «${NAS_CATEGORY}» в qBittorrent${NC}"
+    nas_line
     out=$(python3 "$NAS_SCRIPT" --setup-qb 2>&1)
     if [[ "$out" == *"AUTORUN=CONFLICT:"* ]]; then
         cur=$(echo "$out" | sed -n 's/^AUTORUN=CONFLICT://p')
-        echo -e "${YELLOW}В qBittorrent уже задана другая программа «при добавлении торрента»:${NC} ${cur}"
-        echo "Для категории по умолчанию её нужно заменить командой touch (сама программа с диска не удаляется)."
-        read -rp "Заменить? [y/N, Enter = N (нет, назначать категорию вручную)]: " a
+        echo -e "  ${YELLOW}В qBittorrent уже задана другая программа «при добавлении торрента»:${NC}"
+        echo "    ${cur}"
+        echo "  Для категории по умолчанию её нужно заменить (сама программа с диска не удаляется)."
+        read -rp "  Заменить? [y/N, Enter = N (нет, назначать категорию вручную)]: " a
         [[ "$a" == "y" || "$a" == "Y" ]] && out=$(python3 "$NAS_SCRIPT" --setup-qb --replace 2>&1)
     fi
     case "$out" in
-        *CATEGORY=CREATED*) echo "Категория «${NAS_CATEGORY}» создана." ;;
-        *CATEGORY=EXISTS*)  echo "Категория «${NAS_CATEGORY}» уже есть." ;;
-        *) echo -e "${RED}❌ Не удалось настроить qBittorrent:${NC} $out"; return 1 ;;
+        *CATEGORY=CREATED*|*CATEGORY=EXISTS*) ;;
+        *) echo -e "  ${RED}❌ Не удалось настроить qBittorrent:${NC} $out"; return 1 ;;
     esac
     savepath=$(echo "$out" | sed -n 's/^SAVEPATH=//p')
-    [[ -n "$savepath" ]] && echo "Папка загрузок (из настроек qBittorrent): ${savepath}. Файлы отправляются оттуда, где их сохранил qBittorrent."
     case "$out" in
         *AUTORUN=OK*)
-            echo -e "${GREEN}✅ Категория «${NAS_CATEGORY}» теперь назначается по умолчанию ВСЕМ новым торрентам:${NC}"
+            echo -e "  ${GREEN}✅ Все новые торренты получают категорию «${NAS_CATEGORY}».${NC}"
             if [[ "$(nas_get delete)" == "yes" ]]; then
-                echo "   после скачивания они сами уйдут на роутер и удалятся с сервера."
+                echo "  После скачивания они сами уйдут на роутер и удалятся с сервера."
             else
-                echo "   после скачивания они сами уйдут на роутер (копия на сервере останется)."
+                echo "  После скачивания они сами уйдут на роутер (копия на сервере останется)."
             fi
-            echo -e "${YELLOW}⚠️ Если торрент НЕ нужно отправлять на роутер, уберите у него категорию сразу после добавления:${NC}"
-            echo "   веб-интерфейс qBittorrent → правая кнопка мыши по торренту → Category → Reset"
-            echo "   (или при добавлении выберите другую категорию). Снятую категорию скрипт больше не вернёт."
-            echo "   Торренты, добавленные до этой настройки, и свои торренты из пункта 3 → 4 не трогаются."
-            echo "   В qBittorrent (Tools → Options → Downloads → Run external program on torrent added) прописано:"
-            echo "   touch ${NAS_QUEUE}/%K. Не удаляйте эту строку, иначе категория перестанет назначаться."
+            [[ -n "$savepath" ]] && echo "  Файлы берутся из папки загрузок qBittorrent: ${savepath}"
+            echo
+            nas_note "Не нужно отправлять торрент на роутер? Сразу после добавления снимите категорию:"
+            echo "    правая кнопка мыши по торренту → Category → Reset"
+            echo "    Снятую категорию скрипт не вернёт."
+            echo
+            echo "  Не трогаются: торренты, добавленные раньше, и свои из пункта 3 → 4."
+            echo "  В qBittorrent (Tools → Options → Downloads → Run external program on torrent added)"
+            echo "  прописана команда touch ${NAS_QUEUE}/%K. Не удаляйте её."
             ;;
         *AUTORUN=CONFLICT*)
-            echo "Команда не заменена: назначайте категорию «${NAS_CATEGORY}» вручную при добавлении торрента."
+            echo "  Команда не заменена: назначайте категорию «${NAS_CATEGORY}» вручную при добавлении торрента."
             ;;
         *)
-            echo -e "${YELLOW}⚠️ Эта версия qBittorrent не умеет запускать команду при добавлении торрента, поэтому категорию по умолчанию задать нельзя.${NC}"
-            echo "   Назначайте категорию «${NAS_CATEGORY}» вручную при добавлении торрента или обновите qBittorrent (пункт 3 → 8)."
+            nas_note "Эта версия qBittorrent не умеет запускать команду при добавлении торрента."
+            echo "    Назначайте категорию «${NAS_CATEGORY}» вручную или обновите qBittorrent (пункт 3 → 8)."
             ;;
     esac
 }
