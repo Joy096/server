@@ -1499,6 +1499,21 @@ run_ssl_script() {
 
 # ---------------------------------------------------------------- МЕНЮ
 
+# Вопрос в конце полной установки: сразу настроить HTTPS (через ssl.sh, как пункт 3 → 7)
+ask_https() {
+    [[ "$(web_scheme)" == "https" ]] && return 0
+    detect_port
+    local a
+    echo -e "\n${YELLOW}=== HTTPS для веб-интерфейса ===${NC}"
+    echo "Нужен домен, который указывает на этот сервер, и открытый порт ${WEB_PORT}/tcp в Oracle Cloud (Security List / NSG)."
+    read -rp "Настроить HTTPS сейчас? [Y/n, Enter = Y (да)]: " a
+    if [[ "$a" == "n" || "$a" == "N" ]]; then
+        echo "Пропущено. Настроить позже: пункт 3 → 7."
+    else
+        run_ssl_script
+    fi
+}
+
 # Шапка: состояние qBittorrent, VPN и HTTPS и подсказка, что делать дальше
 print_home() {
     local qb vpn https hint tun prot dom
@@ -1620,7 +1635,7 @@ install_menu() {
         echo "0. Назад"
         read -rp "Выберите [0-2]: " c || return
         case "$c" in
-            1) setup_full && check_safety ;;
+            1) setup_full && { ask_https; check_safety; } ;;
             2) setup_qbit_only ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
