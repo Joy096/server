@@ -2750,28 +2750,38 @@ nas_connect_check() {
     NAS_OUT=$(python3 "$NAS_SCRIPT" "$@" 2>&1); NAS_OUT_RC=$?
 }
 
-# Выбор папки на роутере по списку корня FTP (вывод --ls /). Результат в переменной dir вызывающей функции.
+# Выбор папки на флешке по списку корня FTP (вывод --ls /). Результат в переменной dir вызывающей функции.
 nas_pick_dir() {
-    local listing="$1" dirs=() nfiles i a def=0
+    local listing="$1" dirs=() nfiles i a def=0 defname
     mapfile -t dirs < <(echo "$listing" | awk '$1 ~ /^d/ { for (i = 0; i < 8; i++) sub(/^[^ ]+ +/, ""); print }' \
         | grep -vx 'System Volume Information')
     nfiles=$(echo "$listing" | grep -c '^-')
     echo
     nas_line
-    echo -e "${YELLOW}   Куда класть файлы на роутере${NC}"
+    echo -e "${YELLOW}   Куда класть файлы на флешке${NC}"
     nas_line
-    echo "  0) /  (корень: то, что вы видите в FRITZ!NAS, открыв флешку)"
+    echo "  Сейчас на флешке:"
     for i in "${!dirs[@]}"; do
-        echo "  $((i + 1))) /${dirs[$i]}"
+        echo "    📁 ${dirs[$i]}"
     done
-    (( nfiles > 0 )) && echo "     (и файлов в корне: ${nfiles})"
+    (( nfiles > 0 )) && echo "    📄 файлов: ${nfiles}"
+    (( ${#dirs[@]} + nfiles == 0 )) && echo "    (пусто)"
     echo
-    echo "  Или впишите свою папку, например /Torrents (если её нет, скрипт создаст)."
+    echo "  Куда класть скачанное:"
+    echo "    0) прямо на флешку, рядом с тем, что там уже лежит"
+    for i in "${!dirs[@]}"; do
+        echo "    $((i + 1))) в папку ${dirs[$i]}"
+    done
+    echo "    или впишите имя новой папки, например Torrents: скрипт создаст её на флешке"
     # Если в корне только одна папка и нет файлов, это сама флешка (доступ Full access): предлагаем её
     if (( ${#dirs[@]} == 1 && nfiles == 0 )); then def=1; fi
-    [[ -n "$cur_dir" ]] && def="$cur_dir"
+    defname="$def"
+    if [[ -n "$cur_dir" ]]; then
+        def="$cur_dir"
+        if [[ "$cur_dir" == "/" ]]; then defname="0, прямо на флешку"; else defname="папка ${cur_dir#/}"; fi
+    fi
     echo
-    read -rp "  Номер или путь [Enter = ${def}]: " a
+    read -rp "  Номер или имя папки [Enter = ${defname}]: " a
     a="${a:-$def}"
     if [[ "$a" =~ ^[0-9]+$ ]]; then
         if (( a == 0 )); then
@@ -2785,7 +2795,11 @@ nas_pick_dir() {
         dir="$a"
         [[ "$dir" == /* ]] || dir="/$dir"
     fi
-    echo -e "  Папка: ${GREEN}${dir}${NC}"
+    if [[ "$dir" == "/" ]]; then
+        echo -e "  Файлы будут класться: ${GREEN}прямо на флешку${NC}"
+    else
+        echo -e "  Файлы будут класться: ${GREEN}в папку ${dir#/} на флешке${NC}"
+    fi
 }
 
 # Пункт 6 → 1: пошаговая настройка роутера, подключение, проверка, категория по умолчанию в qBittorrent
