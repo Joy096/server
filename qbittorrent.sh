@@ -62,6 +62,13 @@ UPD_LOG="/var/log/qbittorrent-update.log"
 UPD_LAST="/var/lib/qbittorrent-update.last"          # версия пакета, на которую обновлялись в последний раз (чтобы не повторять неудачное обновление каждую ночь)
 UPD_MARK="# QBITTORRENT_AUTOUPDATE"                  # метка строки в crontab root
 UPD_CRON="40 2 * * *"                                # 2:40 по времени сервера; другие задачи: TorrServer 2:20, Lampa 3:00, система 4:00, копия AdGuard 4:20
+NAS_SCRIPT="/usr/local/sbin/qbittorrent-nas.py"       # отправка завершённых торрентов на NAS (FRITZ!Box) по FTPS, меню: пункт 6
+NAS_SVC="qbittorrent-nas"
+NAS_TIMER="qbittorrent-nas.timer"
+NAS_CONF="/etc/qbittorrent-nas.conf"                 # настройки подключения (JSON, права 600, есть пароль)
+NAS_LOG="/var/log/qbittorrent-nas.log"
+NAS_LOCK="/var/lock/qbittorrent-nas.lock"
+NAS_STATE="/var/lib/qbittorrent-nas.state"
 TS_STATE="/etc/torrserver-vpn.state"     # состояние torrserver.sh (чтобы подхватить название провайдера)
 DEFAULT_WEB_PORT=8080
 
@@ -1329,12 +1336,13 @@ remove_user_and_home() {
 uninstall_menu() {
     echo -e "\n${YELLOW}🗑️ [УДАЛЕНИЕ] Что удалить?${NC}"
 
-    local has_r=0 has_v=0 has_s=0 has_h=0 has_u=0 has_au=0 ufw_now pkgs_now
+    local has_r=0 has_v=0 has_s=0 has_h=0 has_u=0 has_au=0 has_nas=0 ufw_now pkgs_now
     routing_present && has_r=1
     vpn_present     && has_v=1
     qb_installed    && has_s=1
     user_present    && has_u=1
     autoupdate_present && has_au=1
+    nas_present && has_nas=1
     # Домашняя папка имеет смысл как отдельный пункт, только если пользователя создали мы
     (( has_u )) && home_present && has_h=1
     ufw_now=$(ufw_rules_present)
@@ -1354,7 +1362,7 @@ uninstall_menu() {
         pkgs_now="$removable"
     fi
 
-    if (( has_r + has_v + has_s + has_u + has_au == 0 )) && [[ -z "$ufw_now" && -z "$pkgs_now" ]]; then
+    if (( has_r + has_v + has_s + has_u + has_au + has_nas == 0 )) && [[ -z "$ufw_now" && -z "$pkgs_now" ]]; then
         echo -e "${GREEN}Скрипт ничего не нашёл: удалять нечего.${NC}"
         rm -f "$STATE_FILE"
         return
@@ -1368,6 +1376,7 @@ uninstall_menu() {
     (( has_s )) && echo "  • служба qBittorrent (пакет остаётся до удаления пакетов)"
     (( has_u )) && echo "  • пользователь ${QB_USER} и его папка ${QB_HOME} (скачанные файлы, .torrent, настройки)"
     (( has_au )) && echo "  • автообновление qBittorrent (задача cron, файл ${UPD_SCRIPT}, журнал)"
+    (( has_nas )) && echo "  • отправка на NAS (таймер, файл ${NAS_SCRIPT}, настройки с паролем роутера, журнал)"
     [[ -n "$ufw_now" ]] && echo "  • правила UFW: ${ufw_now}"
     [[ -n "$pkgs_now" ]] && echo "  • пакеты, поставленные скриптом: ${pkgs_now}"
     echo
@@ -1379,11 +1388,11 @@ uninstall_menu() {
     local sc
     read -rp "Выберите [0-4]: " sc
 
-    local d_r=0 d_v=0 d_s=0 d_u=0 d_f=0 d_p=0 d_au=0
+    local d_r=0 d_v=0 d_s=0 d_u=0 d_f=0 d_p=0 d_au=0 d_nas=0
     case "$sc" in
-        1) d_r=$has_r; d_v=$has_v; d_s=$has_s; d_u=$has_u; d_au=$has_au; [[ -n "$ufw_now" ]] && d_f=1; [[ -n "$pkgs_now" ]] && d_p=1 ;;
+        1) d_r=$has_r; d_v=$has_v; d_s=$has_s; d_u=$has_u; d_au=$has_au; d_nas=$has_nas; [[ -n "$ufw_now" ]] && d_f=1; [[ -n "$pkgs_now" ]] && d_p=1 ;;
         2) d_r=$has_r; d_v=$has_v ;;
-        3) d_r=$has_r; d_s=$has_s; d_u=$has_u; d_au=$has_au; [[ -n "$ufw_now" ]] && d_f=1
+        3) d_r=$has_r; d_s=$has_s; d_u=$has_u; d_au=$has_au; d_nas=$has_nas; [[ -n "$ufw_now" ]] && d_f=1
            [[ " $pkgs_now " == *" qbittorrent-nox "* || " $pkgs_now " == *" mktorrent "* ]] && d_p=1 ;;
         4)
             (( has_r )) && yn "Убрать привязку к VPN (kill-switch, правила)?" && d_r=1
@@ -1391,6 +1400,7 @@ uninstall_menu() {
             (( has_s )) && yn "Удалить службу qBittorrent?" && d_s=1
             (( has_u )) && yn "Удалить пользователя ${QB_USER} и ВСЕ его файлы (${QB_HOME}), включая скачанное?" && d_u=1
             (( has_au )) && yn "Убрать автообновление qBittorrent (задача cron, файл, журнал)?" && d_au=1
+            (( has_nas )) && yn "Убрать отправку на NAS (таймер, файл, настройки с паролем, журнал)?" && d_nas=1
             [[ -n "$ufw_now" ]] && yn "Удалить правила UFW (${ufw_now})?" && d_f=1
             [[ -n "$pkgs_now" ]] && yn "Удалить пакеты (${pkgs_now})?" && d_p=1
             ;;
@@ -1412,12 +1422,13 @@ uninstall_menu() {
         if (( has_r && !d_r )); then d_r=1; extra+=("привязка к VPN (пакеты wireguard будут удалены)"); fi
     fi
 
+    if (( d_s && has_nas && !d_nas )); then d_nas=1; extra+=("отправка на NAS (она работает через qBittorrent)"); fi
     if (( d_s && has_au && !d_au )); then d_au=1; extra+=("автообновление (оно относится к qBittorrent)"); fi
     if (( d_p && has_au && !d_au )) && [[ " $pkgs_now " == *" qbittorrent-nox "* || " $pkgs_now " == *" curl "* || " $pkgs_now " == *" cron "* ]]; then
         d_au=1; extra+=("автообновление qBittorrent (ему нужны удаляемые пакеты)")
     fi
 
-    if (( d_r + d_v + d_s + d_u + d_f + d_p + d_au == 0 )); then echo "Ничего не выбрано."; return; fi
+    if (( d_r + d_v + d_s + d_u + d_f + d_p + d_au + d_nas == 0 )); then echo "Ничего не выбрано."; return; fi
 
     echo -e "\n${YELLOW}Будет выполнено:${NC}"
     (( d_r )) && echo "  ✗ привязка к VPN: kill-switch, правила, drop-in, скрипты"
@@ -1425,6 +1436,7 @@ uninstall_menu() {
     (( d_r && !d_v && has_v )) && ! wg_shared && echo "  ↩ конфиг WireGuard вернётся к исходному виду, туннель будет выключен"
     (( d_s )) && echo "  ✗ служба qBittorrent"
     (( d_au )) && echo "  ✗ автообновление qBittorrent: задача cron, файл, журнал"
+    (( d_nas )) && echo "  ✗ отправка на NAS: таймер, файл, настройки, журнал (файлы на роутере остаются)"
     (( d_u )) && echo "  ✗ пользователь ${QB_USER} и папка ${QB_HOME} (скачанное, .torrent, настройки)"
     (( d_f )) && echo "  ✗ правила UFW: ${ufw_now}"
     (( d_p )) && echo "  ✗ пакеты: ${pkgs_now}"
@@ -1452,6 +1464,7 @@ uninstall_menu() {
         restore_conf_backup
     fi
     (( d_au )) && { echo "→ убираю автообновление qBittorrent..."; remove_autoupdate; }
+    (( d_nas )) && { echo "→ убираю отправку на NAS..."; remove_nas; }
     if (( d_s )); then
         echo "→ удаляю службу qBittorrent..."; remove_qbit_service
     elif (( d_r && has_s )); then
@@ -1480,7 +1493,7 @@ uninstall_menu() {
     UFW_RULES=$(ufw_rules_present)
     id -u "$QB_USER" &>/dev/null || USER_CREATED=""
 
-    if [[ -z "$VPN_NAME" ]] && ! qb_installed && ! routing_present && ! autoupdate_present \
+    if [[ -z "$VPN_NAME" ]] && ! qb_installed && ! routing_present && ! autoupdate_present && ! nas_present \
         && [[ -z "$PKGS_ADDED" && -z "$UFW_RULES" && -z "$USER_CREATED" ]]; then
         rm -f "$STATE_FILE"
         echo -e "\n${GREEN}✅ Всё удалено. Система возвращена к состоянию до установки.${NC}"
@@ -1687,6 +1700,836 @@ run_ssl_script() {
     echo -e "\n${GREEN}Вы вернулись в меню qBittorrent.${NC} Адрес веб-интерфейса и протокол: пункт 3 → 5; статус: пункт 3 → 3."
 }
 
+# ---------------------------------------------------------------- ОТПРАВКА НА NAS (FRITZ!Box, FTPS)
+# Завершённые торренты выбранной категории сами переезжают с сервера на флешку в роутере FRITZ!Box (NAS) по FTPS.
+# Скрипт создаёт на сервере файл ${NAS_SCRIPT} (python3) и таймер systemd: раз в пару минут файл спрашивает у qBittorrent
+# (через локальный веб-API) список готовых торрентов, загружает файлы на роутер (шифруются и вход, и передача),
+# проверяет размер и только потом удаляет торрент и файлы с сервера (если так настроено).
+# Сам qBittorrent к роутеру и домашней сети не подключается, VPN и kill-switch не затрагиваются.
+# Файл работает от root и делает только исходящее соединение FTPS на адрес роутера (MyFRITZ).
+# Торренты без категории (например, ваши собственные, созданные в пункте 3 → 4) не отправляются и не удаляются.
+
+# Создаёт файл отправщика по пути $1 (из интернета он не скачивается)
+write_nas_sender() {
+    local target="$1"
+    cat > "$target" <<'NASEOF'
+#!/usr/bin/env python3
+# Отправка завершённых торрентов qBittorrent на FRITZ!Box (NAS) по FTPS.
+# Создан скриптом qbittorrent.sh. Запускается таймером systemd (qbittorrent-nas.timer) от root.
+#
+# Как работает:
+#   1. Берёт у qBittorrent (через локальный веб-API) завершённые торренты выбранной категории.
+#   2. Подключается к роутеру по FTPS (шифруется и вход, и передача файлов). Сертификат проверяется
+#      либо обычным способом, либо по запомненному отпечатку (pin). Без шифрования скрипт НЕ работает.
+#   3. Загружает файлы во временное имя *.part, сверяет размер и только потом переименовывает.
+#   4. Когда все файлы торрента на месте: ставит метку nas-sent и (если включено) удаляет торрент с файлами с сервера.
+# Сам qBittorrent ни к роутеру, ни к домашней сети не подключается: все сетевые действия делает этот файл.
+#
+# Параметры: (без параметров) | --force | --test | --fingerprint | --ls [папка] | --queue | --create-category
+
+import sys, os, json, ssl, ftplib, time, fcntl, hashlib, socket, re, subprocess
+import urllib.request, urllib.parse, urllib.error, http.cookiejar
+
+CONF = "__CONF__"
+CRED = "__CRED__"
+QBCONF = "__QBCONF__"
+LOG = "__LOG__"
+LOCK = "__LOCK__"
+STATE = "__STATE__"
+
+TAG = "nas-sent"
+DONE_STATES = {"uploading", "stalledUP", "pausedUP", "stoppedUP", "queuedUP", "forcedUP"}
+CONNECT_BACKOFF = 600   # после неудачного подключения к роутеру следующая попытка через 10 минут
+LOGIN_BACKOFF = 3600    # после отказа во входе в qBittorrent ждём час (qBittorrent банит адрес после 5 неверных входов)
+
+
+class CertError(Exception):
+    pass
+
+
+def log(msg):
+    line = "[%s] %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg)
+    print(line, flush=True)
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def trim_log():
+    try:
+        with open(LOG, encoding="utf-8") as f:
+            lines = f.readlines()
+        if len(lines) > 200:
+            with open(LOG, "w", encoding="utf-8") as f:
+                f.writelines(lines[-200:])
+    except OSError:
+        pass
+
+
+def load_conf():
+    try:
+        with open(CONF, encoding="utf-8") as f:
+            c = json.load(f)
+    except (OSError, ValueError):
+        return None
+    c.setdefault("port", 21)
+    c.setdefault("dir", "/")
+    c.setdefault("category", "nas")
+    c.setdefault("delete", True)
+    c.setdefault("pin", "")
+    return c
+
+
+def load_state():
+    try:
+        with open(STATE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(st):
+    try:
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        with open(STATE, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------- qBittorrent API
+
+class QB:
+    def __init__(self):
+        port = 8080
+        https = False
+        try:
+            with open(QBCONF, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    m = re.match(r"^WebUI\\Port=(\d+)", line)
+                    if m:
+                        port = int(m.group(1))
+                    m = re.match(r"^WebUI\\HTTPS\\Enabled=(\w+)", line, re.I)
+                    if m:
+                        https = m.group(1).lower() == "true"
+        except OSError:
+            pass
+        self.port = port
+        self.schemes = ["https", "http"] if https else ["http"]
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE   # сертификат выписан на домен, а не на 127.0.0.1
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self.jar), urllib.request.HTTPSHandler(context=ctx))
+        self.base = None
+
+    def _req(self, base, path, data=None):
+        body = urllib.parse.urlencode(data).encode() if data is not None else None
+        req = urllib.request.Request(base + path, data=body)
+        with self.opener.open(req, timeout=20) as r:
+            return r.read().decode("utf-8", "replace")
+
+    def login(self):
+        """True - вошли; False - qBittorrent не принял пароль; None - qBittorrent не отвечает."""
+        try:
+            with open(CRED, encoding="utf-8") as f:
+                user, _, pw = f.read().strip().partition(":")
+        except OSError:
+            return False
+        for s in self.schemes:
+            base = "%s://127.0.0.1:%d" % (s, self.port)
+            try:
+                res = self._req(base, "/api/v2/auth/login", {"username": user, "password": pw})
+            except (urllib.error.URLError, OSError, ValueError):
+                continue
+            if res.strip() == "Ok.":
+                self.base = base
+                return True
+            return False
+        return None
+
+    def call(self, path, data=None):
+        return self._req(self.base, path, data)
+
+    def torrents(self, category):
+        q = urllib.parse.urlencode({"category": category})
+        return json.loads(self.call("/api/v2/torrents/info?" + q))
+
+
+def ready_torrents(qb, category):
+    out = []
+    for t in qb.torrents(category):
+        tags = [x.strip() for x in (t.get("tags") or "").split(",")]
+        if TAG in tags:
+            continue
+        if t.get("progress", 0) < 1 or t.get("state") not in DONE_STATES:
+            continue
+        out.append(t)
+    return out
+
+
+# ---------------------------------------------------------------- FTPS
+
+def cert_pin(der):
+    return hashlib.sha256(der).hexdigest()
+
+
+def ftps_connect(c, verify_override=None):
+    """Подключение по FTPS. Шифрование обязательно. Пароль отправляется только после проверки сертификата."""
+    ctx = ssl.create_default_context()
+    pin = c.get("pin") or ""
+    if pin or verify_override is False:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    ftp = ftplib.FTP_TLS(context=ctx, timeout=60)
+    try:
+        ftp.connect(c["host"], int(c["port"]))
+        ftp.auth()                       # AUTH TLS: дальше всё шифруется
+    except ssl.SSLCertVerificationError as e:
+        try:
+            ftp.close()
+        except Exception:
+            pass
+        raise CertError(str(e))
+    if pin:
+        der = ftp.sock.getpeercert(binary_form=True)
+        if not der or cert_pin(der) != pin.lower():
+            ftp.close()
+            raise CertError("сертификат роутера не совпал с запомненным отпечатком (его могли подменить или он обновился)")
+    ftp.login(c["user"], c["password"])
+    ftp.prot_p()                         # шифрование передачи файлов
+    ftp.voidcmd("TYPE I")
+    return ftp
+
+
+class Conn:
+    def __init__(self, c):
+        self.c = c
+        self.ftp = ftps_connect(c)
+
+    def alive(self):
+        try:
+            self.ftp.voidcmd("NOOP")
+            return True
+        except Exception:
+            return False
+
+    def ensure(self):
+        if not self.alive():
+            try:
+                self.ftp.close()
+            except Exception:
+                pass
+            self.ftp = ftps_connect(self.c)
+
+    def close(self):
+        try:
+            self.ftp.quit()
+        except Exception:
+            try:
+                self.ftp.close()
+            except Exception:
+                pass
+
+
+def ensure_dir(ftp, path):
+    ftp.cwd("/")
+    for part in [p for p in path.split("/") if p]:
+        try:
+            ftp.cwd(part)
+        except ftplib.error_perm:
+            ftp.mkd(part)
+            ftp.cwd(part)
+
+
+def remote_size(ftp, name):
+    try:
+        return ftp.size(name)
+    except ftplib.error_perm:
+        return None
+
+
+def upload_file(conn, local, remote_dir, name):
+    """Возвращает 'есть' (уже было) или 'загружен'. Бросает исключение при ошибке."""
+    size = os.path.getsize(local)
+    ftp = conn.ftp
+    ensure_dir(ftp, remote_dir)
+    rs = remote_size(ftp, name)
+    if rs == size:
+        return "есть"
+    if rs is not None:
+        ftp.delete(name)                 # на роутере файл другого размера (старый или битый)
+    part = name + ".part"
+    ps = remote_size(ftp, part) or 0
+    if ps > size:
+        ftp.delete(part)
+        ps = 0
+    if ps < size:
+        with open(local, "rb") as f:
+            if ps:
+                f.seek(ps)
+            ftp.storbinary("STOR " + part, f, 262144, rest=ps if ps else None)
+    # управляющее соединение за время долгой передачи могло закрыться
+    conn.ensure()
+    ftp = conn.ftp
+    ensure_dir(ftp, remote_dir)
+    if remote_size(ftp, part) != size:
+        raise RuntimeError("после загрузки размер на роутере не совпал: %s" % name)
+    ftp.rename(part, name)
+    if remote_size(ftp, name) != size:
+        raise RuntimeError("после переименования размер на роутере не совпал: %s" % name)
+    return "загружен"
+
+
+def files_of(t):
+    """Список (путь на сервере, путь относительно папки загрузки) для торрента."""
+    cp = t.get("content_path") or os.path.join(t.get("save_path", ""), t.get("name", ""))
+    if not cp or not os.path.exists(cp):
+        return None
+    if os.path.isfile(cp):
+        return [(cp, os.path.basename(cp))]
+    base = os.path.dirname(cp.rstrip("/"))
+    res = []
+    for root, dirs, files in os.walk(cp):
+        dirs[:] = [d for d in dirs if d != ".unwanted"]
+        for fn in sorted(files):
+            if fn.endswith(".!qB"):
+                continue
+            p = os.path.join(root, fn)
+            if os.path.islink(p) or not os.path.isfile(p):
+                continue
+            res.append((p, os.path.relpath(p, base)))
+    return res
+
+
+def send_torrent(conn, c, t):
+    files = files_of(t)
+    if files is None:
+        log("Торрент «%s»: файлов на сервере нет, пропускаю." % t["name"])
+        return False
+    if not files:
+        log("Торрент «%s»: нет файлов для отправки, пропускаю." % t["name"])
+        return False
+    total = sum(os.path.getsize(p) for p, _ in files)
+    log("Отправляю «%s»: файлов %d, %.1f МБ." % (t["name"], len(files), total / 1048576))
+    base_dir = c["dir"].rstrip("/")
+    for local, rel in files:
+        rdir = base_dir + "/" + os.path.dirname(rel) if os.path.dirname(rel) else (base_dir or "/")
+        r = upload_file(conn, local, rdir, os.path.basename(rel))
+        if r == "загружен":
+            log("  %s: загружен." % rel)
+    return True
+
+
+def run(force=False):
+    c = load_conf()
+    if not c:
+        return 0
+    st = load_state()
+    now = time.time()
+    if not force and now < st.get("login_ban_until", 0):
+        return 0
+    qb = QB()
+    ok = qb.login()
+    if ok is None:
+        return 0                          # qBittorrent остановлен: ничего не делаем
+    if ok is False:
+        st["login_ban_until"] = now + LOGIN_BACKOFF
+        save_state(st)
+        log("qBittorrent не принял логин и пароль из %s (пароль меняли в веб-интерфейсе?). Следующая попытка через час. "
+            "Исправить: пункт 3 → 6 в qbittorrent.sh." % CRED)
+        return 1
+    st.pop("login_ban_until", None)
+    try:
+        ready = ready_torrents(qb, c["category"])
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        log("Не удалось получить список торрентов: %s" % e)
+        return 1
+    if not ready:
+        save_state(st)
+        return 0
+    if not force and now < st.get("connect_retry_at", 0):
+        save_state(st)
+        return 0
+    try:
+        conn = Conn(c)
+    except CertError as e:
+        log("❌ Сертификат роутера не принят: %s. Отправка остановлена. Исправить: пункт 6 → 1." % e)
+        st["connect_retry_at"] = now + CONNECT_BACKOFF
+        save_state(st)
+        return 1
+    except ftplib.error_perm as e:
+        log("❌ Роутер не принял логин или пароль (%s). Исправить: пункт 6 → 1. Повторю через 10 минут." % e)
+        st["connect_retry_at"] = now + CONNECT_BACKOFF
+        save_state(st)
+        return 1
+    except (OSError, ftplib.Error, EOFError) as e:
+        log("Роутер недоступен (%s). Торрентов в очереди: %d. Повторю через 10 минут." % (e, len(ready)))
+        st["connect_retry_at"] = now + CONNECT_BACKOFF
+        save_state(st)
+        return 1
+    st.pop("connect_retry_at", None)
+    save_state(st)
+    errors = 0
+    try:
+        for t in ready:
+            try:
+                if not send_torrent(conn, c, t):
+                    errors += 1
+                    continue
+            except (OSError, ftplib.Error, EOFError, RuntimeError) as e:
+                log("❌ Ошибка при отправке «%s»: %s. Попробую в следующий раз." % (t["name"], e))
+                errors += 1
+                try:
+                    conn.ensure()
+                except Exception:
+                    break
+                continue
+            try:
+                qb.call("/api/v2/torrents/addTags", {"hashes": t["hash"], "tags": TAG})
+                if c.get("delete", True):
+                    qb.call("/api/v2/torrents/delete", {"hashes": t["hash"], "deleteFiles": "true"})
+                    log("✅ «%s» отправлен на роутер, торрент и файлы удалены с сервера." % t["name"])
+                else:
+                    log("✅ «%s» отправлен на роутер (копия на сервере оставлена)." % t["name"])
+            except (urllib.error.URLError, OSError) as e:
+                log("⚠️ «%s» отправлен, но qBittorrent не принял команду (%s)." % (t["name"], e))
+                errors += 1
+    finally:
+        conn.close()
+    return 1 if errors else 0
+
+
+# ---------------------------------------------------------------- служебные команды для меню
+
+def cmd_test():
+    c = load_conf()
+    if not c:
+        print("Настройки отправки не найдены.")
+        return 1
+    try:
+        conn = Conn(c)
+    except CertError as e:
+        print("CERT_ERROR: %s" % e)
+        return 2
+    except ftplib.error_perm as e:
+        print("Роутер отказал во входе: %s. Проверьте логин и пароль." % e)
+        return 1
+    except (OSError, ftplib.Error, EOFError) as e:
+        print("Не удалось подключиться к %s:%s: %s" % (c["host"], c["port"], e))
+        return 1
+    try:
+        ftp = conn.ftp
+        ensure_dir(ftp, c["dir"])
+        tmp = os.path.join("/tmp", ".qbnas-test")
+        data = b"qbnas test\n"
+        name = ".qbnas-test"
+        import io
+        ftp.storbinary("STOR " + name, io.BytesIO(data))
+        ok = remote_size(ftp, name) == len(data)
+        ftp.delete(name)
+        if not ok:
+            print("Файл записался, но размер не совпал.")
+            return 1
+    except (OSError, ftplib.Error, EOFError) as e:
+        print("Подключение есть, но запись в папку %s не удалась: %s" % (c["dir"], e))
+        return 1
+    finally:
+        conn.close()
+    print("OK: подключение по FTPS, вход и запись в %s работают." % c["dir"])
+    return 0
+
+
+def cmd_fingerprint():
+    c = load_conf()
+    if not c:
+        return 1
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    ftp = ftplib.FTP_TLS(context=ctx, timeout=30)
+    try:
+        ftp.connect(c["host"], int(c["port"]))
+        ftp.auth()
+        der = ftp.sock.getpeercert(binary_form=True)
+    except (OSError, ftplib.Error, EOFError) as e:
+        print("Не удалось получить сертификат: %s" % e)
+        return 1
+    finally:
+        try:
+            ftp.close()
+        except Exception:
+            pass
+    pin = cert_pin(der)
+    print("PIN=%s" % pin)
+    try:
+        pem = ssl.DER_cert_to_PEM_cert(der)
+        out = subprocess.run(["openssl", "x509", "-noout", "-subject", "-issuer", "-dates"],
+                             input=pem, capture_output=True, text=True, timeout=10).stdout
+        print(out.strip())
+    except Exception:
+        pass
+    return 0
+
+
+def cmd_ls():
+    """Показывает, что роутер отдаёт по FTP в указанной папке (помогает выбрать папку для торрентов)."""
+    c = load_conf()
+    if not c:
+        return 1
+    path = sys.argv[2] if len(sys.argv) > 2 else "/"
+    try:
+        conn = Conn(c)
+    except CertError as e:
+        print("CERT_ERROR: %s" % e)
+        return 2
+    except ftplib.error_perm as e:
+        print("Роутер не принял логин или пароль: %s" % e)
+        return 1
+    except (OSError, ftplib.Error, EOFError) as e:
+        print("Не удалось подключиться к %s:%s: %s" % (c["host"], c["port"], e))
+        return 1
+    try:
+        conn.ftp.cwd(path)
+        lines = []
+        conn.ftp.retrlines("LIST", lines.append)
+        for ln in lines[:40]:
+            print(ln)
+        if not lines:
+            print("(пусто)")
+    except (OSError, ftplib.Error, EOFError) as e:
+        print("Не удалось открыть %s: %s" % (path, e))
+        return 1
+    finally:
+        conn.close()
+    return 0
+
+
+def cmd_queue():
+    c = load_conf()
+    if not c:
+        print("-1")
+        return 1
+    qb = QB()
+    if qb.login() is not True:
+        print("-1")
+        return 1
+    try:
+        n = len(ready_torrents(qb, c["category"]))
+    except Exception:
+        print("-1")
+        return 1
+    print(n)
+    return 0
+
+
+def cmd_create_category():
+    c = load_conf()
+    if not c:
+        return 1
+    qb = QB()
+    if qb.login() is not True:
+        print("qBittorrent не отвечает или не принял пароль.")
+        return 1
+    try:
+        cats = json.loads(qb.call("/api/v2/torrents/categories"))
+        if c["category"] in cats:
+            print("EXISTS")
+            return 0
+        qb.call("/api/v2/torrents/createCategory", {"category": c["category"], "savePath": ""})
+        print("CREATED")
+        return 0
+    except Exception as e:
+        print("Не удалось создать категорию: %s" % e)
+        return 1
+
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] == "--test":
+        return cmd_test()
+    if args and args[0] == "--fingerprint":
+        return cmd_fingerprint()
+    if args and args[0] == "--ls":
+        return cmd_ls()
+    if args and args[0] == "--queue":
+        return cmd_queue()
+    if args and args[0] == "--create-category":
+        return cmd_create_category()
+    lock = open(LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("Уже идёт другая отправка, выхожу.")
+        return 0
+    try:
+        return run(force="--force" in args)
+    finally:
+        trim_log()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+NASEOF
+    sed -i "s|__CONF__|${NAS_CONF}|; s|__CRED__|${CRED_FILE}|; s|__QBCONF__|${QB_CONF}|; s|__LOG__|${NAS_LOG}|; s|__LOCK__|${NAS_LOCK}|; s|__STATE__|${NAS_STATE}|" "$target"
+    chmod 755 "$target"
+}
+
+nas_configured() { [[ -f "$NAS_CONF" ]]; }
+nas_timer_on()   { systemctl is-enabled --quiet "$NAS_TIMER" 2>/dev/null; }
+nas_present()    { nas_configured || [[ -f "$NAS_SCRIPT" || -f "/etc/systemd/system/${NAS_TIMER}" ]]; }
+
+# Значение из конфига (пароль не выводится нигде, кроме записи в файл)
+nas_get() {
+    [[ -f "$NAS_CONF" ]] || return 1
+    python3 -I -c 'import json,sys
+c=json.load(open(sys.argv[1],encoding="utf-8"))
+v=c.get(sys.argv[2],"")
+print("yes" if v is True else "no" if v is False else v)' "$NAS_CONF" "$1" 2>/dev/null
+}
+
+# Запись конфига: значения берутся из переменных окружения NAS_IN_*
+nas_write_conf() {
+    ( umask 077
+      python3 -I -c 'import json,os,sys
+e=os.environ.get
+c={"host":e("NAS_IN_HOST"),"port":int(e("NAS_IN_PORT")),"user":e("NAS_IN_USER"),"password":e("NAS_IN_PASS"),
+   "dir":e("NAS_IN_DIR"),"category":e("NAS_IN_CAT"),"delete":e("NAS_IN_DEL")=="yes","pin":e("NAS_IN_PIN","")}
+json.dump(c,open(sys.argv[1],"w",encoding="utf-8"),ensure_ascii=False)' "$NAS_CONF" ) || return 1
+    chmod 600 "$NAS_CONF"
+}
+
+nas_need_ready() {
+    qb_need_installed || return 1
+    command -v python3 &>/dev/null || apt_install_tracked python3 || return 1
+    command -v openssl &>/dev/null || apt_install_tracked openssl || return 1
+    return 0
+}
+
+write_nas_units() {
+    write_nas_sender "$NAS_SCRIPT"
+    cat > "/etc/systemd/system/${NAS_SVC}.service" <<EOF
+[Unit]
+Description=Отправка завершённых торрентов qBittorrent на NAS (FRITZ!Box, FTPS)
+After=network-online.target ${QB_SVC}.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 ${NAS_SCRIPT}
+Nice=10
+EOF
+    cat > "/etc/systemd/system/${NAS_TIMER}" <<EOF
+[Unit]
+Description=Периодическая отправка торрентов на NAS
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload
+}
+
+nas_enable() {
+    nas_configured || { echo -e "${RED}Сначала настройте подключение: пункт 6 → 1.${NC}"; return 1; }
+    nas_need_ready || return 1
+    write_nas_units
+    systemctl enable --now "$NAS_TIMER" &>/dev/null
+    if nas_timer_on; then
+        echo -e "${GREEN}✅ Автоотправка включена: раз в пару минут скрипт проверяет, нет ли готовых торрентов категории «$(nas_get category)».${NC}"
+        echo "   Журнал: пункт 6 → 5. Отправить прямо сейчас: пункт 6 → 4."
+    else
+        echo -e "${RED}❌ Не удалось включить таймер ${NAS_TIMER}.${NC}"
+        return 1
+    fi
+}
+
+nas_disable() {
+    systemctl disable --now "$NAS_TIMER" &>/dev/null
+    echo -e "${GREEN}✅ Автоотправка выключена (настройки подключения сохранены). Включить снова: пункт 6 → 2.${NC}"
+}
+
+# Полное удаление: таймер, файлы, настройки, журнал (повторный вызов безопасен)
+remove_nas() {
+    systemctl disable --now "$NAS_TIMER" &>/dev/null
+    systemctl stop "${NAS_SVC}.service" &>/dev/null
+    rm -f "/etc/systemd/system/${NAS_SVC}.service" "/etc/systemd/system/${NAS_TIMER}" "$NAS_SCRIPT" "$NAS_CONF" "$NAS_LOG" "$NAS_STATE" "$NAS_LOCK"
+    systemctl daemon-reload
+}
+
+nas_ask() {  # nas_ask "вопрос" "значение по умолчанию" -> ответ в $REPLY
+    local a
+    read -rp "$1${2:+ [Enter = $2]}: " a
+    REPLY="${a:-$2}"
+}
+
+# Настройка подключения: вопросы, проверка, при необходимости запоминание отпечатка сертификата
+nas_setup() {
+    nas_need_ready || return 1
+    local cur_host cur_port cur_user cur_dir cur_cat cur_del
+    cur_host=$(nas_get host); cur_port=$(nas_get port); cur_user=$(nas_get user)
+    cur_dir=$(nas_get dir); cur_cat=$(nas_get category); cur_del=$(nas_get delete)
+    echo -e "\n${YELLOW}=== Отправка на NAS: подключение к FRITZ!Box ===${NC}"
+    echo "Подготовьте в роутере (интерфейс FRITZ!Box):"
+    echo "  1) Система → Пользователи FRITZ!Box: пользователь с правами «Доступ из интернета разрешён» и «Доступ к содержимому NAS»."
+    echo "  2) Домашняя сеть → Накопители (NAS) → вкладка «Передача данных»: включить доступ к накопителям через интернет по FTP"
+    echo "     и «Разрешить только безопасные соединения FTPS»."
+    echo "  3) Интернет → Доступ извне → вкладка «Динамический DNS» или MyFRITZ: адрес вида xxxx.myfritz.net."
+    echo "  4) Файловая система флешки: если FAT32, файл больше 4 ГБ не запишется (нужна exFAT/NTFS/ext). Видно в «Накопители (NAS)»."
+    echo
+    nas_ask "Адрес роутера (например xxxx.myfritz.net)" "$cur_host"; local host="$REPLY"
+    [[ -n "$host" ]] || { echo "Адрес не указан, отмена."; return 1; }
+    nas_ask "Порт FTPS" "${cur_port:-21}"; local port="$REPLY"
+    [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) || { echo -e "${RED}Порт должен быть числом 1-65535.${NC}"; return 1; }
+    nas_ask "Пользователь FRITZ!Box" "$cur_user"; local user="$REPLY"
+    [[ -n "$user" ]] || { echo "Пользователь не указан, отмена."; return 1; }
+    local pass
+    read -rsp "Пароль (ввод не виден${cur_user:+, Enter = оставить прежний}): " pass; echo
+    if [[ -z "$pass" ]]; then
+        pass=$(nas_get password)
+        [[ -n "$pass" ]] || { echo "Пароль не указан, отмена."; return 1; }
+    fi
+    nas_ask "Папка на роутере для торрентов (путь внутри FTP, например /FRITZ.NAS/USB-Stick/Torrents)" "${cur_dir:-/Torrents}"; local dir="$REPLY"
+    nas_ask "Категория qBittorrent, торренты которой отправлять" "${cur_cat:-nas}"; local cat="$REPLY"
+    local del_def="yes"; [[ "$cur_del" == "no" ]] && del_def="no"
+    local del a
+    read -rp "Удалять торрент и файлы с сервера после успешной отправки? [Y/n, Enter = $([[ $del_def == yes ]] && echo 'Y (да)' || echo 'N (нет)')]: " a
+    case "$a" in n|N) del=no ;; y|Y) del=yes ;; *) del=$del_def ;; esac
+
+    local old_pin; old_pin=$(nas_get pin)
+    [[ "$host" != "$cur_host" || "$port" != "$cur_port" ]] && old_pin=""
+    NAS_IN_HOST="$host" NAS_IN_PORT="$port" NAS_IN_USER="$user" NAS_IN_PASS="$pass" NAS_IN_DIR="$dir" \
+        NAS_IN_CAT="$cat" NAS_IN_DEL="$del" NAS_IN_PIN="$old_pin" nas_write_conf \
+        || { echo -e "${RED}❌ Не удалось записать ${NAS_CONF}.${NC}"; return 1; }
+    write_nas_sender "$NAS_SCRIPT"
+
+    echo -e "\nПроверяю подключение к ${host}:${port} (FTPS)..."
+    local out rc
+    out=$(python3 "$NAS_SCRIPT" --test 2>&1); rc=$?
+    if (( rc == 2 )); then
+        echo -e "${YELLOW}⚠️ Сертификат роутера не прошёл обычную проверку (у FRITZ!Box он часто самоподписанный): ${out#CERT_ERROR: }${NC}"
+        echo "Можно запомнить отпечаток его сертификата: дальше пароль будет отправляться только на роутер с таким же сертификатом."
+        local fp; fp=$(python3 "$NAS_SCRIPT" --fingerprint 2>&1)
+        echo "$fp" | grep -v '^PIN='
+        local pin; pin=$(echo "$fp" | sed -n 's/^PIN=//p' | head -n 1)
+        if [[ -z "$pin" ]]; then
+            echo -e "${RED}❌ Не удалось получить сертификат роутера:${NC} $fp"
+            return 1
+        fi
+        echo "Отпечаток (SHA-256): $pin"
+        echo "Сверьте его с отпечатком в роутере (Система → Резервное копирование / сертификат), если хотите убедиться, что это ваш роутер."
+        read -rp "Доверять этому сертификату? [y/N, Enter = N (нет)]: " a
+        if [[ "$a" == "y" || "$a" == "Y" ]]; then
+            NAS_IN_HOST="$host" NAS_IN_PORT="$port" NAS_IN_USER="$user" NAS_IN_PASS="$pass" NAS_IN_DIR="$dir" \
+                NAS_IN_CAT="$cat" NAS_IN_DEL="$del" NAS_IN_PIN="$pin" nas_write_conf
+            out=$(python3 "$NAS_SCRIPT" --test 2>&1); rc=$?
+        else
+            echo "Отпечаток не сохранён. Подключение не настроено."
+            return 1
+        fi
+    fi
+    if (( rc != 0 )); then
+        echo -e "${RED}❌ ${out}${NC}"
+        echo "Настройки сохранены. Исправьте причину (адрес, порт, пароль, права пользователя, FTPS в роутере) и повторите: пункт 6 → 1."
+        return 1
+    fi
+    echo -e "${GREEN}✅ ${out}${NC}"
+    case "$(python3 "$NAS_SCRIPT" --create-category 2>&1)" in
+        CREATED) echo "Категория «${cat}» создана в qBittorrent." ;;
+        EXISTS)  echo "Категория «${cat}» уже есть в qBittorrent." ;;
+        *)       echo -e "${YELLOW}Категорию «${cat}» создайте сами в веб-интерфейсе qBittorrent (ПКМ по «Категории» → Добавить).${NC}" ;;
+    esac
+    echo -e "${YELLOW}Важно:${NC} отправляются только торренты с категорией «${cat}». Назначайте её при добавлении торрента."
+    if nas_timer_on; then
+        write_nas_units
+        systemctl restart "$NAS_TIMER" &>/dev/null
+    else
+        read -rp "Включить автоотправку сейчас? [Y/n, Enter = Y (да)]: " a
+        [[ "$a" == "n" || "$a" == "N" ]] || nas_enable
+    fi
+}
+
+nas_status() {
+    echo -e "\n${YELLOW}=== Статус отправки на NAS ===${NC}"
+    if ! nas_configured; then
+        echo -e "${YELLOW}Не настроено. Настроить: пункт 6 → 1.${NC}"
+        return
+    fi
+    echo "Роутер:      $(nas_get host):$(nas_get port), пользователь $(nas_get user)"
+    echo "Папка:       $(nas_get dir)"
+    echo "Категория:   $(nas_get category)"
+    echo "Удалять с сервера после отправки: $(nas_get delete | sed 's/yes/да/; s/no/нет/')"
+    if [[ -n "$(nas_get pin)" ]]; then echo "Сертификат:  по сохранённому отпечатку"; else echo "Сертификат:  обычная проверка"; fi
+    if nas_timer_on; then
+        echo -e "Автоотправка: ${GREEN}включена${NC}"
+    else
+        echo -e "Автоотправка: ${YELLOW}выключена${NC} (включить: пункт 6 → 2)"
+    fi
+    if [[ -f "$NAS_SCRIPT" ]] && systemctl is-active --quiet "$QB_SVC"; then
+        local q; q=$(python3 "$NAS_SCRIPT" --queue 2>/dev/null)
+        if [[ "$q" =~ ^[0-9]+$ ]]; then echo "Ждут отправки: ${q}"; else echo "Ждут отправки: узнать не удалось (проверьте логин qBittorrent)"; fi
+    fi
+    if [[ -f "$NAS_LOG" ]]; then
+        echo "--- последние записи журнала ---"
+        tail -n 8 "$NAS_LOG"
+    fi
+}
+
+nas_run_now() {
+    nas_configured || { echo -e "${RED}Сначала настройте подключение: пункт 6 → 1.${NC}"; return 1; }
+    nas_need_ready || return 1
+    [[ -f "$NAS_SCRIPT" ]] || write_nas_sender "$NAS_SCRIPT"
+    echo -e "\n${YELLOW}=== Отправка на NAS сейчас ===${NC}"
+    python3 "$NAS_SCRIPT" --force
+    echo -e "${GREEN}Готово (если вывода нет, готовых торрентов нет).${NC}"
+}
+
+nas_log() {
+    if [[ -f "$NAS_LOG" ]]; then tail -n 50 "$NAS_LOG"; else echo "Журнала пока нет."; fi
+}
+
+nas_remove_ask() {
+    nas_present || { echo "Настроек отправки на NAS нет."; return; }
+    yn "Удалить настройки, таймер и журнал отправки на NAS (торренты и файлы на роутере не затрагиваются)?" || { echo "Отменено."; return; }
+    remove_nas
+    echo -e "${GREEN}✅ Отправка на NAS удалена.${NC}"
+}
+
+nas_menu() {
+    local c
+    while true; do
+        echo -e "\n${YELLOW}=== Отправка на NAS (FRITZ!Box, FTPS) ===${NC}"
+        echo "1. Настроить или изменить подключение к роутеру"
+        if nas_timer_on; then
+            echo "2. Выключить автоотправку"
+        else
+            echo "2. Включить автоотправку"
+        fi
+        echo "3. Статус (настройки, очередь, последние записи журнала)"
+        echo "4. Отправить готовые торренты прямо сейчас"
+        echo "5. Журнал отправки"
+        echo "6. Удалить настройки отправки на NAS"
+        echo "0. Назад"
+        read -rp "Выберите [0-6]: " c || return
+        case "$c" in
+            1) nas_setup ;;
+            2) if nas_timer_on; then nas_disable; else nas_enable; fi ;;
+            3) nas_status ;;
+            4) nas_run_now ;;
+            5) nas_log ;;
+            6) nas_remove_ask ;;
+            0|"") return ;;
+            *) echo -e "${RED}Неверный пункт.${NC}" ;;
+        esac
+    done
+}
+
 # ---------------------------------------------------------------- МЕНЮ
 
 # Вопрос в конце полной установки: сразу настроить HTTPS (через ssl.sh, как пункт 3 → 7)
@@ -1706,7 +2549,7 @@ ask_https() {
 
 # Шапка: состояние qBittorrent, VPN и HTTPS и подсказка, что делать дальше
 print_home() {
-    local qb vpn https au hint tun prot dom
+    local qb vpn https au nas hint tun prot dom
     detect_port
     if ! qb_installed; then
         qb="${YELLOW}не установлен${NC}"
@@ -1737,6 +2580,13 @@ print_home() {
     else
         au="${YELLOW}выключено${NC} (включить: пункт 3 → 9)"
     fi
+    if ! nas_present; then
+        nas="${YELLOW}не настроена${NC} (настроить: пункт 6 → 1)"
+    elif nas_timer_on; then
+        nas="${GREEN}включена${NC} (категория «$(nas_get category)» → $(nas_get host))"
+    else
+        nas="${YELLOW}выключена${NC} (включить: пункт 6 → 2)"
+    fi
     if ! qb_installed; then
         hint="пункт 1 (установка)."
     elif ! vpn_configured; then
@@ -1755,6 +2605,7 @@ print_home() {
     echo -e "VPN:            ${vpn}"
     echo -e "HTTPS:          ${https}"
     echo -e "Автообновление: ${au}"
+    echo -e "Отправка на NAS: ${nas}"
     echo -e "Следующий шаг:  ${hint}"
     echo -e "${YELLOW}==================================================${NC}"
 }
@@ -1925,8 +2776,9 @@ while true; do
     echo "3. qBittorrent (запуск, торренты, доступ, HTTPS, обновление)"
     echo "4. Проверка безопасности"
     echo "5. Удаление (вернуть систему к состоянию до установки)"
+    echo "6. Отправка на NAS (FRITZ!Box, FTPS): готовые торренты на флешку в роутере"
     echo "0. Выход"
-    read -rp "Выберите действие [0-5]: " choice || exit 0
+    read -rp "Выберите действие [0-6]: " choice || exit 0
 
     case $choice in
         1) install_menu ;;
@@ -1934,6 +2786,7 @@ while true; do
         3) qbit_menu ;;
         4) safety_menu ;;
         5) uninstall_menu ;;
+        6) nas_menu ;;
         0) echo "Выход."; exit 0 ;;
         *) echo -e "${RED}Неверный пункт меню.${NC}" ;;
     esac
