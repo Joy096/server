@@ -2217,6 +2217,8 @@ def cmd_fingerprint():
             pass
     pin = cert_pin(der)
     print("PIN=%s" % pin)
+    sha1 = hashlib.sha1(der).hexdigest().upper()
+    print("SHA1=%s" % ":".join(sha1[i:i + 2] for i in range(0, len(sha1), 2)))
     try:
         pem = ssl.DER_cert_to_PEM_cert(der)
         out = subprocess.run(["openssl", "x509", "-noout", "-subject", "-issuer", "-dates"],
@@ -2533,39 +2535,47 @@ nas_ask() {  # nas_ask "вопрос" "значение по умолчанию"
 
 nas_pause() { local _; read -rp "   Готово? Нажмите Enter, чтобы продолжить (выйти: Ctrl+C): " _; }
 
-# Пошаговая инструкция для роутера (названия как в английском интерфейсе FRITZ!OS 8; в вашей версии могут чуть отличаться)
+# Пошаговая инструкция для роутера (названия как в английском интерфейсе FRITZ!OS 8.50 на FRITZ!Box 7530 AX)
 nas_guide() {
-    echo -e "\n${YELLOW}--- Шаг 1 из 5. Флешка и папка для торрентов ---${NC}"
-    echo "• Вверху справа кнопка FRITZ!NAS → откройте флешку → создайте папку Torrents (сюда будут приходить файлы)."
-    echo "• Home Network → USB / Storage → вкладка Devices and Users: у флешки посмотрите файловую систему (File system)."
+    echo -e "\n${YELLOW}--- Шаг 1 из 5. Флешка ---${NC}"
+    echo "• Home Network → USB/Storage → вкладка Overview of Devices: в списке должна быть флешка (USB storage media),"
+    echo "  ниже переключатель «NAS storage function» = enabled."
+    echo "• Файловая система флешки: значок (i) рядом со свободным местом или на компьютере (свойства диска)."
     echo "  Если FAT32: файлы больше 4 ГБ (почти любой фильм в хорошем качестве) не запишутся. Лучше exFAT или NTFS"
     echo "  (форматировать на компьютере, всё содержимое флешки при этом удалится)."
+    echo "• Отдельная папка не обязательна: по умолчанию файлы идут в корень флешки. Если хотите папку:"
+    echo "  кнопка FRITZ!NAS вверху → откройте флешку → New Folder."
     nas_pause
-    echo -e "\n${YELLOW}--- Шаг 2 из 5. FTP на флешке ---${NC}"
-    echo "• Home Network → USB / Storage → вкладка Home Network Sharing: включите «Access via FTP enabled» → Apply."
+    echo -e "\n${YELLOW}--- Шаг 2 из 5. FTP для накопителя ---${NC}"
+    echo "• Home Network → USB/Storage → вкладка Home Network Sharing: «Access via FTP» = ВКЛ → Apply."
     echo "  Без этого не заработает и доступ из интернета."
     nas_pause
     echo -e "\n${YELLOW}--- Шаг 3 из 5. Отдельный пользователь только для сервера ---${NC}"
-    echo "• System → FRITZ!Box Users → Add User."
+    echo "• System → FRITZ!Box Users → Add User (или откройте уже созданного):"
     echo "  User account enabled: ВКЛ."
-    echo "  Username: например oracle-nas. Password: длинный (16+ символов) и уникальный, не от роутера и не от Wi-Fi."
+    echo "  Username: любое, например ampere или oracle-nas. Password: длинный (16+ символов) и уникальный."
     echo "  FRITZ!Box Settings: ВЫКЛ.  Voice messages, faxes...: ВЫКЛ.  Smart Home: ВЫКЛ.  VPN enabled: ВЫКЛ."
-    echo "  Access to NAS contents: ВКЛ → Individual settings → Add directory → папка Torrents → права Read и Write."
-    echo "    (Full access тоже работает, но тогда сервер видит и может менять всю флешку.)"
+    echo "  Access to NAS contents: ВКЛ → Individual settings → кнопка Configure Access Rights →"
+    echo "    в окне Select Directories for Sharing отметьте только флешку в разделе External storage (например SANDISK_USB) → Apply."
+    echo "    В таблице в столбце Right должно быть «Read and write access» (если нет, нажмите карандаш и включите запись)."
     echo "  Access from the internet allowed: ВКЛ (иначе сервер не сможет войти)."
-    echo "• Apply. Роутер может попросить подтверждение кнопкой на корпусе или телефоном."
+    echo "• Apply внизу. Роутер может попросить подтверждение кнопкой на корпусе или телефоном."
     nas_pause
-    echo -e "\n${YELLOW}--- Шаг 4 из 5. Доступ к флешке из интернета только по FTPS ---${NC}"
+    echo -e "\n${YELLOW}--- Шаг 4 из 5. MyFRITZ! (постоянный адрес роутера) ---${NC}"
+    echo "• Internet → MyFRITZ! Account: «MyFRITZ! enabled for this FRITZ!Box» = ВКЛ и зелёная строка"
+    echo "  «Your FRITZ!Box is registered with MyFRITZ!». Если нет: введите почту и подтвердите письмо."
+    echo "  Там же «Your MyFRITZ! address» вида xxxxxx.myfritz.net."
+    nas_pause
+    echo -e "\n${YELLOW}--- Шаг 5 из 5. Доступ к флешке из интернета только по FTPS ---${NC}"
     echo "• Internet → Permit Access → вкладка FRITZ!Box Services:"
-    echo "  «Internet access to storage media via FTP/FTPS enabled»: ВКЛ."
-    echo "  «Allow secure connections (FTPS) only» (только защищённые соединения): ВКЛ."
-    echo "  Порт TCP: можно оставить 21 или задать свой, например 50021 (меньше случайных подключений). Запомните его."
-    echo "• Apply."
-    nas_pause
-    echo -e "\n${YELLOW}--- Шаг 5 из 5. Адрес роутера в интернете ---${NC}"
-    echo "• Internet → MyFRITZ! Account: зарегистрируйте MyFRITZ! (по почте). Появится адрес вида xxxxxx.myfritz.net."
-    echo "• Internet → Online Monitor: если у подключения есть IPv4-адрес, всё в порядке."
-    echo "  Если там DS-Lite (только IPv6), сервер Oracle по IPv4 до роутера не достучится: остановитесь и напишите в чат."
+    echo "  «Internet access to your storage media via FTP/FTPS enabled» = ВКЛ."
+    echo "  «TCP Port for FTP/FTPS»: оставьте, как предложил роутер."
+    echo "  «Allow only secure FTP connections (FTPS)» = ВКЛ.  → Apply."
+    echo "• Ниже появится «FTP address of your FRITZ!Box»: ftps://xxxxxx.myfritz.net:ПОРТ. Скопируйте его (значок справа),"
+    echo "  скрипт сейчас его спросит."
+    echo "• В списке адресов должна быть строка с обычным IPv4 (ftps://84.x.x.x:ПОРТ). Если там только IPv6 [2003:...],"
+    echo "  сервер Oracle до роутера не достучится: остановитесь и напишите в чат."
+    echo "• Там же внизу, в разделе Certificate, есть «SHA-1 fingerprint»: скрипт покажет такой же, чтобы вы сверили."
     nas_pause
 }
 
@@ -2590,8 +2600,11 @@ nas_connect_check() {
         echo -e "${RED}❌ Не удалось получить сертификат роутера:${NC} $fp"
         NAS_OUT_RC=1; return 1
     fi
-    echo "$fp" | grep -v '^PIN='
-    echo "Отпечаток (SHA-256): $newpin"
+    echo "$fp" | grep -v '^PIN=\|^SHA1='
+    echo "Отпечаток SHA-1:   $(echo "$fp" | sed -n 's/^SHA1=//p')"
+    echo "Отпечаток SHA-256: $newpin"
+    echo "Сверьте SHA-1 с роутером: Internet → Permit Access → FRITZ!Box Services → внизу Certificate (SHA-1 fingerprint)."
+    echo "Совпадает: это ваш роутер. Не совпадает: отвечайте N."
     read -rp "Доверять этому сертификату? [y/N, Enter = N (нет)]: " a
     if [[ "$a" != "y" && "$a" != "Y" ]]; then
         echo "Отпечаток не сохранён, подключение не настроено."
@@ -2614,7 +2627,7 @@ nas_setup() {
     cur_dir=$(nas_get dir); cur_del=$(nas_get delete)
     echo -e "\n${YELLOW}=== Отправка на NAS: настройка FRITZ!Box и сервера ===${NC}"
     echo "Скачанные торренты будут сами уходить на флешку в роутере по FTPS (шифруется и пароль, и файлы)."
-    echo "Сначала настроим роутер (5 коротких шагов), потом подключение."
+    echo "Сначала настроим роутер (5 коротких шагов, после каждого Enter), потом подключение."
     if nas_configured; then
         read -rp "Показать инструкцию для роутера ещё раз? [y/N, Enter = N (нет, сразу к подключению)]: " a
         [[ "$a" == "y" || "$a" == "Y" ]] && nas_guide
@@ -2624,9 +2637,17 @@ nas_setup() {
 
     echo -e "\n${YELLOW}--- Подключение к роутеру ---${NC}"
     local host port user pass dir del pin since
-    nas_ask "Адрес роутера (xxxxxx.myfritz.net из шага 5)" "$cur_host"; host="$REPLY"
+    echo "Вставьте FTP-адрес из шага 5 целиком (ftps://xxxxxx.myfritz.net:ПОРТ) или только имя xxxxxx.myfritz.net."
+    nas_ask "Адрес роутера" "$cur_host"; host="$REPLY"
+    host="${host#*://}"; host="${host%%/*}"; host="${host// /}"
     [[ -n "$host" ]] || { echo "Адрес не указан, отмена."; return 1; }
-    nas_ask "Порт FTPS (из шага 4)" "${cur_port:-21}"; port="$REPLY"
+    port=""
+    if [[ "$host" =~ ^([^:\[]+):([0-9]+)$ ]]; then
+        host="${BASH_REMATCH[1]}"; port="${BASH_REMATCH[2]}"
+        echo "Порт взят из адреса: ${port}"
+    else
+        nas_ask "Порт FTPS (TCP Port for FTP/FTPS из шага 5)" "${cur_port:-21}"; port="$REPLY"
+    fi
     [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) || { echo -e "${RED}Порт должен быть числом 1-65535.${NC}"; return 1; }
     nas_ask "Пользователь FRITZ!Box (из шага 3)" "${cur_user:-oracle-nas}"; user="$REPLY"
     read -rsp "Пароль этого пользователя (ввод не виден${cur_user:+, Enter = оставить прежний}): " pass; echo
@@ -2646,13 +2667,20 @@ nas_setup() {
     nas_connect_check --ls / || return 1
     if (( NAS_OUT_RC != 0 )); then
         echo -e "${RED}❌ ${NAS_OUT}${NC}"
-        echo "Проверьте адрес, порт, пароль, «Access from the internet allowed» у пользователя и шаг 4. Потом снова пункт 6 → 1."
+        echo "Проверьте адрес, порт, пароль, «Access from the internet allowed» у пользователя (шаг 3) и FTPS из интернета (шаг 5). Потом снова пункт 6 → 1."
         return 1
     fi
     echo -e "${GREEN}✅ Вход выполнен.${NC} Что пользователь видит на роутере (корень FTP):"
     echo "$NAS_OUT" | sed 's/^/   /'
-    echo "Путь к папке пишется от корня, например /имя_флешки/Torrents или просто /Torrents (смотрите список выше)."
-    nas_ask "Папка для торрентов на роутере" "$cur_dir"; dir="$REPLY"
+    local dirs def_dir
+    dirs=$(echo "$NAS_OUT" | awk '$1 ~ /^d/ { for (i = 0; i < 8; i++) sub(/^[^ ]+ +/, ""); print }')
+    def_dir="$cur_dir"
+    if [[ -z "$def_dir" || "$def_dir" == "/" ]] && [[ -n "$dirs" && $(echo "$dirs" | wc -l) -eq 1 ]]; then
+        def_dir="/${dirs}"
+    fi
+    echo "Корень флешки: /ИМЯ_ФЛЕШКИ (например /SANDISK_USB). Отдельная папка не обязательна."
+    echo "Если создали её в шаге 1, укажите /ИМЯ_ФЛЕШКИ/ПАПКА (например /SANDISK_USB/Torrents)."
+    nas_ask "Куда класть файлы на роутере" "$def_dir"; dir="$REPLY"
     [[ -n "$dir" ]] || { echo "Папка не указана, отмена."; return 1; }
     [[ "$dir" == /* ]] || dir="/$dir"
     read -rp "Удалять торрент и файлы с сервера после успешной отправки? [Y/n, Enter = $([[ $del == yes ]] && echo 'Y (да)' || echo 'N (нет)')]: " a
