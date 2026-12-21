@@ -343,6 +343,41 @@ validate_wg_conf() {
 
 # ---------------------------------------------------------------- МАРШРУТИЗАЦИЯ И KILL-SWITCH
 
+# Ubuntu 26.04 и новее: у wg-quick есть профиль AppArmor (/etc/apparmor.d/wg-quick), он запрещает запускать из PostUp/PreDown
+# программы, которых нет в его списке. Без разрешения туннель не поднимается: "torrserver-vpn.sh: Permission denied", status=126.
+# Проверка по самому профилю, а не по версии Ubuntu: нет профиля (Ubuntu 24.04 и старше) - ничего не делаем.
+# В /etc/apparmor.d/local/wg-quick добавляется одна строка только для нашего файла; чужие строки не трогаются.
+AA_PROFILE="/etc/apparmor.d/wg-quick"
+AA_LOCAL="/etc/apparmor.d/local/wg-quick"
+
+apparmor_allow_vpn_script() {
+    [[ -f "$AA_PROFILE" ]] || return 0
+    local rule="${VPN_SCRIPT} Ux,"
+    if ! grep -qE '^[[:space:]]*include if exists <local/wg-quick>' "$AA_PROFILE"; then
+        echo -e "${YELLOW}⚠️ На сервере есть профиль AppArmor для wg-quick, но без подключения local/wg-quick: разрешение для ${VPN_SCRIPT} добавить не могу.${NC}"
+        echo "   Если туннель не поднимется (Permission denied в journalctl -u ${WG_SVC}), пришлите вывод: grep -n include ${AA_PROFILE}"
+        return 0
+    fi
+    grep -qxF "$rule" "$AA_LOCAL" 2>/dev/null && return 0
+    mkdir -p "$(dirname "$AA_LOCAL")"
+    echo "$rule" >> "$AA_LOCAL"
+    if command -v apparmor_parser &>/dev/null && apparmor_parser -r "$AA_PROFILE" 2>/dev/null; then
+        echo -e "${GREEN}ℹ️ AppArmor (Ubuntu 26.04+): wg-quick разрешено запускать ${VPN_SCRIPT}.${NC}"
+    else
+        echo -e "${YELLOW}⚠️ Разрешение для ${VPN_SCRIPT} записано в ${AA_LOCAL}, но перезагрузить профиль не удалось. Выполните: apparmor_parser -r ${AA_PROFILE}${NC}"
+    fi
+}
+
+# Убирает только свою строку (при отвязке от VPN и удалении)
+apparmor_remove_vpn_script() {
+    local rule="${VPN_SCRIPT} Ux,"
+    grep -qxF "$rule" "$AA_LOCAL" 2>/dev/null || return 0
+    grep -vxF "$rule" "$AA_LOCAL" > "${AA_LOCAL}.tmp" && cat "${AA_LOCAL}.tmp" > "$AA_LOCAL"
+    rm -f "${AA_LOCAL}.tmp"
+    [[ -f "$AA_PROFILE" ]] && command -v apparmor_parser &>/dev/null && apparmor_parser -r "$AA_PROFILE" 2>/dev/null
+    return 0
+}
+
 # Скрипты маршрутизации и kill-switch (генерируются заново при каждом вызове)
 install_routing_helpers() {
     detect_port
@@ -410,6 +445,7 @@ exit 0
 VPNEOF
     sed -i "s/__TABLE__/${TABLE}/" "$VPN_SCRIPT"
     chmod 755 "$KS_SCRIPT" "$VPN_SCRIPT"
+    apparmor_allow_vpn_script
 
     cat > "$KS_UNIT" <<UNITEOF
 [Unit]
@@ -1157,6 +1193,7 @@ remove_routing_parts() {
     fi
     systemctl disable --now torrserver-killswitch 2>/dev/null
     rm -f "$KS_UNIT" "$DROPIN" "$KS_SCRIPT" "$VPN_SCRIPT"
+    apparmor_remove_vpn_script
     rmdir "$DROPIN_DIR" 2>/dev/null
 
     # Страховка: если правила остались (служба упала, скрипты уже были удалены)
