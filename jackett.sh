@@ -346,6 +346,7 @@ configure_basic() {
     echo "   Пароль панели:   задан"
     if [[ "$ext" == "true" ]]; then
         echo "   External access: включён, Allow CORS: включён."
+        echo "   (если потом включить HTTPS, ssl.sh выключит External access и закроет порт ${DEFAULT_PORT} снаружи: так и задумано)"
     else
         echo "   External access: выключен (вход снаружи только по HTTPS: $(https_url)), Allow CORS: включён."
     fi
@@ -365,6 +366,24 @@ show_summary() {
         echo "   Адрес:   http://${ip}:${port}"
     fi
     echo "   Конфиг:  $(cfg_file)"
+    # Итоговые настройки читаются заново: шаг HTTPS (ssl.sh) мог их изменить после настройки в начале установки
+    local cfg ext bind cors ufwp
+    cfg=$(cfg_file)
+    ext=$(jq -r '.AllowExternal' "$cfg" 2>/dev/null)
+    bind=$(jq -r '.LocalBindAddress // empty' "$cfg" 2>/dev/null)
+    cors=$(jq -r '.AllowCORS' "$cfg" 2>/dev/null)
+    if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -qE "^${port}(/tcp)?[[:space:]].*ALLOW"; then ufwp="открыт"; else ufwp="закрыт"; fi
+    echo
+    echo "   Итоговые настройки (после всех шагов установки):"
+    if [[ "$ext" == "true" ]]; then
+        echo "   External access: включён, Allow CORS: $([[ "$cors" == "true" ]] && echo включён || echo выключен)"
+    else
+        echo "   External access: выключен${bind:+ (Jackett слушает только ${bind})}, Allow CORS: $([[ "$cors" == "true" ]] && echo включён || echo выключен)"
+    fi
+    echo "   Порт ${port} в UFW: ${ufwp}"
+    if https_active && [[ "$ext" != "true" ]]; then
+        echo "   Снаружи Jackett доступен только по HTTPS; программы на самом сервере ходят на http://127.0.0.1:${port}."
+    fi
     echo
     echo "   Войдите с паролем, который вы только что задали, и добавьте трекеры (Add indexer)."
     echo "   Логины/пароли трекеров вводятся в панели, либо восстановите папку Indexers (пункт 3 → 1)."
