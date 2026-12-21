@@ -57,6 +57,7 @@ TRACKERS_FILE="/etc/qbittorrent-trackers.txt"
 QB_CERT_DIR="/etc/qbittorrent-cert"      # сертификат для HTTPS веб-интерфейса (создаёт ssl.sh)
 SSL_SCRIPT_URL="https://raw.githubusercontent.com/Joy096/server/refs/heads/main/ssl.sh"   # пункт 3 → 7 меню
 STATE_FILE="/etc/qbittorrent-vpn.state"
+CHROME_EXT_URL="https://github.com/Joy096/server/raw/refs/heads/main/chrome_torrent.zip"   # расширение для Chrome, пункт 7 (ссылка постоянная, файл заменяется)
 UPD_SCRIPT="/usr/local/sbin/qbittorrent-update.sh"   # автообновление qBittorrent: создаётся на сервере, запускается из cron
 UPD_LOG="/var/log/qbittorrent-update.log"
 UPD_LAST="/var/lib/qbittorrent-update.last"          # версия пакета, на которую обновлялись в последний раз (чтобы не повторять неудачное обновление каждую ночь)
@@ -3438,6 +3439,42 @@ qb_restart() {
     fi
 }
 
+# Пункт 7: расширение «Торрент на сервер» для Chrome (ставится на компьютер, на сервере ничего не меняет)
+chrome_ext_info() {
+    echo
+    nas_line
+    echo -e "${YELLOW}   Расширение для Chrome «Торрент на сервер»${NC}"
+    nas_line
+    echo "  Правая кнопка мыши по magnet-ссылке или торрент-файлу на любом сайте,"
+    echo "  и торрент сразу на сервере: с запуском или без, на роутер или «${NAS_SKIP_CAT}»."
+    echo
+    echo "  Скачать (откройте на компьютере):"
+    echo -e "  ${GREEN}${CHROME_EXT_URL}${NC}"
+    echo
+    echo -e "${YELLOW}  Установка${NC}"
+    echo "    1. Распакуйте архив в постоянное место, например в «Документы»."
+    echo "       Папку потом не удаляйте и не переносите: Chrome запускает расширение из неё."
+    echo -e "    2. Откройте в Chrome  ${GREEN}chrome://extensions${NC}  и справа вверху включите «Режим разработчика»."
+    echo "    3. Нажмите «Загрузить распакованное расширение» и выберите папку torrent-na-server."
+    echo "    4. Откроются настройки: введите адрес, логин и пароль qBittorrent (они ниже)."
+    echo "    5. Нажмите «Проверить и сохранить» и разрешите доступ к серверу."
+    echo
+    echo -e "${YELLOW}  Как пользоваться${NC}"
+    echo "    Правая кнопка мыши по ссылке → «Торрент на сервер» → нужный вариант."
+    echo
+    echo -e "${YELLOW}  Как обновить${NC}"
+    echo "    1. Скачайте архив по той же ссылке и распакуйте в ту же папку с заменой файлов."
+    echo "    2. На странице chrome://extensions нажмите у расширения круглую стрелку."
+    echo "       Адрес и пароль сохранятся."
+    echo
+    nas_note "Только для компьютера: в Chrome на телефоне расширения не работают."
+    nas_note "Пароль хранится в Chrome без шифрования: на чужой компьютер не ставьте."
+    if qb_installed; then
+        [[ "$(web_scheme)" == "https" ]] || nas_note "HTTPS выключен: пароль пойдёт по сети открытым текстом. Включить: пункт 3 → 7."
+        show_address
+    fi
+}
+
 install_menu() {
     local c
     while true; do
@@ -3540,8 +3577,9 @@ while true; do
     echo "4. Проверка безопасности"
     echo "5. Удаление (вернуть систему к состоянию до установки)"
     echo "6. Отправка на NAS (FRITZ!Box, FTPS): готовые торренты на флешку в роутере"
+    echo "7. Расширение для Chrome: добавлять торренты правой кнопкой мыши"
     echo "0. Выход"
-    read -rp "Выберите действие [0-6]: " choice || exit 0
+    read -rp "Выберите действие [0-7]: " choice || exit 0
 
     case $choice in
         1) install_menu ;;
@@ -3550,6 +3588,7 @@ while true; do
         4) safety_menu ;;
         5) uninstall_menu ;;
         6) nas_menu ;;
+        7) chrome_ext_info ;;
         0) echo "Выход."; exit 0 ;;
         *) echo -e "${RED}Неверный пункт меню.${NC}" ;;
     esac
