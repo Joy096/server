@@ -596,16 +596,70 @@ cache_cleanup_remove() {
     rm -f "$CACHE_TMPFILES"
 }
 
-# Применяет профиль к settings.json (служба TorrServer в это время должна быть остановлена)
+# После применения профиля: правило очистки кэша при загрузке и удаление прежней папки кэша в /tmp
+profile_applied_cleanup() {
+    cache_cleanup_enable
+    # прежний кэш в /tmp (на Ubuntu 26.04 это оперативная память) больше не нужен
+    [[ -d "$CACHE_OLD_DIR" ]] && rm -rf "$CACHE_OLD_DIR"
+}
+
+# Файл settings.json TorrServer создаёт сам при первом запуске, но не всегда сразу. Если его ещё нет: запускаем службу
+# и ждём файл до 30 секунд, потом останавливаем (как и требует apply_profile_settings). Код 0, если файл появился.
+wait_settings_file() {
+    [[ -f "$SETTINGS_FILE" ]] && return 0
+    local i
+    systemctl start "$TS_SVC" 2>/dev/null
+    for i in $(seq 1 30); do
+        [[ -f "$SETTINGS_FILE" ]] && break
+        sleep 1
+    done
+    systemctl stop "$TS_SVC" 2>/dev/null
+    [[ -f "$SETTINGS_FILE" ]]
+}
+
+# Запасной путь, если файла настроек нет (TorrServer хранит настройки в config.db): применяем профиль через
+# веб-интерфейс TorrServer на этом же сервере (POST /settings: action get, затем set). Если включена защита логином и паролем,
+# TorrServer ответит 401: тогда просто просим выбрать профиль позже (пункт 3 → 4).
+apply_profile_via_api() {
+    local profile="$1" url i code cur merged body
+    detect_port
+    url="http://127.0.0.1:${WEB_PORT}"
+    systemctl start "$TS_SVC" 2>/dev/null
+    for i in $(seq 1 30); do
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "${url}/echo" 2>/dev/null)
+        [[ "$code" == "200" ]] && break
+        sleep 1
+    done
+    cur=$(mktemp); merged=$(mktemp); body=$(mktemp)
+    code=$(curl -s -o "$cur" -w '%{http_code}' --max-time 10 -X POST -H 'Content-Type: application/json' \
+        -d '{"action":"get"}' "${url}/settings" 2>/dev/null)
+    if [[ "$code" == "200" ]] && jq --arg path "$CACHE_DIR" "$(build_jq_filter "" "$profile")" "$cur" > "$merged" 2>/dev/null \
+        && jq -c '{action:"set",sets:.}' "$merged" > "$body" 2>/dev/null; then
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -H 'Content-Type: application/json' \
+            --data-binary @"$body" "${url}/settings" 2>/dev/null)
+    elif [[ "$code" == "200" ]]; then
+        code="ошибка jq"
+    fi
+    rm -f "$cur" "$merged" "$body"
+    if [[ "$code" == "200" ]]; then
+        echo -e "${GREEN}✅ Профиль '${profile}' применён.${NC}"
+        profile_applied_cleanup
+        return 0
+    fi
+    echo -e "${YELLOW}⚠️ Профиль '${profile}' сам применить не получилось (TorrServer ответил: ${code}).${NC}"
+    echo "   Выберите профиль позже: пункт 3 → 4, либо задайте кэш вручную в веб-интерфейсе (Настройки → Основные)."
+    return 1
+}
+
+# Применяет профиль (служба TorrServer в это время должна быть остановлена): к settings.json, а если файла нет, через веб-интерфейс
 apply_profile_settings() {
     local profile="$1" owner
     owner=$(stat -c '%U:%G' "$TS_DIR" 2>/dev/null || echo "root:root")
 
-    if [[ ! -f "$SETTINGS_FILE" ]]; then
-        echo -e "${YELLOW}⚠️ Файл ${SETTINGS_FILE} ещё не создан, настройки профиля не применены. После первого запуска TorrServer выполните пункт 2 → 2 (или 3 → 4).${NC}"
-        return 1
+    if ! wait_settings_file; then
+        apply_profile_via_api "$profile"
+        return $?
     fi
-
 
     # В новых версиях TorrServer файл плоский; если встретится секция BitTorr - учитываем и её
     local prefix="" filter tmp_file
@@ -618,9 +672,7 @@ apply_profile_settings() {
         chown "$owner" "$SETTINGS_FILE"
         chmod 644 "$SETTINGS_FILE"
         echo -e "${GREEN}✅ Профиль '${profile}' применён к settings.json.${NC}"
-        cache_cleanup_enable
-        # прежний кэш в /tmp (на Ubuntu 26.04 это оперативная память) больше не нужен
-        [[ -d "$CACHE_OLD_DIR" ]] && rm -rf "$CACHE_OLD_DIR"
+        profile_applied_cleanup
     else
         rm -f "$tmp_file"
         echo -e "${RED}❌ Не удалось изменить settings.json (ошибка jq). Файл не тронут.${NC}"
@@ -828,6 +880,21 @@ ask_autoupdate() {
 }
 
 # ---------------------------------------------------------------- УСТАНОВКА
+
+# Вопрос в конце полной установки: сразу настроить HTTPS (через ssl.sh, как пункт 3 → 5)
+ask_https() {
+    detect_ssl_port
+    [[ -n "$SSL_PORT" ]] && return 0
+    local a
+    echo -e "\n${YELLOW}=== HTTPS для веб-интерфейса ===${NC}"
+    echo "Нужен домен, который указывает на этот сервер, и открытый порт 8091/tcp в Oracle Cloud (Security List / NSG)."
+    read -rp "Настроить HTTPS сейчас? [Y/n, Enter = Y (да)]: " a
+    if [[ "$a" == "n" || "$a" == "N" ]]; then
+        echo "Пропущено. Настроить позже: пункт 3 → 5."
+    else
+        run_ssl_script
+    fi
+}
 
 setup_vpn() {
     echo -e "\n${YELLOW}=== [1/2] Установка и настройка WireGuard VPN ===${NC}"
@@ -1640,7 +1707,7 @@ install_menu() {
         echo "0. Назад"
         read -rp "Выберите [0-2]: " c || return
         case "$c" in
-            1) setup_vpn && setup_torrserver; check_safety ;;
+            1) setup_vpn && setup_torrserver && ask_https; check_safety ;;
             2) setup_torrserver_only ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
