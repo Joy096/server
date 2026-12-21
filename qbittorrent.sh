@@ -1837,6 +1837,16 @@ def tg_send(c, text):
         return False
 
 
+def saved_text(c, t):
+    folder = c["dir"].strip("/")
+    lines = ["✅ Сохранено на флешке роутера", "", "📦 " + t["name"], "",
+             "💾 %s · 📄 файлов: %d" % (human_size(t.get("_size", 0)), t.get("_files", 0))]
+    if folder:   # файлы в корне флешки: папку не показываем
+        lines.append("📁 Папка: " + folder)
+    lines.append("🗑 С сервера удалено" if c.get("delete", True) else "🖥 Копия осталась на сервере")
+    return "\n".join(lines)
+
+
 def tg_alert(c, st, kind, text):
     """Сообщение о проблеме - один раз, пока проблема та же."""
     if st.get("tg_alert") == kind:
@@ -2255,9 +2265,7 @@ def run(force=False, signaled=False):
                     log("✅ «%s» отправлен на роутер, торрент и файлы удалены с сервера." % t["name"])
                 else:
                     log("✅ «%s» отправлен на роутер (копия на сервере оставлена)." % t["name"])
-                tg_send(c, "✅ Сохранено на флешке роутера:\n%s\n\n%s · файлов: %d · папка %s\n%s" % (
-                    t["name"], human_size(t.get("_size", 0)), t.get("_files", 0), c["dir"] or "/",
-                    "С сервера удалено." if c.get("delete", True) else "Копия на сервере оставлена."))
+                tg_send(c, saved_text(c, t))
             except (urllib.error.URLError, OSError) as e:
                 log("⚠️ «%s» отправлен, но qBittorrent не принял команду (%s)." % (t["name"], e))
                 errors += 1
