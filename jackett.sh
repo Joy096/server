@@ -11,6 +11,7 @@
 #    - HTTPS включает скрипт ssl.sh (пункт 1 или 2): Jackett сам HTTPS не умеет, поэтому ssl.sh ставит перед ним
 #      nginx (порт 9118) и закрывает обычный HTTP снаружи; этот скрипт такой режим понимает и не ломает;
 #      пункт 2 → 6 меню скачивает ssl.sh и запускает его, после выхода из него вы возвращаетесь сюда;
+#      последним шагом полной установки скрипт сам предлагает включить HTTPS (Enter = да, n = позже);
 #    - ставит FlareSolverr или Byparr (в Docker, только на localhost) для трекеров с защитой Cloudflare
 #      и подключает его к Jackett (лечит ошибку "Challenge detected but FlareSolverr is not configured");
 #      при нехватке памяти предлагает создать swap-файл;
@@ -256,6 +257,7 @@ install_jackett() {
     fi
     install_flaresolverr auto || echo -e "${YELLOW}FlareSolverr не установлен. Повторить можно позже: пункт 4 → 1.${NC}"
     fix_rutor_lampa || echo -e "${YELLOW}«${RL_NAME}» не добавлен. Повторить можно позже: пункт 3 → 3.${NC}"
+    offer_https
     show_summary
 }
 
@@ -1428,6 +1430,27 @@ run_ssl_script() {
         echo -e "${GREEN}HTTPS для Jackett включён: $(https_url)${NC}"
         echo "   В Oracle Cloud (Security List / NSG) порт HTTPS должен быть открыт, а порт Jackett ${DEFAULT_PORT}/tcp можно закрыть."
     fi
+}
+
+# Последний шаг установки: предлагает сразу включить HTTPS (откроется ssl.sh, там нужен ваш домен).
+# Любой ответ, кроме n, открывает ssl.sh; ошибка или отказ установку не прерывают.
+offer_https() {
+    local a
+    if https_active; then
+        echo -e "\n${GREEN}HTTPS уже включён: $(https_url)${NC}"
+        return 0
+    fi
+    echo -e "\n${YELLOW}🔒 [HTTPS] Последний шаг: включить HTTPS для Jackett${NC}"
+    echo "Понадобится ваш домен: сертификат выпускается скриптом ssl.sh (он откроется прямо отсюда)."
+    read -rp "Включить HTTPS сейчас? [Y/n, Enter = Y (да, открыть ssl.sh)]: " a || a="n"
+    case "$a" in
+        n|N) echo "Пропускаю. Включить позже: пункт 2 → 6."; return 0 ;;
+    esac
+    run_ssl_script || true
+    if ! https_active; then
+        echo -e "${YELLOW}HTTPS пока не включён. Повторить можно в любой момент: пункт 2 → 6.${NC}"
+    fi
+    return 0
 }
 
 # ---------------------------------------------------------------- МЕНЮ
