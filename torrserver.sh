@@ -618,12 +618,20 @@ wait_settings_file() {
 }
 
 # Запасной путь, если файла настроек нет (TorrServer хранит настройки в config.db): применяем профиль через
-# веб-интерфейс TorrServer на этом же сервере (POST /settings: action get, затем set). Если включена защита логином и паролем,
-# TorrServer ответит 401: тогда просто просим выбрать профиль позже (пункт 3 → 4).
+# веб-интерфейс TorrServer на этом же сервере (POST /settings: action get, затем set). Если включена защита логином и паролем
+# (её включает официальный установщик: файл accs.db), логин и пароль берутся из accs.db и передаются curl через временный файл
+# (не видны в списке процессов и нигде не сохраняются).
 apply_profile_via_api() {
-    local profile="$1" url i code cur merged body
+    local profile="$1" url i code cur merged body auth
+    local auth_opt=()
     detect_port
     url="http://127.0.0.1:${WEB_PORT}"
+    auth=$(mktemp)
+    chmod 600 "$auth"
+    if [[ -f "${TS_DIR}/accs.db" ]]; then
+        jq -r 'to_entries[0] | "user = \"" + .key + ":" + .value + "\""' "${TS_DIR}/accs.db" > "$auth" 2>/dev/null \
+            && [[ -s "$auth" ]] && auth_opt=(-K "$auth")
+    fi
     systemctl start "$TS_SVC" 2>/dev/null
     for i in $(seq 1 30); do
         code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "${url}/echo" 2>/dev/null)
@@ -632,15 +640,15 @@ apply_profile_via_api() {
     done
     cur=$(mktemp); merged=$(mktemp); body=$(mktemp)
     code=$(curl -s -o "$cur" -w '%{http_code}' --max-time 10 -X POST -H 'Content-Type: application/json' \
-        -d '{"action":"get"}' "${url}/settings" 2>/dev/null)
+        "${auth_opt[@]}" -d '{"action":"get"}' "${url}/settings" 2>/dev/null)
     if [[ "$code" == "200" ]] && jq --arg path "$CACHE_DIR" "$(build_jq_filter "" "$profile")" "$cur" > "$merged" 2>/dev/null \
         && jq -c '{action:"set",sets:.}' "$merged" > "$body" 2>/dev/null; then
         code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -H 'Content-Type: application/json' \
-            --data-binary @"$body" "${url}/settings" 2>/dev/null)
+            "${auth_opt[@]}" --data-binary @"$body" "${url}/settings" 2>/dev/null)
     elif [[ "$code" == "200" ]]; then
         code="ошибка jq"
     fi
-    rm -f "$cur" "$merged" "$body"
+    rm -f "$cur" "$merged" "$body" "$auth"
     if [[ "$code" == "200" ]]; then
         echo -e "${GREEN}✅ Профиль '${profile}' применён.${NC}"
         profile_applied_cleanup
