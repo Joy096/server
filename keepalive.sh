@@ -62,15 +62,17 @@ detect_mode() {  # печатает mem или cpu
     case "$(uname -m)" in aarch64|arm64) echo mem ;; *) echo cpu ;; esac
 }
 
-describe_server() {
+server_label() {  # тип сервера одной строкой (для шапки и для describe_server)
     local shape arch
     shape=$(oracle_shape); arch=$(uname -m)
     if [[ "$(detect_mode)" == "mem" ]]; then
-        echo "Сервер: ARM (Ampere)${shape:+, $shape}; процессор ${arch}"
+        echo "ARM (Ampere)${shape:+, $shape}; процессор ${arch}"
     else
-        echo "Сервер: AMD (Micro)${shape:+, $shape}; процессор ${arch}"
+        echo "AMD (Micro)${shape:+, $shape}; процессор ${arch}"
     fi
 }
+
+describe_server() { echo "Сервер: $(server_label)"; }
 
 
 install_daemon() {
@@ -468,6 +470,106 @@ do_uninstall() {
     echo -e "${GREEN}✅ Готово. Память освобождена.${NC}"
 }
 
+# ---------------------------------------------------------------- ШАПКА МЕНЮ
+
+ka_installed() { [[ -f "$UNIT" || -x "$DAEMON" ]]; }
+
+# Читает status.json службы в переменные ST_*. Код 1, если данных нет.
+status_read() {
+    local out
+    ST_MODE=""; ST_AGE=0
+    [[ -f "$STATUS" ]] && command -v python3 >/dev/null 2>&1 || return 1
+    out=$(python3 - "$STATUS" 2>/dev/null <<'PYH'
+import json, sys, time
+d = json.load(open(sys.argv[1]))
+la = time.strftime("%F %T", time.localtime(d["last_analysis"])) if d.get("last_analysis") else "-"
+f = [d["mode"], int(time.time() - d["ts"]), d["total_mb"], d["held_mb"], d["others_mb"],
+     int(d["mem_target_pct"]), d["cpu_busy_pct"], d["cpu_nat_pct"], int(d["cpu_target_pct"]),
+     d["blocks"], d["block_min"], "1" if d["burning"] else "0", la]
+print("\t".join(str(x) for x in f))
+PYH
+)
+    [[ -n "$out" ]] || return 1
+    IFS=$'\t' read -r ST_MODE ST_AGE ST_TOTAL ST_HELD ST_OTHERS ST_MEM_TGT ST_BUSY ST_NAT ST_CPU_TGT ST_BLOCKS ST_BLOCK_MIN ST_BURN ST_ANALYSIS <<< "$out"
+    [[ -n "$ST_MODE" ]]
+}
+
+# Шапка: состояние службы и защиты и подсказка, что делать дальше
+print_home() {
+    local svc mode_txt now_txt an_txt hint state en mode have=0 tgt occ
+    local inst=0 active=0
+    ka_installed && inst=1
+    state=$(systemctl is-active "$SVC" 2>/dev/null)
+    en=$(systemctl is-enabled "$SVC" 2>/dev/null)
+    [[ "$state" == "active" ]] && active=1
+    (( inst )) && status_read && have=1
+    mode="$ST_MODE"; [[ -z "$mode" ]] && mode=$(detect_mode)
+
+    if (( ! inst )); then
+        svc="${YELLOW}не установлена${NC}"
+    elif (( active )); then
+        svc="${GREEN}работает${NC} (автозапуск: $([[ "$en" == "enabled" ]] && echo включён || echo выключен))"
+    else
+        svc="${RED}остановлена${NC} (автозапуск: $([[ "$en" == "enabled" ]] && echo включён || echo выключен))"
+    fi
+
+    mode_txt="-"
+    if (( inst )); then
+        case "$mode" in
+            cpu)
+                tgt=$( (( have )) && echo "$ST_CPU_TGT" || conf_value CPU_TARGET_PCT )
+                mode_txt="ЦП (цель: выше 20% около ${tgt:-10}% времени)" ;;
+            mem)
+                tgt=$( (( have )) && echo "$ST_MEM_TGT" || conf_value MEM_TARGET_PCT )
+                mode_txt="память (цель: общая занятость около ${tgt:-30}%)" ;;
+            *)  mode_txt="память + ЦП" ;;
+        esac
+    fi
+
+    now_txt="-"; an_txt="-"
+    if (( inst && active )); then
+        if (( ! have )); then
+            now_txt="${YELLOW}данных пока нет${NC}"
+        elif (( ST_AGE >= 180 )); then
+            now_txt="${YELLOW}данные устарели на $((ST_AGE / 60)) мин (служба не работает?)${NC}"
+        else
+            now_txt=""
+            if [[ "$ST_MODE" == "mem" || "$ST_MODE" == "both" ]]; then
+                occ=0
+                (( ST_TOTAL > 0 )) && occ=$(( (ST_OTHERS + ST_HELD) * 100 / ST_TOTAL ))
+                now_txt="занято ${occ}% памяти (ваши программы ${ST_OTHERS} МБ, скрипт ${ST_HELD} МБ; порог Oracle 20%)"
+            fi
+            if [[ "$ST_MODE" == "cpu" || "$ST_MODE" == "both" ]]; then
+                now_txt="${now_txt:+$now_txt; }ЦП ${ST_BUSY}%, всплеск идёт: $([[ "$ST_BURN" == "1" ]] && echo да || echo нет), всплесков в сутки: ${ST_BLOCKS} (по ${ST_BLOCK_MIN} мин)"
+            fi
+        fi
+        (( have )) && [[ "$ST_ANALYSIS" != "-" ]] && an_txt="${ST_ANALYSIS} (раз в сутки)"
+    fi
+
+    if (( ! inst )); then
+        hint="пункт 1 (установка)."
+    elif (( ! active )); then
+        hint="служба остановлена: пункт 4 (запустить)."
+    elif (( ! have )); then
+        hint="служба только что запущена: подождите минуту и откройте пункт 2 (статус)."
+    elif (( ST_AGE >= 180 )); then
+        hint="данные устарели: посмотрите журнал в пункте 2, при необходимости переустановите (пункт 1)."
+    else
+        hint="всё работает: подробности в пункте 2, процент меняется в пункте 5."
+    fi
+
+    echo -e "\n${YELLOW}==================================================${NC}"
+    echo -e "${YELLOW}   Keepalive: защита от отключения за простой (Oracle)${NC}"
+    echo -e "${YELLOW}==================================================${NC}"
+    echo -e "Сервер:         $(server_label)"
+    echo -e "Служба:         ${svc}"
+    echo -e "Режим:          ${mode_txt}"
+    echo -e "Сейчас:         ${now_txt}"
+    echo -e "Анализ:         ${an_txt}"
+    echo -e "Следующий шаг:  ${hint}"
+    echo -e "${YELLOW}==================================================${NC}"
+}
+
 # ---------------------------------------------------------------- ЗАПУСК ИЗ server_setup.sh
 # `keepalive.sh --install`: только установка (с теми же вопросами, Enter = значение по умолчанию), без меню.
 if [[ "$1" == "--install" ]]; then
@@ -478,8 +580,7 @@ fi
 # ---------------------------------------------------------------- МЕНЮ
 
 while true; do
-    echo -e "\n${YELLOW}===== Keepalive: защита Always Free сервера Oracle от отключения =====${NC}"
-    describe_server
+    print_home
     echo "1. Установить / переустановить (с анализом сервера)"
     echo "2. Статус"
     echo "3. Остановить"
@@ -487,7 +588,7 @@ while true; do
     echo "5. Настройки (целевой процент)"
     echo "6. Удалить"
     echo "0. Выход"
-    read -rp "Пункт: " c || exit 0
+    read -rp "Выберите действие [0-6]: " c || exit 0
     case "$c" in
         1) do_install ;;
         2) show_status ;;
