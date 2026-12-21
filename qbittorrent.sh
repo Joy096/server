@@ -1808,6 +1808,15 @@ def load_conf():
 DOWN_ALERT_AFTER = 3600   # о недоступном роутере пишем, только если он недоступен дольше часа
 
 
+def human_time(sec):
+    sec = int(round(sec))
+    if sec < 60:
+        return "%d с" % max(sec, 1)
+    if sec < 3600:
+        return "%d мин %d с" % (sec // 60, sec % 60)
+    return "%d ч %d мин" % (sec // 3600, sec % 3600 // 60)
+
+
 def human_size(n):
     for unit, k in (("ГБ", 1 << 30), ("МБ", 1 << 20), ("КБ", 1 << 10)):
         if n >= k:
@@ -2136,13 +2145,21 @@ def send_torrent(conn, c, t):
         return False
     total = sum(os.path.getsize(p) for p, _ in files)
     t["_size"], t["_files"] = total, len(files)
-    log("Отправляю «%s»: файлов %d, %.1f МБ." % (t["name"], len(files), total / 1048576))
+    log("Отправляю «%s»: файлов %d, %s." % (t["name"], len(files), human_size(total)))
     base_dir = c["dir"].rstrip("/")
-    for local, rel in files:
+    start, sent, sent_size = time.time(), 0, 0
+    for i, (local, rel) in enumerate(files):
         rdir = base_dir + "/" + os.path.dirname(rel) if os.path.dirname(rel) else (base_dir or "/")
-        r = upload_file(conn, local, rdir, os.path.basename(rel))
-        if r == "загружен":
-            log("  %s: загружен." % rel)
+        try:
+            if upload_file(conn, local, rdir, os.path.basename(rel)) == "загружен":
+                sent += 1
+                sent_size += os.path.getsize(local)
+        except Exception:
+            log("  Готово файлов: %d из %d, остановка на файле: %s" % (i, len(files), rel))
+            raise
+    skip = len(files) - sent
+    log("  Загружено файлов: %d, %s за %s%s." % (sent, human_size(sent_size), human_time(time.time() - start),
+        ", уже были на роутере: %d" % skip if skip else ""))
     return True
 
 
@@ -3042,7 +3059,14 @@ nas_setup_qb() {
 
 # Настройки прежней версии (отправлялась категория nas): переводим при входе в меню, без вопросов
 nas_upgrade() {
-    nas_configured && [[ -z "$(nas_get skip_category)" ]] || return 0
+    nas_configured || return 0
+    # Файл отправщика на сервере отличается от того, что в этом скрипте: ставим новый (настройки не меняются)
+    local tmp
+    if [[ -f "$NAS_SCRIPT" ]] && tmp=$(mktemp "${NAS_SCRIPT}.XXXXXX"); then
+        write_nas_sender "$tmp"
+        if cmp -s "$tmp" "$NAS_SCRIPT"; then rm -f "$tmp"; else mv -f "$tmp" "$NAS_SCRIPT"; echo -e "\n${GREEN}✅ Программа отправки на NAS обновлена.${NC}"; fi
+    fi
+    [[ -z "$(nas_get skip_category)" ]] || return 0
     systemctl is-active --quiet "$QB_SVC" || return 0
     echo -e "\nОбновляю настройки отправки на NAS до новой версии..."
     write_nas_sender "$NAS_SCRIPT"
