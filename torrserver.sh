@@ -894,6 +894,7 @@ ask_https() {
     read -rp "Настроить HTTPS сейчас? [Y/n, Enter = Y (да)]: " a
     if [[ "$a" == "n" || "$a" == "N" ]]; then
         echo "Пропущено. Настроить позже: пункт 3 → 5."
+        [[ "$(http_port_state)" == "closed" ]] && echo "Пока HTTPS нет, веб-интерфейс снаружи недоступен. Открыть порт ${WEB_PORT}: пункт 3 → 9."
     else
         run_ssl_script
     fi
@@ -1061,14 +1062,89 @@ install_torrserver_core() {
 
     detect_port
 
-    if command -v ufw &>/dev/null; then
-        # Запоминаем порт, только если такого правила в UFW ещё не было
-        if ! ufw show added 2>/dev/null | grep -qE "allow ${WEB_PORT}/tcp"; then
-            UFW_PORT_ADDED="$WEB_PORT"
-            save_state
-        fi
-        ufw allow "${WEB_PORT}"/tcp
+    # Порт HTTP снаружи закрыт по умолчанию: заходить по HTTPS (пункт 3 → 5), открыть вручную: пункт 3 → 9
+    http_port_close >/dev/null
+}
+
+# ---------------------------------------------------------------- ПОРТ HTTP (8090) СНАРУЖИ
+# TorrServer слушает его всегда (на нём работают проверки самого скрипта), а доступ из интернета решает UFW.
+
+# Печатает: open (открыт), closed (закрыт), noufw (UFW не установлен или выключен, порт не защищён)
+http_port_state() {
+    local st
+    st=$(LC_ALL=C ufw status 2>/dev/null)
+    if ! grep -q "^Status: active" <<<"$st"; then
+        echo noufw
+    elif grep -qE "^${WEB_PORT}(/tcp)?( \(v6\))?[[:space:]]+ALLOW( IN)?[[:space:]]+Anywhere" <<<"$st"; then
+        echo open
+    else
+        echo closed
     fi
+}
+
+http_port_open() {
+    ufw allow "${WEB_PORT}/tcp" >/dev/null || return 1
+    UFW_PORT_ADDED="$WEB_PORT"
+    save_state
+}
+
+http_port_close() {
+    command -v ufw &>/dev/null || return 1
+    ufw --force delete allow "${WEB_PORT}/tcp" >/dev/null 2>&1
+    ufw --force delete allow "${WEB_PORT}" >/dev/null 2>&1
+    UFW_PORT_ADDED=""
+    save_state
+    [[ "$(http_port_state)" == "closed" ]]
+}
+
+# Сообщение в конце установки
+print_port_note() {
+    if [[ "$(http_port_state)" == "closed" ]]; then
+        echo -e "${GREEN}🔒 Порт ${WEB_PORT} (HTTP) закрыт для интернета.${NC} Веб-интерфейс открывается по HTTPS: включить его можно в пункте 3 → 5."
+        echo "   Если HTTPS не работает, порт ${WEB_PORT} можно временно открыть: пункт 3 → 9."
+    else
+        echo -e "${YELLOW}⚠️ Порт ${WEB_PORT} (HTTP) закрыть не получилось: UFW (файрвол) выключен.${NC}"
+        echo "   Файрвол включает скрипт server_setup.sh (базовая настройка сервера)."
+    fi
+    echo -e "${YELLOW}В консоли Oracle Cloud (Security List / NSG) для HTTPS должен быть открыт порт 8091/tcp.${NC}"
+}
+
+# Пункт 3 → 9
+toggle_http_port() {
+    ts_need_installed || return
+    detect_port
+    detect_ssl_port
+    local a host
+    case "$(http_port_state)" in
+        noufw)
+            echo -e "${YELLOW}UFW (файрвол) не установлен или выключен: порт ${WEB_PORT} он сейчас не закрывает.${NC}"
+            echo "Файрвол включает скрипт server_setup.sh (базовая настройка сервера)."
+            ;;
+        open)
+            if [[ -z "$SSL_PORT" ]]; then
+                echo -e "${YELLOW}HTTPS выключен. Если закрыть порт ${WEB_PORT}, веб-интерфейс и приложения (Lampa и другие) не смогут подключиться к TorrServer.${NC}"
+                read -rp "Всё равно закрыть? [y/N, Enter = N (нет)]: " a
+                [[ "$a" == "y" || "$a" == "Y" ]] || { echo "Порт оставлен открытым."; return; }
+            fi
+            if http_port_close; then
+                echo -e "${GREEN}🔒 Порт ${WEB_PORT} закрыт для интернета.${NC}"
+                [[ -n "$SSL_PORT" ]] && echo "   В приложениях (Lampa и другие) адрес TorrServer должен быть с https:// и портом ${SSL_PORT}."
+            else
+                echo -e "${RED}❌ Порт ${WEB_PORT} закрыть не удалось. Посмотрите правила: sudo ufw status${NC}"
+            fi
+            ;;
+        closed)
+            if http_port_open; then
+                host=$(cat "${CERT_DIR}/domain" 2>/dev/null)
+                [[ -z "$host" ]] && host=$(get_ip)
+                echo -e "${GREEN}🔓 Порт ${WEB_PORT} открыт.${NC} Адрес: http://${host:-IP-сервера}:${WEB_PORT}"
+                echo "   Если страница не открывается, проверьте порт ${WEB_PORT}/tcp в консоли Oracle Cloud (Security List / NSG)."
+                echo -e "${YELLOW}   По http:// логин и пароль передаются без шифрования. Когда закончите, закройте порт: пункт 3 → 9.${NC}"
+            else
+                echo -e "${RED}❌ Порт ${WEB_PORT} открыть не удалось (ошибка UFW).${NC}"
+            fi
+            ;;
+    esac
 }
 
 # Подсказка в конце установки: кнопка VLC в веб-интерфейсе на Windows сама не работает
@@ -1089,7 +1165,7 @@ setup_torrserver() {
     choose_profile
     fix_torrserver_binding
     echo -e "${GREEN}✅ TorrServer запущен на порту ${WEB_PORT}!${NC}"
-    echo -e "${YELLOW}Не забудьте открыть порт ${WEB_PORT}/tcp в Security List / NSG в консоли Oracle Cloud.${NC}"
+    print_port_note
     ask_autoupdate
     print_vlc_note
 }
@@ -1110,7 +1186,7 @@ setup_torrserver_only() {
     apply_profile_standalone
 
     echo -e "${GREEN}✅ TorrServer запущен на порту ${WEB_PORT} (без VPN).${NC}"
-    echo -e "${YELLOW}Не забудьте открыть порт ${WEB_PORT}/tcp в Security List / NSG в консоли Oracle Cloud.${NC}"
+    print_port_note
     ask_autoupdate
     print_vlc_note
 }
@@ -1655,7 +1731,7 @@ ts_installed() { systemctl cat "${TS_SVC}.service" &>/dev/null; }
 
 # Шапка: состояние TorrServer, VPN и HTTPS и подсказка, что делать дальше
 print_home() {
-    local ts vpn https hint tun prot dom au
+    local ts vpn https hint tun prot dom au port pstate
     detect_port
     detect_ssl_port
     if ! ts_installed; then
@@ -1680,6 +1756,16 @@ print_home() {
     else
         https="${YELLOW}выключен${NC} (включить: пункт 3 → 5)"
     fi
+    pstate=$(http_port_state)
+    if ! ts_installed; then
+        port="-"
+    elif [[ "$pstate" == "closed" ]]; then
+        port="${GREEN}закрыт для интернета${NC} (открыть: пункт 3 → 9)"
+    elif [[ "$pstate" == "open" ]]; then
+        port="${YELLOW}открыт для интернета${NC} (закрыть: пункт 3 → 9)"
+    else
+        port="${RED}не защищён: файрвол UFW выключен${NC}"
+    fi
     if ! ts_installed; then
         au="-"
     elif autoupdate_present; then
@@ -1695,6 +1781,8 @@ print_home() {
         hint="пункт 2 → 2 (включить защиту: TorrServer только через VPN)."
     elif ! wg show "$CONF_NAME" &>/dev/null; then
         hint="туннель не активен: пункт 4 (проверка безопасности)."
+    elif [[ -z "$SSL_PORT" && "$pstate" == "closed" ]]; then
+        hint="включить HTTPS: пункт 3 → 5 (без него веб-интерфейс снаружи недоступен)."
     else
         hint="всё настроено, проверить безопасность можно в пункте 4."
     fi
@@ -1704,6 +1792,7 @@ print_home() {
     echo -e "TorrServer:     ${ts}"
     echo -e "VPN:            ${vpn}"
     echo -e "HTTPS:          ${https}"
+    echo -e "Порт ${WEB_PORT}:      ${port}"
     echo -e "Автообновление: ${au}"
     echo -e "Следующий шаг:  ${hint}"
     echo -e "${YELLOW}==================================================${NC}"
@@ -1803,8 +1892,14 @@ torrserver_menu() {
         else
             echo "8. Установить ffprobe (данные о видео: дорожки, субтитры, кодеки; TorrServer перезапустится)"
         fi
+        detect_port
+        case "$(http_port_state)" in
+            open)   echo "9. Закрыть порт ${WEB_PORT} (HTTP) для интернета (сейчас: открыт)" ;;
+            closed) echo "9. Открыть порт ${WEB_PORT} (HTTP) для интернета (сейчас: закрыт; нужен, если сломался HTTPS)" ;;
+            *)      echo "9. Порт ${WEB_PORT} (HTTP): файрвол UFW выключен, порт не защищён" ;;
+        esac
         echo "0. Назад"
-        read -rp "Выберите [0-8]: " c || return
+        read -rp "Выберите [0-9]: " c || return
         case "$c" in
             1) if systemctl is-active --quiet "$TS_SVC"; then ts_stop; else ts_start; fi ;;
             2) ts_restart ;;
@@ -1814,6 +1909,7 @@ torrserver_menu() {
             6) run_update_now ;;
             7) if autoupdate_present; then disable_autoupdate; else enable_autoupdate; fi ;;
             8) add_ffprobe ;;
+            9) toggle_http_port ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
         esac

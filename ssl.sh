@@ -1004,7 +1004,7 @@ remove_torrserver_https() {
         ts_set_ssl_opts "${ts_conf}" ""
         [[ -x "${ts_ks}" ]] && "${ts_ks}" up >/dev/null 2>&1
         (( was )) && systemctl restart torrserver >/dev/null 2>&1
-        LOGI "HTTPS в TorrServer выключен, веб-интерфейс снова работает по http://."
+        LOGI "HTTPS в TorrServer выключен, веб-интерфейс снова работает по http://. Если порт закрыт снаружи, откройте его: torrserver.sh, пункт 3 → 9."
     fi
     uport=$(cat "${ts_cert_dir}/ufw_port" 2>/dev/null)
     if [[ -n "${uport}" ]] && command -v ufw >/dev/null 2>&1; then
