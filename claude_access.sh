@@ -293,7 +293,8 @@ write_sudo() {
 
 # ---------------------------------------------------------------- ПУНКТЫ МЕНЮ
 
-# ---- Инструкция: шаги 1-5. Команды печатаются с начала строки, чтобы их было удобно копировать
+# ---- Инструкция: шаги 1-5. Команды печатаются с начала строки, чтобы их было удобно копировать.
+# Команды для Windows обёрнуты в powershell -Command "..." без знака $: так они работают и в PowerShell, и в «Командной строке»
 step() { echo -e "\n${YELLOW}━━━ Шаг $1 из 5. $2 ━━━${NC}"; }
 cmd()  { echo; echo -e "${CYAN}$(sed 's/\\/\\\\/g' <<< "$1")${NC}"; echo; }
 
@@ -309,8 +310,8 @@ ask_os() {
 step_key() {
     step 1 "Создать ключ"
     if [[ "$PC" == "win" ]]; then
-        echo "На компьютере нажмите Пуск, наберите PowerShell и откройте его. Вставьте команду:"
-        cmd 'mkdir -Force "$HOME\.ssh" | Out-Null; ssh-keygen -t ed25519 -C claude-view -f "$HOME\.ssh\claude_view"'
+        echo "На компьютере откройте Терминал (PowerShell или Командная строка) и вставьте команду:"
+        cmd 'powershell -NoProfile -Command "cd ~; mkdir -Force .ssh | Out-Null; ssh-keygen -t ed25519 -C claude-view -f .ssh/claude_view"'
     else
         echo "На компьютере откройте Терминал и вставьте команду:"
         cmd 'mkdir -p ~/.ssh; ssh-keygen -t ed25519 -C claude-view -f ~/.ssh/claude_view'
@@ -318,7 +319,7 @@ step_key() {
     echo "  • спросит passphrase: два раза нажмите Enter;"
     echo "  • спросит Overwrite: ключ уже есть, ответьте n, он подойдёт."
     echo "Теперь покажите открытый ключ:"
-    if [[ "$PC" == "win" ]]; then cmd 'cat "$HOME\.ssh\claude_view.pub"'; else cmd 'cat ~/.ssh/claude_view.pub'; fi
+    if [[ "$PC" == "win" ]]; then cmd 'powershell -NoProfile -Command "cat ~/.ssh/claude_view.pub"'; else cmd 'cat ~/.ssh/claude_view.pub'; fi
     echo "Появится одна строка, она начинается с ssh-ed25519. Скопируйте её целиком."
     echo -e "${YELLOW}Файл claude_view без .pub секретный: никому его не отправляйте.${NC}"
 }
@@ -330,7 +331,7 @@ steps_connect() {
     step 2 "Записать адрес сервера"
     echo "В том же окне на компьютере (один раз; если делали раньше и адрес сервера тот же, пропустите):"
     if [[ "$PC" == "win" ]]; then
-        cmd "Add-Content \"\$HOME\\.ssh\\config\" \"\`nHost ${name}\`n  HostName ${ip}\`n  Port ${port:-22}\`n  User ${CV_USER}\`n  IdentityFile ~/.ssh/claude_view\`n  IdentitiesOnly yes\""
+        cmd "powershell -NoProfile -Command \"Add-Content ~/.ssh/config ('','Host ${name}','  HostName ${ip}','  Port ${port:-22}','  User ${CV_USER}','  IdentityFile ~/.ssh/claude_view','  IdentitiesOnly yes')\""
     else
         cmd "printf '\\nHost ${name}\\n  HostName ${ip}\\n  Port ${port:-22}\\n  User ${CV_USER}\\n  IdentityFile ~/.ssh/claude_view\\n  IdentitiesOnly yes\\n' >> ~/.ssh/config"
     fi
@@ -343,17 +344,22 @@ steps_connect() {
     echo "  • Could not resolve hostname: повторите шаг 2;"
     echo "  • Connection timed out: проверьте адрес и порт в шаге 2."
 
-    step 4 "Открыть Claude Code на этом компьютере"
-    echo "Скачайте папку со скриптами (если её ещё нет; нужен Git: git-scm.com):"
-    cmd 'git clone https://github.com/Joy096/server.git "$HOME/server"'
-    echo "Откройте приложение Claude (claude.com/download), в нём Claude Code, и выберите"
-    echo "папку server на этом компьютере (не облако). Напишите ему:"
-    cmd "Посмотри сервер: ssh ${name} help. Проверь, всё ли работает."
-    echo "Команды ssh ${name} можно разрешать: изменить на сервере они ничего не могут."
+    step 4 "Подключить компьютер к чату"
+    echo "Создайте на компьютере пустую папку для Claude:"
+    if [[ "$PC" == "win" ]]; then cmd 'powershell -NoProfile -Command "mkdir -Force ~/claude-server"'; else cmd 'mkdir -p ~/claude-server'; fi
+    echo "В приложении Claude на этом компьютере: Settings → Claude Code → Remote Control."
+    echo "Включите его и добавьте папку claude-server. Приложение не закрывайте."
+    echo "Напишите в чат, где вы работаете с Claude:"
+    cmd "Готово, подключайся к папке claude-server и посмотри сервер: ssh ${name} help"
+    echo "Придёт запрос на подключение: проверьте имя компьютера и папку, затем разрешите."
+    echo -e "${YELLOW}Ограничение «только просмотр» действует на сервере, а не на компьютере:${NC}"
+    echo "разрешайте команды ssh ${name}, остальные сначала читайте."
 
-    step 5 "С телефона (по желанию)"
-    echo "В приложении Claude на компьютере: Settings → Claude Code → Remote Control, включите."
-    echo "Сессия появится в приложении Claude на телефоне. Компьютер должен быть включён."
+    step 5 "Если папку добавить нельзя или чат её не видит"
+    echo "Начните в приложении новый чат Claude Code прямо на компьютере: вместо облака выберите"
+    echo "Local и папку claude-server. Напишите ему:"
+    cmd "Посмотри сервер: ssh ${name} help. Проверь, всё ли работает."
+    echo "Чтобы он знал ваши скрипты, добавьте: описания лежат в github.com/Joy096/server, начни с CLAUDE.md."
     echo -e "\n${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo "Выключить доступ: пункт 4. Удалить: пункт 5. Эта инструкция ещё раз: пункт 6."
 }
