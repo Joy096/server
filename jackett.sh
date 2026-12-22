@@ -12,9 +12,11 @@
 #      nginx (порт 9118) и закрывает обычный HTTP снаружи; этот скрипт такой режим понимает и не ломает;
 #      пункт 2 → 6 меню скачивает ssl.sh и запускает его, после выхода из него вы возвращаетесь сюда;
 #      последним шагом полной установки скрипт сам предлагает включить HTTPS (Enter = да, n = позже);
-#    - ставит FlareSolverr или Byparr (в Docker, только на localhost) для трекеров с защитой Cloudflare
+#    - ставит Byparr (или FlareSolverr, на выбор; в Docker, только на localhost) для трекеров с защитой Cloudflare
 #      и подключает его к Jackett (лечит ошибку "Challenge detected but FlareSolverr is not configured");
 #      при нехватке памяти предлагает создать swap-файл;
+#    - каждую ночь обновляет Byparr/FlareSolverr (таймер jackett-solver-update); если новая версия хуже, возвращает
+#      прежнюю (включено всегда, итог виден в пункте 4 → 3);
 #    - сохраняет и восстанавливает папку Indexers;
 #    - добавляет индексер «RuTor (Lampa)»: у rutor нет категорий, и Lampa (она ищет по категориям Фильмы/Сериалы)
 #      не видит его раздач; свой вариант описания rutor даёт им категории (добавляется при установке);
@@ -49,7 +51,7 @@ FS_CONTAINER=""     # 1, если контейнер FlareSolverr создал �
 FS_IMAGE_NEW=""     # 1, если образ FlareSolverr скачал скрипт (его не было в Docker до этого)
 PKGS_ADDED=""       # пакеты, которых не было до установки
 UFW_RULE=""         # правило UFW, добавленное скриптом (например "allow 9117/tcp")
-FS_ENGINE=""        # flaresolverr | byparr (пусто = flaresolverr)
+FS_ENGINE=""        # flaresolverr | byparr (пусто = ещё не выбран, тогда byparr)
 SWAP_CREATED=""     # путь к swap-файлу, который создал скрипт (пусто, если swap создан не им)
 
 WARMUP_OFF=""       # 1, если фоновую проверку трекеров выключили в меню (тогда переустановка её не включает)
@@ -258,7 +260,7 @@ install_jackett() {
     else
         open_port "$(get_port)"
     fi
-    install_flaresolverr auto || echo -e "${YELLOW}FlareSolverr не установлен. Повторить можно позже: пункт 4 → 1.${NC}"
+    install_flaresolverr auto || echo -e "${YELLOW}${FS_LABEL} не установлен. Повторить можно позже: пункт 4 → 1.${NC}"
     fix_rutor_lampa || echo -e "${YELLOW}«${RL_NAME}» не добавлен. Повторить можно, запустив установку (пункт 1) ещё раз: настройки Jackett сохранятся.${NC}"
     offer_https
     if [[ -n "$WARMUP_OFF" ]]; then
@@ -742,19 +744,28 @@ warmup_disable() {
 
 FS_PORT=8191
 FS_URL="http://127.0.0.1:${FS_PORT}"
-SWAP_NEEDED_MB=2800
-# Обход Cloudflare: FlareSolverr (Chrome) или Byparr (замена с тем же API, браузер Camoufox).
+# Сколько Jackett ждёт обходчик (мс; по умолчанию в Jackett 55000). Больше не нужно: весь запрос Jackett обрывает через 100 с.
+FS_MAX_TIMEOUT=90000
+SWAP_NEEDED_MB=2000
+# Обход Cloudflare: Byparr (браузер Camoufox, по умолчанию) или FlareSolverr (Chrome), API у них одинаковый.
 # Работает один из них: оба слушают один порт 8191.
 set_engine() {
     case "$1" in
-        byparr)
-            FS_ENGINE="byparr"; FS_LABEL="Byparr"; FS_NAME="byparr"
-            FS_IMAGE="ghcr.io/thephaseless/byparr:latest"; SWAP_NEEDED_MB=2000 ;;
-        *)
+        flaresolverr)
             FS_ENGINE="flaresolverr"; FS_LABEL="FlareSolverr"; FS_NAME="flaresolverr"
-            FS_IMAGE="ghcr.io/flaresolverr/flaresolverr:latest"; SWAP_NEEDED_MB=2800 ;;
+            FS_IMAGE="ghcr.io/flaresolverr/flaresolverr:latest"; SWAP_NEEDED_MB=2800
+            FS_RUN_EXTRA=(-e LOG_LEVEL=info) ;;
+        *)
+            FS_ENGINE="byparr"; FS_LABEL="Byparr"; FS_NAME="byparr"
+            FS_IMAGE="ghcr.io/thephaseless/byparr:latest"; SWAP_NEEDED_MB=2000
+            FS_RUN_EXTRA=(--shm-size=512m) ;;
     esac
 }
+# Движок не записан, но контейнер flaresolverr уже есть (старая версия скрипта или поставлен вручную): работаем с ним
+if [[ -z "$FS_ENGINE" ]] && command -v docker &>/dev/null \
+        && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx flaresolverr; then
+    FS_ENGINE="flaresolverr"
+fi
 set_engine "$FS_ENGINE"
 
 # Движок ответил и готов к работе
@@ -770,12 +781,14 @@ fs_container_exists() {
     command -v docker &>/dev/null && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$FS_NAME"
 }
 
-# Прописывает (или очищает, если передана пустая строка) адрес FlareSolverr в настройках Jackett
+# Прописывает (или очищает, если передана пустая строка) адрес обходчика в настройках Jackett.
+# Вместе с адресом поднимает лимит ожидания до FS_MAX_TIMEOUT (если уже стоит больше, не трогает).
 set_jackett_flaresolverr() {
     local url="$1"
     [[ -f "$(cfg_file)" ]] || { echo -e "${YELLOW}Конфиг Jackett не найден, адрес ${FS_LABEL} не прописан.${NC}"; return 1; }
     systemctl stop "$SVC" 2>/dev/null
-    edit_config --arg u "$url" '.FlareSolverrUrl=$u'
+    edit_config --arg u "$url" --argjson t "$FS_MAX_TIMEOUT" \
+        '.FlareSolverrUrl=$u | if $u != "" and (.FlareSolverrMaxTimeout // 0) < $t then .FlareSolverrMaxTimeout=$t else . end'
     local rc=$?
     systemctl start "$SVC" 2>/dev/null
     return $rc
@@ -846,8 +859,8 @@ remove_swap() {
     return 0
 }
 
-# Анализ сервера: показывает ресурсы и выбирает рекомендуемый движок (решение остаётся за пользователем).
-REC_ENGINE="flaresolverr"
+# Анализ сервера: показывает ресурсы и рекомендацию (решение остаётся за пользователем).
+# Рекомендуем всегда Byparr: 22.12.2026 на Ampere он прошёл проверку RuTracker и Kinozal за 20 с, а FlareSolverr 3.5.2 не смог и за 90.
 analyze_system() {
     local ram swap cpu arch free_mb
     ram=$(ram_mb); swap=$(swap_mb); cpu=$(nproc 2>/dev/null || echo 1); arch=$(uname -m)
@@ -858,36 +871,26 @@ analyze_system() {
     echo "  Память:    RAM ${ram} МБ + swap ${swap} МБ"
     echo "  Диск:      свободно ${free_mb:-?} МБ"
 
-    local why
-    if (( ram < 1500 )); then
-        REC_ENGINE="byparr"
-        why="RAM меньше 1.5 ГБ: FlareSolverr (Chrome) на такой памяти часто падает, Byparr легче по памяти"
-    else
-        REC_ENGINE="flaresolverr"
-        why="памяти достаточно, FlareSolverr проверен временем и надёжнее совместим с Jackett"
-    fi
-    echo -e "  ${GREEN}Рекомендую: $([[ "$REC_ENGINE" == "byparr" ]] && echo Byparr || echo FlareSolverr)${NC} (${why})."
+    echo -e "  ${GREEN}Рекомендую: Byparr${NC} (проходит проверку Cloudflare у RuTracker и Kinozal, где FlareSolverr не справился, и легче по памяти)."
 
     (( ram + swap < 2000 )) && echo -e "  ${YELLOW}⚠ RAM + swap меньше 2 ГБ: без swap браузер будет падать (скрипт предложит создать его).${NC}"
-    (( cpu < 2 )) && echo -e "  ${YELLOW}⚠ Слабый процессор (${cpu} ядро): проверка Cloudflare может занимать больше 60 секунд, а это лимит Jackett.${NC}"
-    echo "    Если будет таймаут «HttpClient.Timeout of 60 seconds», это ограничение сервера, а не выбранного движка."
+    (( cpu < 2 )) && echo -e "  ${YELLOW}⚠ Слабый процессор (${cpu} ядро): проверка Cloudflare может не уложиться в $((FS_MAX_TIMEOUT / 1000)) секунд, которые ждёт Jackett.${NC}"
     [[ -n "$free_mb" ]] && (( free_mb < 4000 )) && echo -e "  ${YELLOW}⚠ Свободно меньше 4 ГБ: образ (около 1 ГБ) и swap могут не поместиться.${NC}"
     return 0
 }
 
 # Выбор движка. При смене старый контейнер (если его создал скрипт) удаляется.
 choose_engine() {
-    local cur="" c def mark1="" mark2=""
+    local cur="" c def="byparr"
     analyze_system
     fs_container_exists && cur="$FS_LABEL"
 
-    # По умолчанию: уже установленный движок, иначе рекомендованный
-    if [[ -n "$cur" ]]; then def="$FS_ENGINE"; else def="$REC_ENGINE"; fi
-    [[ "$REC_ENGINE" == "flaresolverr" ]] && mark1=" (рекомендую)" || mark2=" (рекомендую)"
+    # По умолчанию: уже установленный движок, иначе Byparr
+    [[ -n "$cur" ]] && def="$FS_ENGINE"
 
     echo -e "\nЧто использовать для обхода Cloudflare?${cur:+ (сейчас стоит: ${cur})}"
-    echo "1. FlareSolverr${mark1}: классический вариант (Chrome), нужно ~1.5-2 ГБ памяти"
-    echo "2. Byparr${mark2}: замена FlareSolverr с тем же API (браузер Camoufox), легче по памяти, но проект моложе"
+    echo "1. FlareSolverr: классический вариант (Chrome), нужно ~1.5-2 ГБ памяти"
+    echo "2. Byparr (рекомендую): замена FlareSolverr с тем же API (браузер Camoufox), легче по памяти"
     read -rp "Выберите [1-2, Enter = $([[ "$def" == "byparr" ]] && echo 2 || echo 1)]: " c
     case "$c" in
         1) c="flaresolverr" ;;
@@ -913,7 +916,11 @@ install_flaresolverr() {
     local mode="$1"
     installed || { echo -e "${RED}Jackett не установлен.${NC}"; return 1; }
     echo -e "\n${YELLOW}🛡️ [CLOUDFLARE] Обход защиты Cloudflare для трекеров${NC}"
-    [[ "$mode" == "auto" ]] || choose_engine
+    if [[ "$mode" != "auto" ]]; then
+        choose_engine
+    elif ! fs_container_exists; then
+        set_engine byparr      # при установке без вопросов ставим рекомендованный
+    fi
 
     local pre_exists=0 swap_before="$SWAP_CREATED"
     fs_container_exists && pre_exists=1
@@ -956,16 +963,22 @@ install_flaresolverr() {
             echo -e "${RED}Не удалось скачать образ.${NC}"
             return 1
         fi
-        fs_container_exists && docker rm -f "$FS_NAME" &>/dev/null
-        local run_extra=(-e LOG_LEVEL=info)
-        [[ "$FS_ENGINE" == "byparr" ]] && run_extra=(--shm-size=512m)
+        local old_img
+        old_img=$(docker inspect -f '{{.Image}}' "$FS_NAME" 2>/dev/null)
+        docker rm -f "$FS_NAME" "${FS_NAME}-old" &>/dev/null
         if ! docker run -d --name "$FS_NAME" --restart unless-stopped \
-                -p "127.0.0.1:${FS_PORT}:${FS_PORT}" "${run_extra[@]}" "$FS_IMAGE" >/dev/null; then
+                -p "127.0.0.1:${FS_PORT}:${FS_PORT}" "${FS_RUN_EXTRA[@]}" "$FS_IMAGE" >/dev/null; then
             echo -e "${RED}Не удалось запустить контейнер.${NC}"
             return 1
         fi
         FS_CONTAINER=1
         save_state
+        # Образ прежней версии больше не нужен (около 1 ГБ на диске)
+        if [[ -n "$FS_IMAGE_NEW" && -n "$old_img" && "$old_img" != "$(docker inspect -f '{{.Image}}' "$FS_NAME" 2>/dev/null)" ]]; then
+            docker rmi "$old_img" &>/dev/null
+        fi
+        rm -f "${FSU_DIR:?}/bad"
+        fsu_enable && echo -e "${GREEN}✅ Автообновление ${FS_LABEL} включено: каждую ночь, с откатом, если новая версия хуже.${NC}"
     fi
 
     # Контейнер уже был (и мог падать из-за нехватки памяти), а swap только что создан: перезапускаем
@@ -994,20 +1007,177 @@ install_flaresolverr() {
         echo "   Jackett после перезапуска может открыться не сразу (до минуты)."
         echo "   Затем в панели повторите добавление/обновление трекера."
         if [[ "$FS_ENGINE" == "byparr" ]]; then
-            echo "   Byparr моложе FlareSolverr: если Jackett пишет «The cookies provided by FlareSolverr are not valid»"
-            echo "   или трекер не добавляется, вернитесь на FlareSolverr (пункт 4 → 1, там выбор 1)."
+            echo "   Если Jackett пишет «The cookies provided by FlareSolverr are not valid»"
+            echo "   или трекер не добавляется, попробуйте FlareSolverr (пункт 4 → 1, там выбор 1)."
         fi
     else
-        echo -e "${YELLOW}В настройках Jackett (внизу страницы) впишите вручную: FlareSolverr API URL = ${FS_URL} (поле называется так же и для Byparr)${NC}"
+        echo -e "${YELLOW}В настройках Jackett (внизу страницы) впишите вручную: FlareSolverr API URL = ${FS_URL}, FlareSolverr Max Timeout (ms) = ${FS_MAX_TIMEOUT} (поля называются так же и для Byparr)${NC}"
     fi
 }
 
-remove_flaresolverr() {
-    if command -v docker &>/dev/null && fs_container_exists; then
-        docker rm -f "$FS_NAME" &>/dev/null
+# ---- Автообновление обходчика
+# Cloudflare часто меняет проверку, поэтому каждую ночь смотрим, не вышла ли новая версия образа. Если вышла: прежний контейнер
+# не удаляется, а откладывается (<имя>-old), новый проверяется на RuTracker. Не справился, а прежний справлялся: возвращаем прежний.
+FSU_BIN="/usr/local/bin/jackett-solver-update"
+FSU_SVC="/etc/systemd/system/jackett-solver-update.service"
+FSU_TIMER="/etc/systemd/system/jackett-solver-update.timer"
+FSU_DIR="/var/lib/jackett-solver-update"     # last - итог последней проверки, updated - дата обновления, bad - неудачный образ
+
+fsu_active() { [[ -f "$FSU_TIMER" ]] && systemctl is-active --quiet jackett-solver-update.timer; }
+
+# Включает автообновление или обновляет его код на сервере. Вызывается при установке обходчика и при каждом запуске
+# этого скрипта, поэтому пункта меню нет; если всё уже на месте, ничего не делает.
+fsu_enable() {
+    [[ -n "$FS_CONTAINER" ]] && fs_container_exists || return 1      # чужой контейнер не обновляем
+    local tmp
+    tmp=$(mktemp) || return 1
+    mkdir -p "$FSU_DIR"
+    {
+        echo '#!/bin/bash'
+        echo '# Создан jackett.sh: обновление обходчика Cloudflare с проверкой и откатом'
+        printf 'NAME=%q\nLABEL=%q\nIMAGE=%q\nPORT=%q\nDIR=%q\nRM_OLD=%q\n' "$FS_NAME" "$FS_LABEL" "$FS_IMAGE" "$FS_PORT" "$FSU_DIR" "$FS_IMAGE_NEW"
+        printf 'RUN_EXTRA=('; printf '%q ' "${FS_RUN_EXTRA[@]}"; echo ')'
+        cat <<'FSU'
+OLD="${NAME}-old"
+TEST_URL='https://rutracker.org/forum/tracker.php?nm=1080p'
+
+finish() { echo "$1"; echo "$(date '+%d.%m.%Y %H:%M'): $1" > "${DIR}/last"; exit 0; }
+exists() { docker inspect "$1" &>/dev/null; }
+image_of() { docker inspect -f '{{.Image}}' "$1" 2>/dev/null; }
+
+# Обходчик запустился и отвечает (до 3 минут)
+ready() {
+    local i
+    for ((i = 1; i <= 60; i++)); do
+        if [[ "$NAME" == "byparr" ]]; then
+            [[ "$(curl -s -o /dev/null -L -w '%{http_code}' --max-time 3 "http://127.0.0.1:${PORT}/docs")" == "200" ]] && return 0
+        else
+            curl -s --max-time 3 "http://127.0.0.1:${PORT}/" | grep -qi 'ready' && return 0
+        fi
+        sleep 3
+    done
+    return 1
+}
+
+# Обходчик проходит проверку Cloudflare (до 3 попыток)
+solves() {
+    local i
+    for ((i = 1; i <= 3; i++)); do
+        curl -s --max-time 110 -X POST "http://127.0.0.1:${PORT}/v1" -H 'Content-Type: application/json' \
+            -d "{\"cmd\":\"request.get\",\"url\":\"${TEST_URL}\",\"maxTimeout\":90000}" \
+            | jq -e '.status == "ok"' &>/dev/null && return 0
+        (( i < 3 )) && sleep 30
+    done
+    return 1
+}
+
+# Возвращает отложенный контейнер
+restore_old() {
+    docker rm -f "$NAME" &>/dev/null
+    docker rename "$OLD" "$NAME" && docker start "$NAME" >/dev/null
+}
+
+docker info &>/dev/null || finish "Docker не отвечает, проверка пропущена"
+# Прошлое обновление прервалось (например, перезагрузкой): возвращаем прежнюю версию
+exists "$OLD" && { echo "Прошлое обновление не закончилось, возвращаю прежнюю версию"; restore_old; }
+exists "$NAME" || finish "Контейнер ${NAME} не найден"
+[[ "$(docker inspect -f '{{.State.Running}}' "$NAME")" == "true" ]] || finish "${LABEL} остановлен, проверка пропущена"
+
+free_mb=$(df -m --output=avail "$(docker info -f '{{.DockerRootDir}}')" 2>/dev/null | tail -n 1 | tr -d ' ')
+[[ -n "$free_mb" ]] && (( free_mb < 4000 )) && finish "Свободно ${free_mb} МБ на диске, нужно 4000: не обновляю"
+
+docker pull -q "$IMAGE" >/dev/null || finish "Не удалось проверить новую версию (нет связи с ghcr.io?)"
+cur=$(image_of "$NAME")
+new=$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)
+bad=$(cat "${DIR}/bad" 2>/dev/null)
+[[ -n "$new" && -n "$cur" ]] || finish "Не удалось определить версию образа"
+[[ "$new" == "$cur" ]] && finish "Новой версии нет"
+[[ "$new" == "$bad" ]] && finish "Последняя версия не подошла раньше, жду следующую"
+if [[ -n "$bad" ]]; then docker rmi "$bad" &>/dev/null; rm -f "${DIR:?}/bad"; fi
+
+echo "Вышла новая версия ${LABEL}, обновляю"
+old_ok=0; solves && old_ok=1
+docker stop "$NAME" >/dev/null
+docker rename "$NAME" "$OLD" || { docker start "$NAME" >/dev/null; finish "Не удалось отложить прежний контейнер, не обновляю"; }
+
+why=""
+if ! docker run -d --name "$NAME" --restart unless-stopped -p "127.0.0.1:${PORT}:${PORT}" "${RUN_EXTRA[@]}" "$IMAGE" >/dev/null; then
+    why="не запустилась"
+elif ! ready; then
+    why="не отвечает"
+elif ! solves && (( old_ok )); then
+    why="не проходит проверку Cloudflare"
+fi
+
+if [[ -n "$why" ]]; then
+    if restore_old; then
+        echo "$new" > "${DIR}/bad"
+        finish "Новая версия ${why}, возвращена прежняя"
     fi
-    if [[ -n "$FS_IMAGE_NEW" ]] && command -v docker &>/dev/null; then
-        docker rmi "$FS_IMAGE" &>/dev/null
+    finish "Новая версия ${why}, прежнюю вернуть не удалось: переустановите обходчик (jackett.sh, пункт 4 → 1)"
+fi
+
+docker rm -f "$OLD" &>/dev/null
+[[ -n "$RM_OLD" ]] && docker rmi "$cur" &>/dev/null
+date '+%d.%m.%Y %H:%M' > "${DIR}/updated"
+finish "${LABEL} обновлён"
+FSU
+    } > "$tmp"
+    if fsu_active && cmp -s "$tmp" "$FSU_BIN"; then rm -f "$tmp"; return 0; fi
+    # Заменяем файл целиком (mv), чтобы не испортить обновление, если оно идёт прямо сейчас
+    chmod 755 "$tmp"
+    mv -f "$tmp" "$FSU_BIN" || return 1
+    cat > "$FSU_SVC" <<EOF
+[Unit]
+Description=Jackett: обновление обходчика Cloudflare
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${FSU_BIN}
+SyslogIdentifier=jackett-solver-update
+TimeoutStartSec=60min
+Nice=10
+EOF
+    cat > "$FSU_TIMER" <<EOF
+[Unit]
+Description=Jackett: обновление обходчика Cloudflare каждую ночь
+
+[Timer]
+OnCalendar=*-*-* 04:10:00
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload
+    systemctl enable jackett-solver-update.timer &>/dev/null
+    if ! systemctl restart jackett-solver-update.timer; then
+        echo -e "${RED}Не удалось запустить таймер. Смотрите: systemctl status jackett-solver-update.timer${NC}"
+        return 1
+    fi
+}
+
+fsu_remove() {
+    systemctl disable --now jackett-solver-update.timer &>/dev/null
+    systemctl stop jackett-solver-update.service &>/dev/null
+    rm -f "${FSU_TIMER:?}" "${FSU_SVC:?}" "${FSU_BIN:?}"
+    rm -f "${FSU_DIR:?}/last" "${FSU_DIR:?}/updated" "${FSU_DIR:?}/bad"
+    rmdir "$FSU_DIR" 2>/dev/null
+    systemctl daemon-reload
+}
+
+remove_flaresolverr() {
+    local img=""
+    fsu_remove
+    if command -v docker &>/dev/null; then
+        img=$(docker inspect -f '{{.Image}}' "$FS_NAME" 2>/dev/null)
+        docker rm -f "$FS_NAME" "${FS_NAME}-old" &>/dev/null
+        if [[ -n "$FS_IMAGE_NEW" ]]; then
+            docker rmi "$FS_IMAGE" &>/dev/null
+            [[ -n "$img" ]] && docker rmi "$img" &>/dev/null     # после отката контейнер работает на прежнем образе
+        fi
     fi
     # Если в Jackett прописан наш адрес, очищаем его
     if [[ -f "$(cfg_file 2>/dev/null)" ]] && [[ "$(jq -r '.FlareSolverrUrl // empty' "$(cfg_file)" 2>/dev/null)" == "$FS_URL" ]]; then
@@ -1643,6 +1813,13 @@ fs_status() {
         echo "Адрес в Jackett: ${url:-не задан}"
     fi
     echo "Сервер:      RAM $(ram_mb) МБ, swap $(swap_mb) МБ"
+    if fsu_active; then
+        echo "Обновление:  автоматически, каждую ночь"
+        echo "             проверка:  $(cat "${FSU_DIR}/last" 2>/dev/null || echo 'ещё не было')"
+        [[ -s "${FSU_DIR}/updated" ]] && echo "             обновлён:  $(cat "${FSU_DIR}/updated")"
+    else
+        echo "Обновление:  автоматическое не включено (перезапустите этот скрипт)"
+    fi
 }
 
 # ---- Подменю
@@ -1716,7 +1893,7 @@ cloudflare_menu() {
             else
                 echo "2. Запустить ${FS_LABEL}"
             fi
-            echo "3. Статус обходчика (контейнер, ответ, память)"
+            echo "3. Статус обходчика (контейнер, ответ, память, обновление)"
             max=3
         else
             max=1
@@ -1724,7 +1901,7 @@ cloudflare_menu() {
         echo "0. Назад"
         read -rp "Выберите [0-${max}]: " c || return
         # Скрытые пункты 2 и 3 без установки не работают: считаются неверными
-        if (( ! have )) && [[ "$c" == "2" || "$c" == "3" ]]; then c="x"; fi
+        if (( ! have )) && [[ "$c" == [23] ]]; then c="x"; fi
         case "$c" in
             1) install_flaresolverr ;;
             2) if [[ "$running" == "true" ]]; then fs_stop; else fs_start; fi ;;
@@ -1734,6 +1911,8 @@ cloudflare_menu() {
         esac
     done
 }
+
+fsu_enable      # обходчик уже стоит (например, от прежней версии скрипта): автообновление включается само
 
 while true; do
     print_home
