@@ -1651,13 +1651,24 @@ remove_autoupdate() {
     rm -f "$UPD_SCRIPT" "$UPD_LOG" "$UPD_LAST" /var/lock/qbittorrent-update.lock
 }
 
-# Обновление прямо сейчас. Если автообновления на сервере нет (qBittorrent поставлен старой версией скрипта), заодно включает его
+disable_autoupdate() {
+    remove_autoupdate
+    echo -e "${GREEN}✅ Автообновление выключено. Обновить вручную: пункт 3 → 8. Включить снова: пункт 3 → 9.${NC}"
+}
+
+# Обновление прямо сейчас (файл создаётся временно, автообновление при этом не включается)
 run_update_now() {
     qb_need_installed || return
-    autoupdate_present || enable_autoupdate || return 1
+    command -v curl &>/dev/null || apt_install_tracked curl || return 1
     echo -e "\n${YELLOW}=== Обновление qBittorrent ===${NC}"
     echo "Проверяю, есть ли в репозитории Ubuntu новая версия. Если есть, qBittorrent на минуту перезапустится."
-    write_qb_updater "$UPD_SCRIPT" && bash "$UPD_SCRIPT"
+    local tmp
+    tmp=$(mktemp /tmp/qb-update.XXXXXX) || { echo -e "${RED}Не удалось создать временный файл.${NC}"; return 1; }
+    write_qb_updater "$tmp"
+    bash "$tmp"
+    rm -f "$tmp"
+    # Если автообновление не включали, журнал и служебные файлы не оставляем
+    autoupdate_present || rm -f "$UPD_LOG" /var/lock/qbittorrent-update.lock
 }
 
 # ---------------------------------------------------------------- ПЕРЕХОД В ssl.sh
@@ -3412,7 +3423,7 @@ print_home() {
     elif autoupdate_present; then
         au="${GREEN}включено${NC} (ежедневно в 2:40 по времени сервера)"
     else
-        au="${YELLOW}выключено${NC} (включится при обновлении: пункт 3 → 8)"
+        au="${YELLOW}выключено${NC} (включить: пункт 3 → 9)"
     fi
     if ! nas_present; then
         nas="${YELLOW}не настроена${NC} (настроить: пункт 6 → 1)"
@@ -3600,8 +3611,13 @@ qbit_menu() {
         echo "6. Сменить логин/пароль веб-интерфейса"
         echo "7. Сертификат HTTPS: перейти в скрипт ssl.sh (выпуск и установка)"
         echo "8. Обновить qBittorrent сейчас (проверить новую версию и установить)"
+        if autoupdate_present; then
+            echo "9. Выключить автообновление qBittorrent (сейчас: каждую ночь в 2:40 по времени сервера)"
+        else
+            echo "9. Включить автообновление qBittorrent (каждую ночь в 2:40 по времени сервера)"
+        fi
         echo "0. Назад"
-        read -rp "Выберите [0-8]: " c || return
+        read -rp "Выберите [0-9]: " c || return
         case "$c" in
             1) if systemctl is-active --quiet "$QB_SVC"; then qb_stop; else qb_start; fi ;;
             2) qb_restart ;;
@@ -3611,6 +3627,7 @@ qbit_menu() {
             6) change_password ;;
             7) run_ssl_script ;;
             8) run_update_now ;;
+            9) if autoupdate_present; then disable_autoupdate; else enable_autoupdate; fi ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
         esac
