@@ -14,7 +14,7 @@
 #    - доступ выключается (пункт 4) и удаляется полностью (пункт 5).
 # =====================================================================
 
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
 
 if [[ $EUID -ne 0 ]]; then
     echo -e "${RED}Запустите от root: sudo bash $0${NC}"
@@ -293,21 +293,80 @@ write_sudo() {
 
 # ---------------------------------------------------------------- ПУНКТЫ МЕНЮ
 
-show_connect() {
+# ---- Инструкция: шаги 1-5. Команды печатаются с начала строки, чтобы их было удобно копировать
+step() { echo -e "\n${YELLOW}━━━ Шаг $1 из 5. $2 ━━━${NC}"; }
+cmd()  { echo; echo -e "${CYAN}$(sed 's/\\/\\\\/g' <<< "$1")${NC}"; echo; }
+
+ask_os() {
+    local a
+    echo -e "\nКакой у вас компьютер?"
+    echo "1. Windows"
+    echo "2. Mac или Linux"
+    read -rp "Выберите [1-2, Enter = 1 (Windows)]: " a
+    [[ "$a" == "2" ]] && PC="unix" || PC="win"
+}
+
+step_key() {
+    step 1 "Создать ключ"
+    if [[ "$PC" == "win" ]]; then
+        echo "На компьютере нажмите Пуск, наберите PowerShell и откройте его. Вставьте команду:"
+        cmd 'mkdir -Force "$HOME\.ssh" | Out-Null; ssh-keygen -t ed25519 -C claude-view -f "$HOME\.ssh\claude_view"'
+    else
+        echo "На компьютере откройте Терминал и вставьте команду:"
+        cmd 'mkdir -p ~/.ssh; ssh-keygen -t ed25519 -C claude-view -f ~/.ssh/claude_view'
+    fi
+    echo "  • спросит passphrase: два раза нажмите Enter;"
+    echo "  • спросит Overwrite: ключ уже есть, ответьте n, он подойдёт."
+    echo "Теперь покажите открытый ключ:"
+    if [[ "$PC" == "win" ]]; then cmd 'cat "$HOME\.ssh\claude_view.pub"'; else cmd 'cat ~/.ssh/claude_view.pub'; fi
+    echo "Появится одна строка, она начинается с ssh-ed25519. Скопируйте её целиком."
+    echo -e "${YELLOW}Файл claude_view без .pub секретный: никому его не отправляйте.${NC}"
+}
+
+steps_connect() {
     local port ip name
     port=$(ssh_port); ip=$(get_ip); name="$(hostname -s)-view"
-    echo -e "\n${YELLOW}Что сделать на компьютере${NC}"
-    echo "1. Откройте файл .ssh/config в своей домашней папке (если его нет, создайте; имя именно config, без .txt) и добавьте:"
-    echo
-    echo "Host ${name}"
-    echo "    HostName ${ip}"
-    echo "    Port ${port:-22}"
-    echo "    User ${CV_USER}"
-    echo "    IdentityFile ~/.ssh/claude_view"
-    echo "    IdentitiesOnly yes"
-    echo
-    echo "2. Проверьте в терминале на компьютере:  ssh ${name} summary"
-    echo "3. Claude Code на этом компьютере скажите: «сервер смотри командой ssh ${name} help»."
+
+    step 2 "Записать адрес сервера"
+    echo "В том же окне на компьютере (один раз; если делали раньше и адрес сервера тот же, пропустите):"
+    if [[ "$PC" == "win" ]]; then
+        cmd "Add-Content \"\$HOME\\.ssh\\config\" \"\`nHost ${name}\`n  HostName ${ip}\`n  Port ${port:-22}\`n  User ${CV_USER}\`n  IdentityFile ~/.ssh/claude_view\`n  IdentitiesOnly yes\""
+    else
+        cmd "printf '\\nHost ${name}\\n  HostName ${ip}\\n  Port ${port:-22}\\n  User ${CV_USER}\\n  IdentityFile ~/.ssh/claude_view\\n  IdentitiesOnly yes\\n' >> ~/.ssh/config"
+    fi
+
+    step 3 "Проверить"
+    cmd "ssh ${name} summary"
+    echo "  • спросит Are you sure: ответьте yes;"
+    echo -e "  • ${GREEN}появилась сводка о сервере: доступ работает${NC};"
+    echo "  • Permission denied: в пункт 1 этого меню вставлен не тот ключ;"
+    echo "  • Could not resolve hostname: повторите шаг 2;"
+    echo "  • Connection timed out: проверьте адрес и порт в шаге 2."
+
+    step 4 "Открыть Claude Code на этом компьютере"
+    echo "Скачайте папку со скриптами (если её ещё нет; нужен Git: git-scm.com):"
+    cmd 'git clone https://github.com/Joy096/server.git "$HOME/server"'
+    echo "Откройте приложение Claude (claude.com/download), в нём Claude Code, и выберите"
+    echo "папку server на этом компьютере (не облако). Напишите ему:"
+    cmd "Посмотри сервер: ssh ${name} help. Проверь, всё ли работает."
+    echo "Команды ssh ${name} можно разрешать: изменить на сервере они ничего не могут."
+
+    step 5 "С телефона (по желанию)"
+    echo "В приложении Claude на компьютере: Settings → Claude Code → Remote Control, включите."
+    echo "Сессия появится в приложении Claude на телефоне. Компьютер должен быть включён."
+    echo -e "\n${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo "Выключить доступ: пункт 4. Удалить: пункт 5. Эта инструкция ещё раз: пункт 6."
+}
+
+show_guide() {
+    ask_os
+    step_key
+    if [[ -f "$CV_KEYS" ]]; then
+        echo -e "${GREEN}✅ Ключ на сервер уже добавлен.${NC} Сменить его: пункт 1."
+    else
+        echo "Затем выберите в этом меню пункт 1 и вставьте туда эту строку."
+    fi
+    steps_connect
 }
 
 setup_access() {
@@ -319,15 +378,9 @@ setup_access() {
         return 1
     fi
 
-    echo -e "\n${YELLOW}=== Ключ для Claude ===${NC}"
-    echo "Нужен ОТДЕЛЬНЫЙ ключ, не тот, которым вы сами заходите на сервер."
-    echo "На компьютере откройте терминал (в Windows: PowerShell) и выполните (на вопросы о пароле ключа нажмите Enter):"
+    ask_os
+    step_key
     echo
-    echo '  ssh-keygen -t ed25519 -C claude-view -f "$HOME/.ssh/claude_view"'
-    echo '  cat "$HOME/.ssh/claude_view.pub"'
-    echo
-    echo "Вторая команда покажет одну строку, она начинается с ssh-ed25519. Это открытый ключ, его можно копировать."
-    echo -e "${YELLOW}Файл claude_view без .pub секретный: никуда его не отправляйте.${NC}"
     read -rp "Вставьте строку сюда (Enter = отмена): " key
     [[ -n "$key" ]] || { echo "Отменено."; return 1; }
     if [[ "$key" == *"PRIVATE KEY"* ]]; then
@@ -369,7 +422,7 @@ setup_access() {
     if sshd -T -C user="$CV_USER",host=x,addr=127.0.0.1 2>/dev/null | grep -qiE '^(allowusers|allowgroups) '; then
         echo -e "${YELLOW}⚠ В настройках SSH есть список разрешённых (AllowUsers или AllowGroups): добавьте туда ${CV_USER}, иначе вход не сработает.${NC}"
     fi
-    show_connect
+    steps_connect
 }
 
 show_allowed() {
@@ -438,7 +491,7 @@ while true; do
     echo "3. Что Claude запрашивал"
     if installed && [[ ! -f "$CV_KEYS" ]]; then echo "4. Включить доступ"; else echo "4. Выключить доступ"; fi
     echo "5. Удалить доступ полностью"
-    echo "6. Как подключиться с компьютера"
+    echo "6. Инструкция: как подключить Claude"
     echo "0. Выход"
     read -rp "Выберите действие [0-6]: " choice || exit 0
     case "$choice" in
@@ -447,7 +500,7 @@ while true; do
         3) show_history ;;
         4) toggle_access ;;
         5) remove_access ;;
-        6) need_installed && show_connect ;;
+        6) show_guide ;;
         0) echo "Выход."; exit 0 ;;
         *) echo -e "${RED}Неверный пункт меню.${NC}" ;;
     esac
