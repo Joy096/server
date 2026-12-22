@@ -1431,10 +1431,15 @@ offer_https() {
 
 # Шапка: состояние Jackett, HTTPS (со ссылкой) и обходчика Cloudflare и подсказка, что делать дальше
 print_home() {
-    local jk https cf hint port cfg n pw
+    local jk https cf wu hint port cfg n pw
     if ! installed; then
-        jk="${YELLOW}не установлен${NC}"; https="-"; cf="-"
+        jk="${YELLOW}не установлен${NC}"; https="-"; cf="-"; wu="-"
     else
+        if warmup_active; then
+            wu="${GREEN}включена${NC} (трекеры, каждые 45 минут)"
+        else
+            wu="${YELLOW}выключена${NC} (включить: пункт 2 → 7)"
+        fi
         port=$(get_port); cfg=$(cfg_file)
         if systemctl is-active --quiet "$SVC"; then
             jk="${GREEN}работает${NC} (порт ${port})"
@@ -1493,6 +1498,7 @@ print_home() {
     echo -e "Jackett:        ${jk}"
     echo -e "HTTPS:          ${https}"
     echo -e "Cloudflare:     ${cf}"
+    echo -e "Фон. проверка:  ${wu}"
     echo -e "Следующий шаг:  ${hint}"
     echo -e "${YELLOW}==================================================${NC}"
 }
