@@ -27,6 +27,7 @@ ITEMS=(
     "VPN и доступ|Hysteria 2: VPN-сервер|hysteria.sh"
     "VPN и доступ|Outline VPN|outline_vpn.sh"
     "VPN и доступ|RustDesk: свой сервер удалённого доступа|rustdesk.sh"
+    "VPN и доступ|Claude Code: доступ к серверу только для просмотра|claude_access.sh"
     "Прочее|AdGuard Home: блокировка рекламы|adguard_home.sh"
     "Прочее|Minecraft Bedrock: игровые серверы|minecraft_bedrock.sh"
 )

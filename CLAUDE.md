@@ -18,6 +18,7 @@
 | `lampa.sh` | `lampa.md` | Lampa на сервере (сайт через nginx), уведомления Lampa в Telegram |
 | `adguard_home.sh` | `adguard_home.md` | AdGuard Home (snap), копия настроек на Google Drive |
 | `server_setup.sh` | `server_setup.md` | базовая настройка нового сервера, автообновление |
+| `claude_access.sh` | `claude_access.md` | доступ Claude Code к серверу по SSH только для просмотра (пользователь `claude-view`, одна команда `claude-view`) |
 | `main.sh` | `main.md` | общее меню, запускает любой скрипт репозитория по номеру (свежая версия с GitHub) |
 
 Прочие файлы в корне (`hysteria.sh`, `x-ui.sh`, `outline_vpn.sh`, `minecraft_bedrock.sh`, `aapanel_update.sh`, `tg_monitoring_group_bot.sh`, `usb_chromeos_*.sh`, `de_liku_bot/`, `tabletki.txt`) без описаний; без просьбы Vitalii их не трогать.
@@ -68,4 +69,4 @@ TorrServer и qBittorrent делят один туннель WireGuard и не �
 
 ## Доступ к серверам
 
-У Claude Code нет доступа к серверам Vitalii, пока он сам его не настроит. Если понадобится SSH, он решает, какой сервер, какой пользователь и какой ключ. Ключи и пароли в репозиторий не попадают, пароли и коды в чат не присылаются.
+У Claude Code нет доступа к серверам Vitalii, пока он сам его не настроит. Если понадобится SSH, он решает, какой сервер, какой пользователь и какой ключ. Для просмотра (журналы, службы, память) есть `claude_access.sh`: если он настроен, пользуйся только им, обычные ключи Vitalii не трогай. Ключи и пароли в репозиторий не попадают, пароли и коды в чат не присылаются.
