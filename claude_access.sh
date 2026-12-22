@@ -298,6 +298,14 @@ write_sudo() {
 step() { echo -e "\n${YELLOW}━━━ Шаг $1 из 5. $2 ━━━${NC}"; }
 cmd()  { echo; echo -e "${CYAN}$(sed 's/\\/\\\\/g' <<< "$1")${NC}"; echo; }
 
+# Пауза между шагами, чтобы инструкция не пролистывалась до конца. Возвращает 1, если выбрали выход в меню
+next_step() {
+    local a
+    echo
+    read -rp "Сделали? [Enter = следующий шаг, 0 = в меню]: " a || return 1
+    [[ "$a" != "0" ]]
+}
+
 ask_os() {
     local a
     echo -e "\nКакой у вас компьютер?"
@@ -335,6 +343,7 @@ steps_connect() {
     else
         cmd "printf '\\nHost ${name}\\n  HostName ${ip}\\n  Port ${port:-22}\\n  User ${CV_USER}\\n  IdentityFile ~/.ssh/claude_view\\n  IdentitiesOnly yes\\n' >> ~/.ssh/config"
     fi
+    next_step || return
 
     step 3 "Проверить"
     cmd "ssh ${name} summary"
@@ -343,6 +352,7 @@ steps_connect() {
     echo "  • Permission denied: в пункт 1 этого меню вставлен не тот ключ;"
     echo "  • Could not resolve hostname: повторите шаг 2;"
     echo "  • Connection timed out: проверьте адрес и порт в шаге 2."
+    next_step || return
 
     step 4 "Подключить компьютер к чату"
     echo "Создайте на компьютере пустую папку для Claude:"
@@ -354,6 +364,7 @@ steps_connect() {
     echo "Придёт запрос на подключение: проверьте имя компьютера и папку, затем разрешите."
     echo -e "${YELLOW}Ограничение «только просмотр» действует на сервере, а не на компьютере:${NC}"
     echo "разрешайте команды ssh ${name}, остальные сначала читайте."
+    next_step || return
 
     step 5 "Если папку добавить нельзя или чат её не видит"
     echo "Начните в приложении новый чат Claude Code прямо на компьютере: вместо облака выберите"
@@ -362,6 +373,7 @@ steps_connect() {
     echo "Чтобы он знал ваши скрипты, добавьте: описания лежат в github.com/Joy096/server, начни с CLAUDE.md."
     echo -e "\n${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo "Выключить доступ: пункт 4. Удалить: пункт 5. Эта инструкция ещё раз: пункт 6."
+    read -rp "[Enter = в меню]: " _
 }
 
 show_guide() {
@@ -372,6 +384,7 @@ show_guide() {
     else
         echo "Затем выберите в этом меню пункт 1 и вставьте туда эту строку."
     fi
+    next_step || return
     steps_connect
 }
 
