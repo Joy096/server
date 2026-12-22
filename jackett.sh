@@ -16,7 +16,7 @@
 #      и подключает его к Jackett (лечит ошибку "Challenge detected but FlareSolverr is not configured");
 #      при нехватке памяти предлагает создать swap-файл;
 #    - каждую ночь обновляет Byparr/FlareSolverr (таймер jackett-solver-update); если новая версия хуже, возвращает
-#      прежнюю (включено всегда, итог виден в пункте 4 → 3);
+#      прежнюю (включается само, выключить: пункт 4 → 4);
 #    - сохраняет и восстанавливает папку Indexers;
 #    - добавляет индексер «RuTor (Lampa)»: у rutor нет категорий, и Lampa (она ищет по категориям Фильмы/Сериалы)
 #      не видит его раздач; свой вариант описания rutor даёт им категории (добавляется при установке);
@@ -55,6 +55,7 @@ FS_ENGINE=""        # flaresolverr | byparr (пусто = ещё не выбра
 SWAP_CREATED=""     # путь к swap-файлу, который создал скрипт (пусто, если swap создан не им)
 
 WARMUP_OFF=""       # 1, если фоновую проверку трекеров выключили в меню (тогда переустановка её не включает)
+FSU_OFF=""          # 1, если автообновление обходчика выключили в меню (тогда скрипт сам его не включает)
 
 load_state() { [[ -f "$STATE_FILE" ]] && source "$STATE_FILE"; }
 save_state() {
@@ -68,6 +69,7 @@ save_state() {
         echo "SWAP_CREATED=$(printf '%q' "$SWAP_CREATED")"
         echo "FS_ENGINE=$(printf '%q' "$FS_ENGINE")"
         echo "WARMUP_OFF=$(printf '%q' "$WARMUP_OFF")"
+        echo "FSU_OFF=$(printf '%q' "$FSU_OFF")"
     } > "$STATE_FILE"
     chmod 600 "$STATE_FILE"
 }
@@ -978,7 +980,7 @@ install_flaresolverr() {
             docker rmi "$old_img" &>/dev/null
         fi
         rm -f "${FSU_DIR:?}/bad"
-        fsu_enable && echo -e "${GREEN}✅ Автообновление ${FS_LABEL} включено: каждую ночь, с откатом, если новая версия хуже.${NC}"
+        [[ -z "$FSU_OFF" ]] && fsu_enable && echo -e "${GREEN}✅ Автообновление ${FS_LABEL} включено: каждую ночь, с откатом, если новая версия хуже.${NC}"
     fi
 
     # Контейнер уже был (и мог падать из-за нехватки памяти), а swap только что создан: перезапускаем
@@ -1026,7 +1028,7 @@ FSU_DIR="/var/lib/jackett-solver-update"     # last - итог последне�
 fsu_active() { [[ -f "$FSU_TIMER" ]] && systemctl is-active --quiet jackett-solver-update.timer; }
 
 # Включает автообновление или обновляет его код на сервере. Вызывается при установке обходчика и при каждом запуске
-# этого скрипта, поэтому пункта меню нет; если всё уже на месте, ничего не делает.
+# этого скрипта (если не выключили в пункте 4 → 4); если всё уже на месте, ничего не делает.
 fsu_enable() {
     [[ -n "$FS_CONTAINER" ]] && fs_container_exists || return 1      # чужой контейнер не обновляем
     local tmp
@@ -1159,13 +1161,37 @@ EOF
     fi
 }
 
-fsu_remove() {
+fsu_stop() {
     systemctl disable --now jackett-solver-update.timer &>/dev/null
     systemctl stop jackett-solver-update.service &>/dev/null
     rm -f "${FSU_TIMER:?}" "${FSU_SVC:?}" "${FSU_BIN:?}"
+    systemctl daemon-reload
+}
+
+fsu_remove() {
+    fsu_stop
     rm -f "${FSU_DIR:?}/last" "${FSU_DIR:?}/updated" "${FSU_DIR:?}/bad"
     rmdir "$FSU_DIR" 2>/dev/null
-    systemctl daemon-reload
+}
+
+# Пункт 4 → 4: выключает автообновление или включает его снова
+fsu_toggle() {
+    fs_need_installed || return
+    if fsu_active; then
+        # Посреди обновления не выключаем: прежний контейнер отложен, его некому будет вернуть
+        if [[ "$(systemctl is-active jackett-solver-update.service 2>/dev/null)" == "activating" ]]; then
+            echo -e "${YELLOW}Прямо сейчас идёт проверка или обновление ${FS_LABEL}. Повторите через 10-15 минут.${NC}"
+            return
+        fi
+        fsu_stop     # папку с итогами оставляем: там записано, какая версия не подошла
+        FSU_OFF=1; save_state
+        echo -e "${GREEN}✅ Автообновление ${FS_LABEL} выключено.${NC} Обновить вручную: пункт 4 → 1."
+    elif [[ -z "$FS_CONTAINER" ]]; then
+        echo -e "${YELLOW}Контейнер ${FS_NAME} создан не этим скриптом: автообновление для него не включаю.${NC}"
+    elif fsu_enable; then
+        FSU_OFF=""; save_state
+        echo -e "${GREEN}✅ Автообновление ${FS_LABEL} включено: каждую ночь, с откатом, если новая версия хуже.${NC}"
+    fi
 }
 
 remove_flaresolverr() {
@@ -1476,6 +1502,7 @@ uninstall_jackett() {
     if (( d_fs )); then
         echo "→ удаляю ${FS_LABEL}..."
         remove_flaresolverr
+        FSU_OFF=""
     fi
     if (( d_tls )); then
         echo "→ удаляю HTTPS-прокси..."
@@ -1601,7 +1628,7 @@ offer_https() {
 
 # Шапка: состояние Jackett, HTTPS (со ссылкой) и обходчика Cloudflare и подсказка, что делать дальше
 print_home() {
-    local jk https cf wu hint port cfg n pw
+    local jk https cf wu au="-" hint port cfg n pw
     if ! installed; then
         jk="${YELLOW}не установлен${NC}"; https="-"; cf="-"; wu="-"
     else
@@ -1630,6 +1657,11 @@ print_home() {
                 cf="${GREEN}${FS_LABEL} работает${NC}"
             else
                 cf="${YELLOW}${FS_LABEL} остановлен${NC}"
+            fi
+            if fsu_active; then
+                au="${GREEN}включено${NC} (${FS_LABEL}, каждую ночь)"
+            else
+                au="${YELLOW}выключено${NC} (включить: пункт 4 → 4)"
             fi
         else
             cf="${YELLOW}не установлен${NC} (нужен для трекеров с защитой Cloudflare: пункт 4 → 1)"
@@ -1668,6 +1700,7 @@ print_home() {
     echo -e "Jackett:        ${jk}"
     echo -e "HTTPS:          ${https}"
     echo -e "Cloudflare:     ${cf}"
+    echo -e "Автообновление: ${au}"
     echo -e "Фон. проверка:  ${wu}"
     echo -e "Следующий шаг:  ${hint}"
     echo -e "${YELLOW}==================================================${NC}"
@@ -1818,7 +1851,7 @@ fs_status() {
         echo "             проверка:  $(cat "${FSU_DIR}/last" 2>/dev/null || echo 'ещё не было')"
         [[ -s "${FSU_DIR}/updated" ]] && echo "             обновлён:  $(cat "${FSU_DIR}/updated")"
     else
-        echo "Обновление:  автоматическое не включено (перезапустите этот скрипт)"
+        echo "Обновление:  автоматическое выключено (включить: пункт 4 → 4)"
     fi
 }
 
@@ -1880,7 +1913,7 @@ cloudflare_menu() {
     local c running have max
     while true; do
         echo -e "\n${YELLOW}=== Обход Cloudflare (FlareSolverr / Byparr) ===${NC}"
-        # Пункты 2 и 3 показываются только когда FlareSolverr или Byparr уже установлен (контейнер есть)
+        # Пункты 2-4 показываются только когда FlareSolverr или Byparr уже установлен (контейнер есть)
         have=0; running=""
         if command -v docker &>/dev/null && fs_container_exists; then
             have=1
@@ -1894,25 +1927,32 @@ cloudflare_menu() {
                 echo "2. Запустить ${FS_LABEL}"
             fi
             echo "3. Статус обходчика (контейнер, ответ, память, обновление)"
-            max=3
+            if fsu_active; then
+                echo "4. Выключить автообновление ${FS_LABEL}"
+            else
+                echo "4. Включить автообновление ${FS_LABEL} (каждую ночь, с откатом)"
+            fi
+            max=4
         else
             max=1
         fi
         echo "0. Назад"
         read -rp "Выберите [0-${max}]: " c || return
-        # Скрытые пункты 2 и 3 без установки не работают: считаются неверными
-        if (( ! have )) && [[ "$c" == [23] ]]; then c="x"; fi
+        # Скрытые пункты 2-4 без установки не работают: считаются неверными
+        if (( ! have )) && [[ "$c" == [2-4] ]]; then c="x"; fi
         case "$c" in
             1) install_flaresolverr ;;
             2) if [[ "$running" == "true" ]]; then fs_stop; else fs_start; fi ;;
             3) fs_status ;;
+            4) fsu_toggle ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
         esac
     done
 }
 
-fsu_enable      # обходчик уже стоит (например, от прежней версии скрипта): автообновление включается само
+# Обходчик уже стоит (например, от прежней версии скрипта): автообновление включается само, если его не выключали
+[[ -n "$FSU_OFF" ]] || fsu_enable
 
 while true; do
     print_home
