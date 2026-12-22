@@ -18,6 +18,8 @@
 #    - сохраняет и восстанавливает папку Indexers;
 #    - добавляет индексер «RuTor (Lampa)»: у rutor нет категорий, и Lampa (она ищет по категориям Фильмы/Сериалы)
 #      не видит его раздач; свой вариант описания rutor даёт им категории (добавляется при установке);
+#    - каждые 45 минут сам опрашивает трекеры в фоне (таймер jackett-warmup), чтобы в Lampa работал режим
+#      «Опрашивать трекеры: Только доступные» и сломанный трекер не тормозил поиск (пункт 2 → 7);
 #    - удаляет всё и возвращает систему к состоянию до установки.
 #
 #  Логины и пароли трекеров в скрипте НЕ хранятся: их вводят в веб-интерфейсе Jackett
@@ -50,6 +52,8 @@ UFW_RULE=""         # правило UFW, добавленное скрипто�
 FS_ENGINE=""        # flaresolverr | byparr (пусто = flaresolverr)
 SWAP_CREATED=""     # путь к swap-файлу, который создал скрипт (пусто, если swap создан не им)
 
+WARMUP_OFF=""       # 1, если фоновую проверку трекеров выключили в меню (тогда переустановка её не включает)
+
 load_state() { [[ -f "$STATE_FILE" ]] && source "$STATE_FILE"; }
 save_state() {
     {
@@ -61,6 +65,7 @@ save_state() {
         echo "FS_IMAGE_NEW=$(printf '%q' "$FS_IMAGE_NEW")"
         echo "SWAP_CREATED=$(printf '%q' "$SWAP_CREATED")"
         echo "FS_ENGINE=$(printf '%q' "$FS_ENGINE")"
+        echo "WARMUP_OFF=$(printf '%q' "$WARMUP_OFF")"
     } > "$STATE_FILE"
     chmod 600 "$STATE_FILE"
 }
@@ -256,6 +261,11 @@ install_jackett() {
     install_flaresolverr auto || echo -e "${YELLOW}FlareSolverr не установлен. Повторить можно позже: пункт 4 → 1.${NC}"
     fix_rutor_lampa || echo -e "${YELLOW}«${RL_NAME}» не добавлен. Повторить можно, запустив установку (пункт 1) ещё раз: настройки Jackett сохранятся.${NC}"
     offer_https
+    if [[ -n "$WARMUP_OFF" ]]; then
+        echo -e "${YELLOW}Фоновая проверка трекеров выключена вами раньше, не включаю. Включить: пункт 2 → 7.${NC}"
+    else
+        warmup_enable || echo -e "${YELLOW}Фоновая проверка трекеров не включена. Повторить: пункт 2 → 7.${NC}"
+    fi
     show_summary
 }
 
@@ -632,6 +642,100 @@ fix_rutor_lampa() {
     return 0
 }
 
+# ---------------------------------------------------------------- ФОНОВАЯ ПРОВЕРКА ТРЕКЕРОВ
+# В режиме Lampa «Опрашивать трекеры: Только доступные» спрашиваются только трекеры с отметкой «доступен» (status:healthy).
+# Отметка ставится после удачного поиска и живёт 70 минут (2 × CacheTtl Jackett); если отметок нет ни у кого,
+# Jackett отвечает 404, и Lampa пишет «Парсер не отвечает». Таймер каждые 45 минут делает поиск по всем трекерам,
+# и отметки не истекают. Чаще 35 минут нет смысла: Jackett ответит из кеша и отметку не продлит.
+# Служба запускается и вместе с Jackett (WantedBy=jackett.service): после его перезапуска отметки сбрасываются.
+WU_BIN="/usr/local/bin/jackett-warmup"
+WU_SVC="/etc/systemd/system/jackett-warmup.service"
+WU_TIMER="/etc/systemd/system/jackett-warmup.timer"
+
+warmup_active() { [[ -f "$WU_TIMER" ]] && systemctl is-active --quiet jackett-warmup.timer; }
+
+warmup_enable() {
+    jk_need_installed || return 1
+    [[ -f "$(cfg_file)" ]] || { echo -e "${RED}Нет $(cfg_file).${NC}"; return 1; }
+    cat > "$WU_BIN" <<'WARMUP'
+#!/bin/bash
+# Создан jackett.sh: один поиск по всем трекерам, чтобы рабочие оставались «доступными» (status:healthy)
+cfg="$1"
+key=$(jq -r '.APIKey // empty' "$cfg" 2>/dev/null)
+port=$(jq -r '.Port // 9117' "$cfg" 2>/dev/null)
+[[ -n "$key" ]] || { echo "Не нашёл API key в ${cfg}"; exit 0; }
+systemctl is-active --quiet jackett || { echo "Jackett остановлен, проверка пропущена"; exit 0; }
+# Сразу после запуска Jackett отвечает не сразу и трекеры загружает не сразу: до 12 попыток через 10 секунд
+for ((i = 1; i <= 12; i++)); do
+    # Ключ передаётся через stdin, чтобы не был виден в списке процессов
+    out=$(printf 'url = "http://127.0.0.1:%s/api/v2.0/indexers/all/results?apikey=%s&Query=1080p"\n' "$port" "$key" | curl -s --max-time 300 -K -)
+    res=$(jq -r 'select((.Indexers | type) == "array")
+        | "Отвечают: " + ([.Indexers[] | select(.Status == 2) | .Name] | join(", ") | if . == "" then "никто" else . end)
+        + ". Не отвечают: " + ([.Indexers[] | select(.Status != 2) | .Name // "?"] | join(", ") | if . == "" then "нет таких" else . end)' <<< "$out" 2>/dev/null)
+    [[ -n "$res" ]] && { echo "$res"; exit 0; }
+    sleep 10
+done
+echo "Jackett не ответил на поиск (или не добавлено ни одного трекера)"
+exit 0
+WARMUP
+    chmod 755 "$WU_BIN"
+    cat > "$WU_SVC" <<EOF
+[Unit]
+Description=Jackett: фоновая проверка трекеров
+After=jackett.service
+
+[Service]
+Type=oneshot
+User=${JK_USER}
+ExecStart=${WU_BIN} $(cfg_file)
+SyslogIdentifier=jackett-warmup
+TimeoutStartSec=15min
+Nice=10
+
+[Install]
+WantedBy=jackett.service
+EOF
+    cat > "$WU_TIMER" <<EOF
+[Unit]
+Description=Jackett: проверка трекеров каждые 45 минут
+
+[Timer]
+OnActiveSec=1min
+OnUnitActiveSec=45min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload
+    systemctl enable jackett-warmup.service &>/dev/null
+    systemctl enable jackett-warmup.timer &>/dev/null
+    if ! systemctl restart jackett-warmup.timer; then
+        echo -e "${RED}Не удалось запустить таймер. Смотрите: systemctl status jackett-warmup.timer${NC}"
+        return 1
+    fi
+    systemctl start --no-block jackett-warmup.service 2>/dev/null     # первая проверка сразу, в фоне
+    WARMUP_OFF=""; save_state
+    echo -e "${GREEN}✅ Фоновая проверка трекеров включена: сейчас и потом каждые 45 минут.${NC}"
+    echo "   В Lampa выберите: Настройки → Парсер → «Опрашивать трекеры» → «Только доступные»."
+    echo "   Первая проверка идёт в фоне до пары минут, итог виден в пункте 2 → 3."
+}
+
+warmup_remove() {
+    systemctl disable --now jackett-warmup.timer &>/dev/null
+    systemctl stop jackett-warmup.service &>/dev/null
+    systemctl disable jackett-warmup.service &>/dev/null
+    rm -f "$WU_TIMER" "$WU_SVC" "$WU_BIN"
+    systemctl daemon-reload
+}
+
+warmup_disable() {
+    warmup_remove
+    WARMUP_OFF=1; save_state
+    echo -e "${GREEN}✅ Фоновая проверка трекеров выключена.${NC}"
+    echo -e "${YELLOW}   В Lampa верните: Настройки → Парсер → «Опрашивать трекеры» → «Все», иначе после простоя будет «Парсер не отвечает».${NC}"
+}
+
 # ---------------------------------------------------------------- FLARESOLVERR
 # FlareSolverr решает защиту Cloudflare для трекеров, с которыми Jackett сам не справляется.
 # Работает в Docker, порт открыт только на 127.0.0.1 (наружу не торчит, это небезопасно).
@@ -942,6 +1046,13 @@ show_status() {
         fi
         echo "Indexers:       $(ls "$(cfg_dir)/Indexers"/*.json 2>/dev/null | wc -l) шт."
     fi
+    if warmup_active; then
+        echo "Фон. проверка:  включена, каждые 45 минут"
+        k=$(journalctl -t jackett-warmup -o cat -n 1 --no-pager 2>/dev/null)
+        echo "                последняя: ${k:-ещё не завершилась}"
+    else
+        echo "Фон. проверка:  выключена (включить: пункт 2 → 7)"
+    fi
     if command -v docker &>/dev/null && fs_container_exists; then
         echo "Cloudflare:     ${FS_LABEL}: $(docker inspect -f '{{.State.Status}}' "$FS_NAME" 2>/dev/null), адрес в Jackett: $(jq -r '.FlareSolverrUrl // "не задан"' "$cfg" 2>/dev/null)"
     else
@@ -1113,7 +1224,7 @@ uninstall_jackett() {
     fi
 
     echo "Найдено:"
-    (( has_app ))  && echo "  • программа и служба: ${APP_DIR}, ${UNIT}"
+    (( has_app ))  && echo "  • программа и служба: ${APP_DIR}, ${UNIT}$([[ -f "$WU_TIMER" ]] && echo ' (и фоновая проверка трекеров)')"
     (( has_cfg ))  && echo "  • настройки и Indexers: $(cfg_dir)"
     (( has_fs ))   && echo "  • ${FS_LABEL}: контейнер ${FS_NAME}$([[ -n "$FS_IMAGE_NEW" ]] && echo ' и его образ')"
     (( has_ufw ))  && echo "  • правило UFW: ${UFW_RULE}"
@@ -1203,6 +1314,8 @@ uninstall_jackett() {
     fi
     if (( d_app )); then
         echo "→ удаляю программу и службу..."
+        warmup_remove
+        WARMUP_OFF=""
         systemctl stop "$SVC" 2>/dev/null
         systemctl disable "$SVC" &>/dev/null
         rm -f "$UNIT"
@@ -1542,8 +1655,13 @@ jackett_menu() {
         echo "4. Настроить: API key, пароль панели, External access, CORS"
         echo "5. Показать адрес и API key"
         echo "6. HTTPS: включить или обновить (откроется ssl.sh)"
+        if warmup_active; then
+            echo "7. Выключить фоновую проверку трекеров"
+        else
+            echo "7. Включить фоновую проверку трекеров (для Lampa: «Только доступные»)"
+        fi
         echo "0. Назад"
-        read -rp "Выберите [0-6]: " c || return
+        read -rp "Выберите [0-7]: " c || return
         case "$c" in
             1) if systemctl is-active --quiet "$SVC"; then jk_stop; else jk_start; fi ;;
             2) jk_restart ;;
@@ -1551,6 +1669,7 @@ jackett_menu() {
             4) configure_basic ;;
             5) show_address ;;
             6) run_ssl_script ;;
+            7) if warmup_active; then warmup_disable; else warmup_enable; fi ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
         esac
