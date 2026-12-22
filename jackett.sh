@@ -12,7 +12,7 @@
 #      nginx (порт 9118) и закрывает обычный HTTP снаружи; этот скрипт такой режим понимает и не ломает;
 #      пункт 2 → 6 меню скачивает ssl.sh и запускает его, после выхода из него вы возвращаетесь сюда;
 #      последним шагом полной установки скрипт сам предлагает включить HTTPS (Enter = да, n = позже);
-#    - ставит FlareSolverr или Byparr (в Docker, только на localhost) для трекеров с защитой Cloudflare
+#    - ставит Byparr (или FlareSolverr, на выбор; в Docker, только на localhost) для трекеров с защитой Cloudflare
 #      и подключает его к Jackett (лечит ошибку "Challenge detected but FlareSolverr is not configured");
 #      при нехватке памяти предлагает создать swap-файл;
 #    - сохраняет и восстанавливает папку Indexers;
@@ -49,7 +49,7 @@ FS_CONTAINER=""     # 1, если контейнер FlareSolverr создал �
 FS_IMAGE_NEW=""     # 1, если образ FlareSolverr скачал скрипт (его не было в Docker до этого)
 PKGS_ADDED=""       # пакеты, которых не было до установки
 UFW_RULE=""         # правило UFW, добавленное скриптом (например "allow 9117/tcp")
-FS_ENGINE=""        # flaresolverr | byparr (пусто = flaresolverr)
+FS_ENGINE=""        # flaresolverr | byparr (пусто = ещё не выбран, тогда byparr)
 SWAP_CREATED=""     # путь к swap-файлу, который создал скрипт (пусто, если swap создан не им)
 
 WARMUP_OFF=""       # 1, если фоновую проверку трекеров выключили в меню (тогда переустановка её не включает)
@@ -258,7 +258,7 @@ install_jackett() {
     else
         open_port "$(get_port)"
     fi
-    install_flaresolverr auto || echo -e "${YELLOW}FlareSolverr не установлен. Повторить можно позже: пункт 4 → 1.${NC}"
+    install_flaresolverr auto || echo -e "${YELLOW}${FS_LABEL} не установлен. Повторить можно позже: пункт 4 → 1.${NC}"
     fix_rutor_lampa || echo -e "${YELLOW}«${RL_NAME}» не добавлен. Повторить можно, запустив установку (пункт 1) ещё раз: настройки Jackett сохранятся.${NC}"
     offer_https
     if [[ -n "$WARMUP_OFF" ]]; then
@@ -742,19 +742,26 @@ warmup_disable() {
 
 FS_PORT=8191
 FS_URL="http://127.0.0.1:${FS_PORT}"
-SWAP_NEEDED_MB=2800
-# Обход Cloudflare: FlareSolverr (Chrome) или Byparr (замена с тем же API, браузер Camoufox).
+# Сколько Jackett ждёт обходчик (мс; по умолчанию в Jackett 55000). Больше не нужно: весь запрос Jackett обрывает через 100 с.
+FS_MAX_TIMEOUT=90000
+SWAP_NEEDED_MB=2000
+# Обход Cloudflare: Byparr (браузер Camoufox, по умолчанию) или FlareSolverr (Chrome), API у них одинаковый.
 # Работает один из них: оба слушают один порт 8191.
 set_engine() {
     case "$1" in
-        byparr)
-            FS_ENGINE="byparr"; FS_LABEL="Byparr"; FS_NAME="byparr"
-            FS_IMAGE="ghcr.io/thephaseless/byparr:latest"; SWAP_NEEDED_MB=2000 ;;
-        *)
+        flaresolverr)
             FS_ENGINE="flaresolverr"; FS_LABEL="FlareSolverr"; FS_NAME="flaresolverr"
             FS_IMAGE="ghcr.io/flaresolverr/flaresolverr:latest"; SWAP_NEEDED_MB=2800 ;;
+        *)
+            FS_ENGINE="byparr"; FS_LABEL="Byparr"; FS_NAME="byparr"
+            FS_IMAGE="ghcr.io/thephaseless/byparr:latest"; SWAP_NEEDED_MB=2000 ;;
     esac
 }
+# Движок не записан, но контейнер flaresolverr уже есть (старая версия скрипта или поставлен вручную): работаем с ним
+if [[ -z "$FS_ENGINE" ]] && command -v docker &>/dev/null \
+        && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx flaresolverr; then
+    FS_ENGINE="flaresolverr"
+fi
 set_engine "$FS_ENGINE"
 
 # Движок ответил и готов к работе
@@ -770,12 +777,14 @@ fs_container_exists() {
     command -v docker &>/dev/null && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$FS_NAME"
 }
 
-# Прописывает (или очищает, если передана пустая строка) адрес FlareSolverr в настройках Jackett
+# Прописывает (или очищает, если передана пустая строка) адрес обходчика в настройках Jackett.
+# Вместе с адресом поднимает лимит ожидания до FS_MAX_TIMEOUT (если уже стоит больше, не трогает).
 set_jackett_flaresolverr() {
     local url="$1"
     [[ -f "$(cfg_file)" ]] || { echo -e "${YELLOW}Конфиг Jackett не найден, адрес ${FS_LABEL} не прописан.${NC}"; return 1; }
     systemctl stop "$SVC" 2>/dev/null
-    edit_config --arg u "$url" '.FlareSolverrUrl=$u'
+    edit_config --arg u "$url" --argjson t "$FS_MAX_TIMEOUT" \
+        '.FlareSolverrUrl=$u | if $u != "" and (.FlareSolverrMaxTimeout // 0) < $t then .FlareSolverrMaxTimeout=$t else . end'
     local rc=$?
     systemctl start "$SVC" 2>/dev/null
     return $rc
@@ -846,8 +855,8 @@ remove_swap() {
     return 0
 }
 
-# Анализ сервера: показывает ресурсы и выбирает рекомендуемый движок (решение остаётся за пользователем).
-REC_ENGINE="flaresolverr"
+# Анализ сервера: показывает ресурсы и рекомендацию (решение остаётся за пользователем).
+# Рекомендуем всегда Byparr: 22.12.2026 на Ampere он прошёл проверку RuTracker и Kinozal за 20 с, а FlareSolverr 3.5.2 не смог и за 90.
 analyze_system() {
     local ram swap cpu arch free_mb
     ram=$(ram_mb); swap=$(swap_mb); cpu=$(nproc 2>/dev/null || echo 1); arch=$(uname -m)
@@ -858,36 +867,26 @@ analyze_system() {
     echo "  Память:    RAM ${ram} МБ + swap ${swap} МБ"
     echo "  Диск:      свободно ${free_mb:-?} МБ"
 
-    local why
-    if (( ram < 1500 )); then
-        REC_ENGINE="byparr"
-        why="RAM меньше 1.5 ГБ: FlareSolverr (Chrome) на такой памяти часто падает, Byparr легче по памяти"
-    else
-        REC_ENGINE="flaresolverr"
-        why="памяти достаточно, FlareSolverr проверен временем и надёжнее совместим с Jackett"
-    fi
-    echo -e "  ${GREEN}Рекомендую: $([[ "$REC_ENGINE" == "byparr" ]] && echo Byparr || echo FlareSolverr)${NC} (${why})."
+    echo -e "  ${GREEN}Рекомендую: Byparr${NC} (проходит проверку Cloudflare у RuTracker и Kinozal, где FlareSolverr не справился, и легче по памяти)."
 
     (( ram + swap < 2000 )) && echo -e "  ${YELLOW}⚠ RAM + swap меньше 2 ГБ: без swap браузер будет падать (скрипт предложит создать его).${NC}"
-    (( cpu < 2 )) && echo -e "  ${YELLOW}⚠ Слабый процессор (${cpu} ядро): проверка Cloudflare может занимать больше 60 секунд, а это лимит Jackett.${NC}"
-    echo "    Если будет таймаут «HttpClient.Timeout of 60 seconds», это ограничение сервера, а не выбранного движка."
+    (( cpu < 2 )) && echo -e "  ${YELLOW}⚠ Слабый процессор (${cpu} ядро): проверка Cloudflare может не уложиться в $((FS_MAX_TIMEOUT / 1000)) секунд, которые ждёт Jackett.${NC}"
     [[ -n "$free_mb" ]] && (( free_mb < 4000 )) && echo -e "  ${YELLOW}⚠ Свободно меньше 4 ГБ: образ (около 1 ГБ) и swap могут не поместиться.${NC}"
     return 0
 }
 
 # Выбор движка. При смене старый контейнер (если его создал скрипт) удаляется.
 choose_engine() {
-    local cur="" c def mark1="" mark2=""
+    local cur="" c def="byparr"
     analyze_system
     fs_container_exists && cur="$FS_LABEL"
 
-    # По умолчанию: уже установленный движок, иначе рекомендованный
-    if [[ -n "$cur" ]]; then def="$FS_ENGINE"; else def="$REC_ENGINE"; fi
-    [[ "$REC_ENGINE" == "flaresolverr" ]] && mark1=" (рекомендую)" || mark2=" (рекомендую)"
+    # По умолчанию: уже установленный движок, иначе Byparr
+    [[ -n "$cur" ]] && def="$FS_ENGINE"
 
     echo -e "\nЧто использовать для обхода Cloudflare?${cur:+ (сейчас стоит: ${cur})}"
-    echo "1. FlareSolverr${mark1}: классический вариант (Chrome), нужно ~1.5-2 ГБ памяти"
-    echo "2. Byparr${mark2}: замена FlareSolverr с тем же API (браузер Camoufox), легче по памяти, но проект моложе"
+    echo "1. FlareSolverr: классический вариант (Chrome), нужно ~1.5-2 ГБ памяти"
+    echo "2. Byparr (рекомендую): замена FlareSolverr с тем же API (браузер Camoufox), легче по памяти"
     read -rp "Выберите [1-2, Enter = $([[ "$def" == "byparr" ]] && echo 2 || echo 1)]: " c
     case "$c" in
         1) c="flaresolverr" ;;
@@ -913,7 +912,11 @@ install_flaresolverr() {
     local mode="$1"
     installed || { echo -e "${RED}Jackett не установлен.${NC}"; return 1; }
     echo -e "\n${YELLOW}🛡️ [CLOUDFLARE] Обход защиты Cloudflare для трекеров${NC}"
-    [[ "$mode" == "auto" ]] || choose_engine
+    if [[ "$mode" != "auto" ]]; then
+        choose_engine
+    elif ! fs_container_exists; then
+        set_engine byparr      # при установке без вопросов ставим рекомендованный
+    fi
 
     local pre_exists=0 swap_before="$SWAP_CREATED"
     fs_container_exists && pre_exists=1
@@ -994,11 +997,11 @@ install_flaresolverr() {
         echo "   Jackett после перезапуска может открыться не сразу (до минуты)."
         echo "   Затем в панели повторите добавление/обновление трекера."
         if [[ "$FS_ENGINE" == "byparr" ]]; then
-            echo "   Byparr моложе FlareSolverr: если Jackett пишет «The cookies provided by FlareSolverr are not valid»"
-            echo "   или трекер не добавляется, вернитесь на FlareSolverr (пункт 4 → 1, там выбор 1)."
+            echo "   Если Jackett пишет «The cookies provided by FlareSolverr are not valid»"
+            echo "   или трекер не добавляется, попробуйте FlareSolverr (пункт 4 → 1, там выбор 1)."
         fi
     else
-        echo -e "${YELLOW}В настройках Jackett (внизу страницы) впишите вручную: FlareSolverr API URL = ${FS_URL} (поле называется так же и для Byparr)${NC}"
+        echo -e "${YELLOW}В настройках Jackett (внизу страницы) впишите вручную: FlareSolverr API URL = ${FS_URL}, FlareSolverr Max Timeout (ms) = ${FS_MAX_TIMEOUT} (поля называются так же и для Byparr)${NC}"
     fi
 }
 
