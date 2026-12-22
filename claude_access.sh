@@ -7,7 +7,8 @@
 #    - создаёт пользователя claude-view: без пароля, без общего sudo, без группы docker;
 #    - вход только по отдельному SSH-ключу, и этот ключ умеет одно: запускать команду просмотра claude-view
 #      (обычной командной строки, пробросов портов и копирования файлов по нему нет);
-#    - claude-view показывает статус служб, журналы, таймеры, память, диск, порты; изменить ничего не может;
+#    - claude-view показывает почти всё: службы, журналы, файлы настроек, сеть, Docker, делает проверки; изменить ничего
+#      не может; файлы с паролями и ключами закрыты;
 #    - пароли, ключи и токены в выводе заменяются на ***;
 #    - каждый запрос записывается, его видно в пункте 3;
 #    - доступ выключается (пункт 4) и удаляется полностью (пункт 5).
@@ -51,60 +52,141 @@ write_view() {
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin LC_ALL=C.UTF-8 SYSTEMD_PAGER=cat PAGER=cat SYSTEMD_COLORS=0
 set -f
 
-# Службы, которые можно смотреть
-UNIT_RE='^(jackett|torrserver|qbittorrent|rustdesk|keepalive|oracle-arm|lampa|nginx|docker|adguard|snap\.adguard-home|x-ui|hysteria|wg-quick@)[A-Za-z0-9@._-]*$'
-CONT_RE='^(flaresolverr|byparr)$'
-declare -A FILES=(
-    [oracle]=/var/log/oracle-arm.log              [keepalive]=/var/log/keepalive.log
-    [torrserver-update]=/var/log/torrserver-update.log [qbittorrent-update]=/var/log/qbittorrent-update.log
-    [qbittorrent-nas]=/var/log/qbittorrent-nas.log     [rustdesk-update]=/var/log/rustdesk-update.log
-    [lampa-notify]=/var/log/lampa-notify.log           [adguard-backup]=/var/log/adguard-backup.log
-)
+NAME_RE='^[A-Za-z0-9][A-Za-z0-9@._:-]*$'     # имя службы, контейнера, пакета или сайта (не начинается с «-»)
+# Папки, из которых можно читать, и файлы с секретами, которые не показываются никогда
+ROOT_RE='^/(etc|var|opt|home|root|srv|run|usr/local|usr/lib/systemd|usr/lib/sysctl\.d|proc/(meminfo|cpuinfo|loadavg|swaps|mounts|sys/net/.*))(/|$)'
+SECRET_RE='(^|/)(g?shadow-?|sudoers|\.ssh|\.gnupg|\.oci|\.acme\.sh|\.aws|\.claude[^/]*|\.docker|\.netrc|\.pgpass|\.my\.cnf|\.git-credentials|\.env[^/]*|\.?rclone[^/]*|gh|wireguard|Indexers|DataProtection|accs\.db|credentials?[^/]*|[^/]*_history|[^/]*htpasswd[^/]*|id_[^/]*|ssh_host_[^/]*_key|environ)(/|$)|/etc/ssl/private/|\.(key|pem|p12|pfx|jks|kdbx|ppk)([.~-][^/]*)?$'
 
 # Пароли, ключи, токены и cookie -> ***
 mask() {
+    local w='pass(word|wd|key|phrase|salt)?|pwd|api[_-]?key|token|secret|private[_-]?key|preshared[_-]?key|login|user(name)?|пароль|логин'
+    local v="(\"[^\"]*\"|'[^']*'|[^[:space:]\"'&,;}<]+)"
     sed -uE \
         -e 's/\x1b\[[0-9;]*[A-Za-z]//g' \
         -e "s/(postData[\"']?[[:space:]]*[:=][[:space:]]*)(\"[^\"]*\"|'[^']*'|[^[:space:]]+)/\1***/Ig" \
         -e 's/((set-)?cookie|authorization)([^[:alnum:]]{1,4}).*/\1\3***/I' \
-        -e "s/((pass(word|wd|key|phrase)?|pwd|api[_-]?key|token|secret|private[_-]?key|preshared[_-]?key|login|user(name)?|пароль|логин)[\"']?[[:space:]]*[:=][[:space:]]*)(\"[^\"]*\"|'[^']*'|[^[:space:]\"'&,;}]+)/\1***/Ig" \
+        -e "s/((${w})[A-Za-z0-9_]*[\"']?[[:space:]]*(=>|[:=])[[:space:]]*)${v}/\1***/Ig" \
+        -e "s#(<[^>/]*(pass|token|secret|key)[^>]*>)[^<]+#\1***#Ig" \
         -e "s/(password[^:=]{1,60}:[[:space:]]*)(\"[^\"]*\"|'[^']*'|[^[:space:]]+)/\1***/Ig" \
         -e "s/(--?(password|pass|pwd|token|secret|api-?key|key|auth|login|user)[[:space:]]+)(\"[^\"]*\"|'[^']*'|[^[:space:]]+)/\1***/Ig" \
         -e "s/([?&](uk|k|key|pk|auth|sid|hash|rsskey|torrent_pass)=)[^&[:space:]\"']+/\1***/Ig" \
         -e 's#(://)[^/@[:space:]]+@#\1***@#g' \
+        -e "s#\\\$[A-Za-z0-9]{1,8}\\\$[^[:space:]:\"']{8,}#***#g" \
         -e 's/[0-9]{8,12}:[A-Za-z0-9_-]{30,}/***/g' \
         -e 's#[A-Za-z0-9+/]{42,43}=#***#g' \
         -e 's/[A-Za-z0-9]{32,}/***/g'
 }
 
 deny() { echo "Отклонено: $1. Список команд: help"; exit 2; }
-lines() { local n="${1:-100}"; [[ "$n" =~ ^[0-9]{1,4}$ ]] && (( 10#$n >= 1 && 10#$n <= 1000 )) || deny "число строк от 1 до 1000"; N=$((10#$n)); }
+lines() { local n="${1:-$2}"; [[ "$n" =~ ^[0-9]{1,4}$ ]] && (( 10#$n >= 1 && 10#$n <= 3000 )) || deny "число строк от 1 до 3000"; N=$((10#$n)); }
 argc() { (( $1 <= $2 )) || deny "лишние параметры"; }
+name() { [[ "$1" =~ $NAME_RE ]] || deny "неверное имя «$1»"; }
+need() { command -v "$1" >/dev/null || { echo "Не установлено: $1"; exit 0; }; }
+
+# Проверяет путь (после раскрытия ссылок) и кладёт его в P
+path() {
+    [[ "$1" == /* ]] || deny "нужен полный путь, начиная с /"
+    P=$(realpath -e -- "$1" 2>/dev/null) || { echo "Нет такого файла или папки: $1"; exit 1; }
+    [[ "$P" =~ $ROOT_RE ]] || deny "эта папка закрыта для просмотра"
+    shopt -s nocasematch
+    [[ "$P" =~ $SECRET_RE || "$1" =~ $SECRET_RE ]] && deny "здесь хранятся пароли или ключи"
+    shopt -u nocasematch
+}
+textfile() {
+    path "$1"
+    [[ -f "$P" ]] || deny "это не файл (папку показывает ls)"
+    [[ ! -s "$P" ]] || [[ "$P" == /proc/* ]] || grep -qI '' -- "$P" || deny "это не текстовый файл"
+    grep -qE 'PRIVATE KEY|OPENSSH PRIVATE' -- "$P" && deny "в файле секретный ключ"
+    return 0
+}
+
+http_code() {   # URL [пользователь]: код ответа и есть ли проверка Cloudflare
+    local out
+    out=$(${2:+runuser -u "$2" --} curl -s -m 20 -o /dev/null -D - "$1" 2>/dev/null)
+    echo "$(awk '/^HTTP/{c=$2} END{print c ? c : "нет ответа"}' <<< "$out")$(grep -qi '^cf-mitigated: *challenge' <<< "$out" && echo ', проверка Cloudflare')"
+}
 
 usage() {
     cat <<'H'
-Просмотр сервера (изменить ничего нельзя):
-  summary                 общая картина: система, память, диск, нагрузка, службы с ошибками
-  services                все службы проекта: работают или нет
-  status <служба>         подробный статус службы (например: status jackett)
-  log <служба> [строк]    журнал службы (по умолчанию 100 строк, до 1000)
-  timers                  таймеры: когда были и когда будут
-  containers              контейнеры Docker и их память
-  clog <контейнер> [строк]  журнал контейнера: byparr, flaresolverr
-  files                   файлы журналов, которые можно смотреть
-  file <имя> [строк]      конец такого файла (например: file oracle 200)
-  ports                   кто какой порт слушает
-  vpn                     туннель WireGuard и правила маршрутизации
-  firewall                правила UFW
-  top                     что занимает память и процессор
-Службы: jackett*, torrserver*, qbittorrent*, rustdesk*, keepalive, oracle-arm-retry, lampa*, nginx, docker,
-        adguard* (snap.adguard-home.*), x-ui, hysteria*, wg-quick@*
+Просмотр сервера. Изменить ничего нельзя, пароли и ключи заменяются на ***.
+Общее:
+  summary                     система, память, диск, нагрузка, службы с ошибками
+  top                         что занимает память и процессор
+  ps                          все процессы с параметрами запуска
+  net                         адреса, маршруты, DNS
+  ports                       кто какой порт слушает
+  vpn                         туннель WireGuard и правила маршрутизации
+  firewall                    правила UFW и iptables
+  cron                        задания cron
+  pkg <пакет>                 версия пакета и есть ли новее
+  updates                     какие пакеты можно обновить
+Службы и журналы:
+  services                    все службы и их состояние
+  timers                      таймеры: когда были и когда будут
+  status <служба>             подробный статус
+  unit <служба>               файл службы
+  log <служба> [строк]        журнал службы (по умолчанию 100, до 3000)
+  tag <метка> [строк]         журнал по метке (например: jackett-warmup)
+  journal [строк]             общий журнал системы
+  errors [строк]              только ошибки
+  kernel [строк]              журнал ядра (в том числе нехватка памяти)
+Файлы (из /etc /var /opt /home /root /srv /usr/local; файлы с паролями и ключами закрыты):
+  ls <папка>                  что в папке
+  cat <файл> [строк]          начало файла (по умолчанию 300)
+  tail <файл> [строк]         конец файла (по умолчанию 100)
+  grep <слово> <файл>         строки со словом
+  du <папка>                  что сколько занимает
+Docker:
+  containers                  контейнеры и их память
+  clog <контейнер> [строк]    журнал контейнера
+  cinfo <контейнер>           образ, дата, состояние, папки (без переменных: в них бывают пароли)
+  images                      образы и место на диске
+Проверки:
+  check web                   отвечают ли сайты и панели на этом сервере
+  check trackers              отвечают ли трекеры с сервера и через VPN, есть ли проверка Cloudflare
+  check solver                проходит ли обходчик (Byparr/FlareSolverr) проверку Cloudflare, до 2 минут
 H
+}
+
+check() {
+    local u p name code url t t0 vpn=""
+    case "$1" in
+        web)
+            ss -H -tlnp | awk '{n=split($4,a,":"); if (match($0,/\(\("[^"]+"/)) print a[n], substr($0,RSTART+3,RLENGTH-4)}' | sort -un \
+            | while read -r p name; do
+                [[ "$name" =~ ^([Jj]ackett|nginx|[Tt]orr[Ss]erver.*|qbittorrent.*|[Aa]d[Gg]uard.*|x-ui|docker-proxy)$ ]] || continue
+                for u in https http; do
+                    code=$(curl -sk -m 5 -o /dev/null -w '%{http_code}' "${u}://127.0.0.1:${p}/")
+                    [[ "$code" != "000" ]] && { echo "порт ${p} (${name}): ${u}, код ${code}"; continue 2; }
+                done
+                echo "порт ${p} (${name}): слушает, но на HTTP не отвечает"
+            done
+            echo "Коды 200, 301, 302, 401, 403 значат, что программа работает." ;;
+        trackers)
+            for u in torrserver qbittorrent; do
+                id "$u" &>/dev/null && ip rule show | grep -q "uidrange $(id -u "$u")-" && { vpn="$u"; break; }
+            done
+            for url in 'https://rutracker.org/forum/index.php' 'https://rutracker.org/forum/tracker.php?nm=1080p' \
+                       'https://kinozal.me/' 'https://kinozal.me/browse.php?s=1080p' 'https://toloka.to/' 'https://rutor.info/'; do
+                echo "$url"
+                echo "    с сервера: $(http_code "$url")"
+                [[ -n "$vpn" ]] && echo "    через VPN: $(http_code "$url" "$vpn")"
+            done
+            [[ -n "$vpn" ]] || echo "(VPN для torrserver или qbittorrent не настроен, через него не проверял)" ;;
+        solver)
+            t0=$SECONDS
+            t=$(curl -s -m 110 -X POST http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
+                -d '{"cmd":"request.get","url":"https://rutracker.org/forum/tracker.php?nm=1080p","maxTimeout":90000}')
+            if [[ -z "$t" ]]; then echo "Обходчик не ответил за $((SECONDS - t0)) с (не установлен, остановлен или завис)"
+            else echo "Ответ за $((SECONDS - t0)) с: $(jq -r '"status=\(.status), \(.message // "" | tostring | .[0:300])"' <<< "$t" 2>/dev/null || head -c 300 <<< "$t")"; fi ;;
+        *) deny "проверки: web, trackers, solver" ;;
+    esac
 }
 
 view() {
     local cmd="${1:-help}" x="${2:-}"
     case "$cmd" in
+        # ---- общее
         help) usage ;;
         summary)
             argc $# 1
@@ -113,48 +195,65 @@ view() {
             echo "Нагрузка: $(cut -d' ' -f1-3 /proc/loadavg) (ядер: $(nproc))"
             echo; free -m; echo; df -h -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs
             echo; echo "Службы с ошибками:"; systemctl --failed --no-legend --plain --no-pager
-            [[ -f /var/run/reboot-required ]] && echo "Система просит перезагрузку."
-            ;;
-        services)
+            [[ -f /var/run/reboot-required ]] && echo "Система просит перезагрузку." ;;
+        top)
             argc $# 1
-            systemctl list-units --all --type=service --no-legend --plain --no-pager | awk '{print $1, $3, $4}' \
-                | while read -r u a s; do [[ "$u" =~ $UNIT_RE ]] && printf '%-48s %s (%s)\n' "$u" "$a" "$s"; done
-            ;;
-        status)
-            argc $# 2; [[ "$x" =~ $UNIT_RE ]] || deny "служба «${x}» не в списке"
-            systemctl status --no-pager --full --lines=15 -- "$x" ;;
-        log)
-            argc $# 3; [[ "$x" =~ $UNIT_RE ]] || deny "служба «${x}» не в списке"
-            lines "${3:-}"; journalctl --no-pager -o short-iso -n "$N" -u "$x" ;;
-        timers) argc $# 1; systemctl list-timers --all --no-pager ;;
-        containers)
-            argc $# 1; command -v docker >/dev/null || { echo "Docker не установлен"; return; }
-            docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
-            echo; docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}' ;;
-        clog)
-            argc $# 3; [[ "$x" =~ $CONT_RE ]] || deny "контейнер «${x}» не в списке"
-            lines "${3:-}"; docker logs --timestamps --tail "$N" "$x" ;;
-        files) argc $# 1; for x in "${!FILES[@]}"; do [[ -f "${FILES[$x]}" ]] && printf '%-20s %s\n' "$x" "${FILES[$x]}"; done | sort ;;
-        file)
-            argc $# 3; [[ "$x" =~ ^[a-z-]+$ && -n "${FILES[$x]:-}" ]] || deny "файл «${x}» не в списке (список: files)"
-            lines "${3:-}"; [[ -f "${FILES[$x]}" ]] || { echo "Файла пока нет: ${FILES[$x]}"; return; }
-            tail -n "$N" "${FILES[$x]}" ;;
+            echo "Память, МБ:"; ps -eo rss,comm --sort=-rss --no-headers | head -n 15 | awk '{m=$1/1024; $1=""; printf "%7.0f %s\n", m, $0}'
+            echo "Процессор, %:"; ps -eo pcpu,comm --sort=-pcpu --no-headers | head -n 10 ;;
+        ps) argc $# 1; ps -eo pid,user:16,lstart,rss,args --no-headers | grep -v '\]$' ;;
+        net) argc $# 1; ip -br addr; echo; ip route show; echo; resolvectl status --no-pager 2>/dev/null || cat /etc/resolv.conf ;;
         ports) argc $# 1; ss -tulnp ;;
         vpn)
             argc $# 1
             if command -v wg >/dev/null; then
-                for x in $(set +f; wg show interfaces); do
-                    echo "Интерфейс ${x}: последний обмен (Unix-время): $(wg show "$x" latest-handshakes | awk '{print $2}' | xargs), сейчас: $(date +%s)"
+                for x in $(wg show interfaces); do
+                    echo "Интерфейс ${x}: последний обмен $(wg show "$x" latest-handshakes | awk -v n="$(date +%s)" '{print ($2 ? n-$2" с назад" : "не было")}' | xargs)"
                     echo "  принято/отправлено, байт: $(wg show "$x" transfer | awk '{print $2"/"$3}' | xargs)"
                 done
             else echo "WireGuard не установлен"; fi
-            ip rule show ;;
-        firewall) argc $# 1; command -v ufw >/dev/null && ufw status verbose || echo "UFW не установлен" ;;
-        top)
+            ip rule show; echo; ip route show table all | grep -vE '^(local|broadcast)|table local' ;;
+        firewall)
             argc $# 1
-            # Только имена программ: в параметрах запуска бывают пароли
-            echo "Память, МБ:"; ps -eo rss,comm --sort=-rss --no-headers | head -n 15 | awk '{m=$1/1024; $1=""; printf "%7.0f %s\n", m, $0}'
-            echo "Процессор, %:"; ps -eo pcpu,comm --sort=-pcpu --no-headers | head -n 10 ;;
+            if command -v ufw >/dev/null; then ufw status verbose; else echo "UFW не установлен"; fi
+            command -v iptables >/dev/null && { echo; iptables -S; } ;;
+        cron)
+            argc $# 1
+            set +f; for x in /etc/crontab /etc/cron.d/* /var/spool/cron/crontabs/*; do
+                [[ -f "$x" ]] && { echo "== $x"; grep -vE '^[[:space:]]*(#|$)' "$x"; }; done; set -f; return 0 ;;
+        pkg) argc $# 2; name "$x"; apt-cache policy -- "$x" ;;
+        updates) argc $# 1; apt list --upgradable 2>/dev/null ;;
+        # ---- службы и журналы
+        services) argc $# 1; systemctl list-units --all --type=service --no-legend --plain --no-pager ;;
+        timers) argc $# 1; systemctl list-timers --all --no-pager ;;
+        status) argc $# 2; name "$x"; systemctl status --no-pager --full --lines=15 -- "$x" ;;
+        unit) argc $# 2; name "$x"; systemctl cat --no-pager -- "$x" ;;
+        log) argc $# 3; name "$x"; lines "${3:-}" 100; journalctl --no-pager -o short-iso -n "$N" -u "$x" ;;
+        tag) argc $# 3; name "$x"; lines "${3:-}" 100; journalctl --no-pager -o short-iso -n "$N" -t "$x" ;;
+        journal) argc $# 2; lines "$x" 200; journalctl --no-pager -o short-iso -n "$N" ;;
+        errors) argc $# 2; lines "$x" 100; journalctl --no-pager -o short-iso -p err -n "$N" ;;
+        kernel) argc $# 2; lines "$x" 100; journalctl --no-pager -o short-iso -k -n "$N" ;;
+        # ---- файлы
+        ls) argc $# 2; path "$x"; ls -la --time-style=long-iso -- "$P" ;;
+        cat) argc $# 3; lines "${3:-}" 300; textfile "$x"; head -n "$N" -- "$P" ;;
+        tail) argc $# 3; lines "${3:-}" 100; textfile "$x"; tail -n "$N" -- "$P" ;;
+        grep) argc $# 3; [[ -n "$x" && -n "${3:-}" ]] || deny "нужно слово и файл"; textfile "$3"; grep -niF -m 500 -e "$x" -- "$P" || echo "Не найдено" ;;
+        du) argc $# 2; path "$x"; [[ -d "$P" ]] || deny "это не папка"; timeout 60 du -xh --max-depth=1 -- "$P" 2>/dev/null | sort -rh | head -n 40 ;;
+        # ---- Docker
+        containers)
+            argc $# 1; need docker
+            docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
+            echo; docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}' ;;
+        clog) argc $# 3; name "$x"; lines "${3:-}" 100; need docker; docker logs --timestamps --tail "$N" "$x" ;;
+        cinfo)
+            argc $# 2; name "$x"; need docker
+            docker container inspect -f 'образ: {{.Config.Image}} ({{.Image}})
+создан: {{.Created}}
+состояние: {{.State.Status}}, запущен {{.State.StartedAt}}, код выхода {{.State.ExitCode}}, убит из-за памяти: {{.State.OOMKilled}}, перезапусков: {{.RestartCount}}
+автозапуск: {{.HostConfig.RestartPolicy.Name}}, сеть: {{.HostConfig.NetworkMode}}, порты: {{json .HostConfig.PortBindings}}
+папки: {{range .Mounts}}{{.Source}} -> {{.Destination}}; {{end}}' "$x" ;;
+        images) argc $# 1; need docker; docker images; echo; docker system df ;;
+        # ---- проверки
+        check) argc $# 2; check "$x" ;;
         *) deny "нет команды «${cmd}»" ;;
     esac
 }
@@ -170,7 +269,7 @@ VIEW
 # Создан claude_access.sh: единственное, что запускается по SSH-ключу Claude. Пропускает только команду просмотра.
 set -f
 line="\${SSH_ORIGINAL_COMMAND:-help}"
-if (( \${#line} > 200 )) || [[ "\$line" =~ [^A-Za-z0-9\ @._-] ]]; then
+if (( \${#line} > 200 )) || [[ "\$line" =~ [^A-Za-z0-9\ @._:/+=,-] ]]; then
     logger -t claude-access -- "отклонено: недопустимые символы"
     echo "Отклонено: разрешены только простые команды просмотра. Список: help"
     exit 2
@@ -278,7 +377,7 @@ show_allowed() {
     echo; "$CV_VIEW" help
     echo -e "\n${YELLOW}Проверка запретов (так ответит сервер на попытку сделать лишнее):${NC}"
     local c
-    for c in "systemctl stop jackett" "log ssh" "file /etc/shadow" "summary; reboot"; do
+    for c in "systemctl stop jackett" "cat /etc/shadow" "cat /root/.ssh/authorized_keys" "summary; reboot"; do
         echo "• ${c}"
         echo "    $(sudo -u "$CV_USER" env SSH_ORIGINAL_COMMAND="$c" "$CV_GATE" 2>&1 | head -n 1)"
     done
