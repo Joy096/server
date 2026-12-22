@@ -74,6 +74,8 @@ NAS_QUEUE="/var/lib/qbittorrent-nas/new"             # только для оч�
 NAS_DONEQ="/var/lib/qbittorrent-nas/done"            # сюда qBittorrent кладёт пустой файл, когда торрент скачан
 NAS_DONE_PATH="qbittorrent-nas-done.path"            # systemd следит за этой папкой и сразу запускает отправку
 NAS_PATH="qbittorrent-nas-new.path"                  # то же
+NAS_BOT_SVC="qbittorrent-nas-bot.service"            # меню бота Telegram (статус, включить/выключить, «Не беспокоить»)
+NAS_BOT="/var/lib/qbittorrent-nas/bot.json"          # что выбрано кнопками бота
 NAS_SKIP_CAT="без NAS"                               # торренты этой категории на роутер не отправляются
 TS_STATE="/etc/torrserver-vpn.state"     # состояние torrserver.sh (чтобы подхватить название провайдера)
 DEFAULT_WEB_PORT=8080
@@ -1722,9 +1724,9 @@ write_nas_sender() {
 #
 # Не отправляются: категория «без NAS», метка nas-skip (свои торренты из пункта 3 → 4) и всё, что добавлено до настройки.
 #
-# Параметры: (без параметров) | --force | --tg-test | --test | --fingerprint | --ls [папка] | --dirs [папка] | --queue | --setup-qb [--replace-finish] | --unsetup-qb
+# Параметры: (без параметров) | --force | --bot | --tg-test | --test | --fingerprint | --ls [папка] | --dirs [папка] | --queue | --setup-qb [--replace-finish] | --unsetup-qb
 
-import sys, os, html, json, ssl, ftplib, time, fcntl, hashlib, socket, re, subprocess
+import sys, os, html, json, datetime, ssl, ftplib, time, fcntl, hashlib, socket, re, subprocess
 import urllib.request, urllib.parse, urllib.error, http.cookiejar
 
 CONF = "__CONF__"
@@ -1736,6 +1738,8 @@ STATE = "__STATE__"
 QUEUE = "__QUEUE__"
 AUTORUN = "/usr/bin/touch " + QUEUE + "/%K"   # команда прежней версии «при добавлении торрента»: только чтобы её убрать
 DONEQ = "__DONEQ__"
+BOT = "__BOT__"            # что выбрано кнопками бота: off, quiet; и служебное: id, offset, menu
+TIMER = "__TIMER__"
 FINISH = "/usr/bin/touch " + DONEQ + "/%K"    # что qBittorrent запускает, когда торрент скачан
 
 TAG = "nas-sent"
@@ -1810,15 +1814,55 @@ def human_size(n):
     return "%d Б" % n
 
 
-def tg_send(c, text, as_html=False):
-    """True - отправлено; False - Telegram не настроен или ошибка (ошибка пишется в журнал)."""
+def bot_load():
+    """Настройки из меню бота. Читаются заново перед каждым сообщением: кнопка действует и посреди долгой отправки."""
+    try:
+        with open(BOT, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def bot_save(b):
+    os.makedirs(os.path.dirname(BOT), exist_ok=True)
+    with open(BOT + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(b, f)
+    os.replace(BOT + ".tmp", BOT)
+
+
+def night_now():
+    """23:00-08:00 по Берлину, как в боте Lampa."""
+    try:
+        from zoneinfo import ZoneInfo
+        h = datetime.datetime.now(ZoneInfo("Europe/Berlin")).hour
+    except Exception:
+        h = time.localtime().tm_hour
+    return h >= 23 or h < 8
+
+
+def tg_api(token, method, params, timeout=15):
+    data = urllib.parse.urlencode(params).encode()
+    with urllib.request.urlopen("https://api.telegram.org/bot%s/%s" % (token, method), data=data, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def tg_send(c, text, as_html=False, answer=False, keyboard=None):
+    """True - отправлено; False - Telegram не настроен, уведомления выключены в боте или ошибка (пишется в журнал).
+    answer=True - ответ на действие пользователя: отправляется, даже если уведомления выключены."""
     if not c or not c.get("tg_token") or not c.get("tg_chat"):
         return False
-    data = urllib.parse.urlencode({"chat_id": c["tg_chat"], "text": text, "disable_web_page_preview": "true",
-                                   **({"parse_mode": "HTML"} if as_html else {})}).encode()
+    b = bot_load()
+    if b.get("off") and not answer:
+        return False
+    params = {"chat_id": c["tg_chat"], "text": text, "disable_web_page_preview": "true"}
+    if as_html:
+        params["parse_mode"] = "HTML"
+    if b.get("quiet") and not answer and night_now():
+        params["disable_notification"] = "true"
+    if keyboard:
+        params["reply_markup"] = json.dumps(keyboard)
     try:
-        with urllib.request.urlopen("https://api.telegram.org/bot%s/sendMessage" % c["tg_token"], data=data, timeout=15) as r:
-            return json.loads(r.read().decode()).get("ok") is True
+        return tg_api(c["tg_token"], "sendMessage", params).get("ok") is True
     except Exception as e:
         log("Telegram: сообщение не отправлено (%s)." % str(e).replace(c["tg_token"], "***"))
         return False
@@ -2487,9 +2531,120 @@ def qb_login_or_print():
 def cmd_tg_test():
     c = load_conf()
     ok = tg_send(c, "✅ Отправка на NAS: уведомления работают. Сюда будут приходить сообщения о торрентах, "
-                    "сохранённых на флешке роутера, и о проблемах с отправкой.")
+                    "сохранённых на флешке роутера, и о проблемах с отправкой.", answer=True)
     print("OK" if ok else "FAIL")
     return 0 if ok else 1
+
+
+# ---------------------------------------------------------------- меню бота (служба qbittorrent-nas-bot, параметр --bot)
+
+BTN_STATUS, BTN_SETTINGS = "📊 Статус", "⚙️ Настройки"
+MENU = {"keyboard": [[{"text": BTN_STATUS}, {"text": BTN_SETTINGS}]], "resize_keyboard": True}
+
+
+def bot_settings_text(b):
+    return ("⚙️ Настройки\n\n🔔 Уведомления: %s\n🌙 Не беспокоить: %s\n\n"
+            "Уведомления выключены: бот молчит, а торренты на роутер отправляются как обычно.\n"
+            "Не беспокоить: с 23:00 до 08:00 (по Берлину) сообщения приходят без звука."
+            % ("выключены" if b.get("off") else "включены", "включено" if b.get("quiet") else "выключено"))
+
+
+def bot_settings_kb(b):
+    off, quiet = bool(b.get("off")), bool(b.get("quiet"))
+    return {"inline_keyboard": [
+        [{"text": "🔔 Включить уведомления" if off else "🔕 Выключить уведомления", "callback_data": "off:%d" % (not off)}],
+        [{"text": "🌙 Не беспокоить (23:00–08:00) " + ("✅" if quiet else "⬜"), "callback_data": "quiet:%d" % (not quiet)}]]}
+
+
+def bot_status_text(c, b):
+    st = load_state()
+    on = subprocess.run(["systemctl", "is-enabled", "--quiet", TIMER], stderr=subprocess.DEVNULL).returncode == 0
+    lines = ["📊 Статус", "", "📤 Автоотправка на роутер: " + ("включена" if on else "выключена (включить: qbittorrent.sh → пункт 6 → 2)")]
+    ok, ready = False, []
+    if time.time() >= st.get("login_ban_until", 0):   # после отказа во входе не стучимся: qBittorrent банит адрес
+        try:
+            qb = QB()
+            ok = qb.login()
+            if ok:
+                ready = ready_torrents(qb, c)
+        except Exception:
+            ok = None
+    if ok:
+        lines.append("📦 Ждут отправки: %d" % len(ready))
+        for t in ready[:5]:
+            mark = "".join(" · " + x[len(MARK):] for x in tags_of(t) if x.startswith(MARK))
+            lines.append("  • <code>%s</code>%s" % (html.escape(t["name"], quote=False), html.escape(mark, quote=False)))
+        if len(ready) > 5:
+            lines.append("  и ещё %d" % (len(ready) - 5))
+    else:
+        lines.append("⚠️ qBittorrent не отвечает" if ok is None else "⚠️ qBittorrent не принимает сохранённый пароль (qbittorrent.sh → пункт 3 → 6)")
+    if st.get("connect_retry_at", 0) > time.time():
+        lines.append("⚠️ К роутеру подключиться не удалось, скоро повторю")
+    lines += ["", "🔔 Уведомления: " + ("выключены" if b.get("off") else "включены"),
+              "🌙 Не беспокоить: " + ("включено" if b.get("quiet") else "выключено")]
+    return "\n".join(lines)
+
+
+def bot_update(c, b, u):
+    cb = u.get("callback_query") or {}
+    msg = cb.get("message") or u.get("message") or {}
+    if str((msg.get("chat") or {}).get("id", "")) != str(c["tg_chat"]):
+        return   # отвечаем только в своём чате
+    if cb:
+        key, _, val = (cb.get("data") or "").partition(":")
+        if key in ("off", "quiet") and val in ("0", "1"):
+            b[key] = val == "1"
+            bot_save(b)
+        for method, params in (
+                ("answerCallbackQuery", {"callback_query_id": cb.get("id", "")}),
+                ("editMessageText", {"chat_id": c["tg_chat"], "message_id": msg.get("message_id", ""),
+                                     "text": bot_settings_text(b), "reply_markup": json.dumps(bot_settings_kb(b))})):
+            try:
+                tg_api(c["tg_token"], method, params)
+            except Exception:
+                pass   # старая кнопка или двойное нажатие («message is not modified»): выбор уже сохранён
+        return
+    text = (msg.get("text") or "").strip()
+    cmd = text.split("@")[0]
+    if cmd in ("/start", "/menu"):
+        tg_send(c, "✅ Меню бота включено", answer=True, keyboard=MENU)
+    elif text == BTN_STATUS or cmd == "/status":
+        tg_send(c, bot_status_text(c, b), as_html=True, answer=True)
+    elif text == BTN_SETTINGS or cmd == "/settings":
+        tg_send(c, bot_settings_text(b), answer=True, keyboard=bot_settings_kb(b))
+
+
+def cmd_bot():
+    c = load_conf()
+    if not c or not c["tg_token"] or not c["tg_chat"]:
+        return 0
+    token, b, complained = c["tg_token"], bot_load(), False
+    while True:
+        try:
+            if b.get("id") != token.split(":")[0]:   # первый запуск или другой бот: старые сообщения пропускаем
+                old = tg_api(token, "getUpdates", {"offset": -1, "timeout": 0})["result"]
+                b.update({"id": token.split(":")[0], "offset": old[-1]["update_id"] + 1 if old else 0, "menu": 0})
+                bot_save(b)
+            if not b.get("menu"):
+                tg_send(c, "✅ Меню бота включено", answer=True, keyboard=MENU)   # не дошло - меню покажет /start
+                b["menu"] = 1
+                bot_save(b)
+            res = tg_api(token, "getUpdates", {"offset": b["offset"], "timeout": 50,
+                                               "allowed_updates": '["message","callback_query"]'}, timeout=70)["result"]
+            complained = False
+        except Exception as e:
+            if isinstance(e, urllib.error.HTTPError) and not complained:
+                log("Меню бота: Telegram ответил ошибкой %d%s." % (e.code, " (этого бота слушает ещё одна программа)" if e.code == 409 else ""))
+                complained = True
+            time.sleep(60 if complained else 10)
+            continue
+        for u in res:
+            b["offset"] = u["update_id"] + 1
+            bot_save(b)   # до обработки: сообщение, на котором случилась ошибка, не повторяется бесконечно
+            try:
+                bot_update(c, b, u)
+            except Exception as e:
+                log("Меню бота: ошибка (%s)." % str(e).replace(token, "***"))
 
 
 def setup_finish(qb, p, c):
@@ -2568,6 +2723,8 @@ def main():
         return cmd_unsetup_qb()
     if args and args[0] == "--tg-test":
         return cmd_tg_test()
+    if args and args[0] == "--bot":
+        return cmd_bot()
     lock = open(LOCK, "w")
     force = "--force" in args
     try:
@@ -2585,7 +2742,7 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 NASEOF
-    sed -i "s|__CONF__|${NAS_CONF}|; s|__CRED__|${CRED_FILE}|; s|__QBCONF__|${QB_CONF}|; s|__LOG__|${NAS_LOG}|; s|__LOCK__|${NAS_LOCK}|; s|__STATE__|${NAS_STATE}|; s|__QUEUE__|${NAS_QUEUE}|; s|__DONEQ__|${NAS_DONEQ}|; s|__SKIPCAT__|${NAS_SKIP_CAT}|" "$target"
+    sed -i "s|__CONF__|${NAS_CONF}|; s|__CRED__|${CRED_FILE}|; s|__QBCONF__|${QB_CONF}|; s|__LOG__|${NAS_LOG}|; s|__LOCK__|${NAS_LOCK}|; s|__STATE__|${NAS_STATE}|; s|__QUEUE__|${NAS_QUEUE}|; s|__DONEQ__|${NAS_DONEQ}|; s|__BOT__|${NAS_BOT}|; s|__TIMER__|${NAS_TIMER}|; s|__SKIPCAT__|${NAS_SKIP_CAT}|" "$target"
     chmod 755 "$target"
 }
 
@@ -2670,6 +2827,45 @@ EOF
     systemctl daemon-reload
 }
 
+# Бот отправки на NAS - тот же, что у Lampa? Одного бота может слушать только одна программа, меню там уже занято
+nas_bot_shared() {
+    local tok; tok=$(nas_get tg_token)
+    [[ -n "$tok" && -f /etc/lampa-notify.conf ]] && grep -qF -- "$tok" /etc/lampa-notify.conf
+}
+
+# Служба меню бота: включает или убирает её по текущим настройкам Telegram (повторный вызов безопасен)
+nas_bot_sync() {
+    if [[ -z "$(nas_get tg_token)" ]] || nas_bot_shared; then
+        nas_bot_remove
+        return
+    fi
+    cat > "/etc/systemd/system/${NAS_BOT_SVC}" <<EOF
+[Unit]
+Description=Меню бота Telegram для отправки торрентов на NAS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 ${NAS_SCRIPT} --bot
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable "$NAS_BOT_SVC" &>/dev/null
+    systemctl restart "$NAS_BOT_SVC" &>/dev/null
+}
+
+nas_bot_remove() {
+    rm -f "$NAS_BOT" "${NAS_BOT}.tmp"
+    [[ -f "/etc/systemd/system/${NAS_BOT_SVC}" ]] || return 0
+    systemctl disable --now "$NAS_BOT_SVC" &>/dev/null
+    rm -f "/etc/systemd/system/${NAS_BOT_SVC}" "$NAS_BOT" "${NAS_BOT}.tmp"
+    systemctl daemon-reload
+}
+
 nas_enable() {
     nas_configured || { echo -e "${RED}Сначала настройте подключение: пункт 6 → 1.${NC}"; return 1; }
     nas_need_ready || return 1
@@ -2703,6 +2899,7 @@ nas_disable() {
 remove_nas() {
     systemctl disable --now "$NAS_TIMER" "$NAS_PATH" "$NAS_DONE_PATH" &>/dev/null
     systemctl stop "${NAS_SVC}.service" "${NAS_SVC}-new.service" &>/dev/null
+    nas_bot_remove
     # Убираем из qBittorrent свою команду «после загрузки» (чужую не трогаем). Категория «без NAS» остаётся.
     if [[ -f "$NAS_SCRIPT" ]] && systemctl is-active --quiet "$QB_SVC"; then
         if [[ "$(python3 "$NAS_SCRIPT" --unsetup-qb 2>/dev/null)" == "AUTORUN=REMOVED" ]]; then
@@ -3118,10 +3315,14 @@ nas_setup_qb() {
 nas_upgrade() {
     nas_configured || return 0
     # Файл отправщика на сервере отличается от того, что в этом скрипте: ставим новый (настройки не меняются)
-    local tmp
+    local tmp fresh=0
     if [[ -f "$NAS_SCRIPT" ]] && tmp=$(mktemp "${NAS_SCRIPT}.XXXXXX"); then
         write_nas_sender "$tmp"
-        if cmp -s "$tmp" "$NAS_SCRIPT"; then rm -f "$tmp"; else mv -f "$tmp" "$NAS_SCRIPT"; echo -e "\n${GREEN}✅ Программа отправки на NAS обновлена.${NC}"; fi
+        if cmp -s "$tmp" "$NAS_SCRIPT"; then rm -f "$tmp"; else mv -f "$tmp" "$NAS_SCRIPT"; fresh=1; echo -e "\n${GREEN}✅ Программа отправки на NAS обновлена.${NC}"; fi
+    fi
+    # Меню бота: добавляем тем, у кого его ещё нет, и перезапускаем с новым кодом
+    if [[ -n "$(nas_get tg_token)" ]] && { (( fresh )) || nas_bot_shared || ! systemctl is-active --quiet "$NAS_BOT_SVC"; }; then
+        nas_bot_sync
     fi
     [[ -z "$(nas_get skip_category)" ]] || return 0
     systemctl is-active --quiet "$QB_SVC" || return 0
@@ -3222,6 +3423,19 @@ except Exception: print("")' 2>/dev/null)
 
 # Настройка уведомлений (в конце пункта 6 → 1 и пункт 6 → 7)
 nas_tg_setup() {
+    nas_tg_dialog
+    local rc=$?
+    nas_configured || return $rc
+    nas_bot_sync
+    if nas_bot_shared; then
+        nas_note "Это бот от Lampa, меню в нём занято Lampa. Чтобы было и меню отправки, подключите отдельного бота: пункт 6 → 7."
+    elif [[ -n "$(nas_get tg_token)" ]]; then
+        echo "  В боте есть меню: 📊 Статус и ⚙️ Настройки (включить или выключить уведомления, «Не беспокоить»)."
+    fi
+    return $rc
+}
+
+nas_tg_dialog() {
     nas_configured || { echo -e "${RED}Сначала настройте подключение: пункт 6 → 1.${NC}"; return 1; }
     [[ -f "$NAS_SCRIPT" ]] || write_nas_sender "$NAS_SCRIPT"
     local cur_tok cur_chat cur_bot a tok="" chat="" found=() i line
@@ -3235,7 +3449,7 @@ nas_tg_setup() {
     echo
     if [[ -n "$cur_tok" && -n "$cur_chat" ]]; then
         cur_bot=$(nas_tg_botname "$cur_tok")
-        echo -e "  Сейчас: ${GREEN}включены${NC}, бот @${cur_bot:-?}"
+        echo -e "  Сейчас: $(nas_tg_state), бот @${cur_bot:-?}"
         echo
         echo "  1) Оставить и отправить проверочное сообщение"
         echo "  2) Подключить другого бота"
@@ -3248,7 +3462,7 @@ nas_tg_setup() {
                    echo -e "  ${RED}❌ Не отправилось. Проверьте, что бот не заблокирован, или подключите другого (пункт 6 → 7).${NC}"
                fi
                return 0 ;;
-            2) ;;
+            2) systemctl stop "$NAS_BOT_SVC" &>/dev/null ;;   # иначе служба меню перехватит сообщение новому боту, если он тот же
             3) nas_set_tg "" ""; echo -e "  ${GREEN}Уведомления выключены.${NC} Включить: пункт 6 → 7."; return 0 ;;
             *) echo "  Неверный выбор."; return 1 ;;
         esac
@@ -3278,6 +3492,7 @@ nas_tg_setup() {
         nas_tg_new_bot || return 1
     fi
 
+    rm -f "$NAS_BOT"   # подключён бот: выбор кнопок начинается с чистого листа
     nas_set_tg "$tok" "$chat" || { echo -e "  ${RED}❌ Не удалось сохранить настройки.${NC}"; return 1; }
     echo
     echo "  Отправляю проверочное сообщение..."
@@ -3296,6 +3511,15 @@ nas_tg_setup() {
     echo -e "  ${GREEN}✅ Уведомления включены.${NC}"
 }
 
+# Включены ли уведомления (их можно выключить кнопкой в самом боте)
+nas_tg_state() {
+    if grep -q '"off": true' "$NAS_BOT" 2>/dev/null; then
+        echo "${YELLOW}выключены в боте${NC} (включить: в боте ⚙️ Настройки)"
+    else
+        echo "${GREEN}включены${NC}"
+    fi
+}
+
 nas_status() {
     echo -e "\n${YELLOW}=== Статус отправки на NAS ===${NC}"
     if ! nas_configured; then
@@ -3307,7 +3531,7 @@ nas_status() {
     echo "Отправляем:  все новые торренты, кроме категории «${NAS_SKIP_CAT}»"
     echo "Удалять с сервера после отправки: $(nas_get delete | sed 's/yes/да/; s/no/нет/')"
     if [[ -n "$(nas_get pin)" ]]; then echo "Сертификат:  по сохранённому отпечатку"; else echo "Сертификат:  обычная проверка"; fi
-    if [[ -n "$(nas_get tg_token)" ]]; then echo "Telegram:    уведомления включены"; else echo "Telegram:    выключен (включить: пункт 6 → 7)"; fi
+    if [[ -n "$(nas_get tg_token)" ]]; then echo -e "Telegram:    уведомления $(nas_tg_state)"; else echo "Telegram:    выключен (включить: пункт 6 → 7)"; fi
     if nas_timer_on; then
         echo -e "Автоотправка: ${GREEN}включена${NC}"
     else
