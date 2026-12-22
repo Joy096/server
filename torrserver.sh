@@ -1001,8 +1001,43 @@ setup_vpn() {
     return 0
 }
 
+# ffprobe (входит в пакет ffmpeg): без него TorrServer не сохраняет позицию просмотра (тайм-код)
+# и не отдаёт приложениям данные о дорожках. TorrServer ищет его только при своём запуске:
+# сначала в PATH, потом рядом со своим файлом.
+ffprobe_present() { command -v ffprobe &>/dev/null || [[ -x "$TS_DIR/ffprobe" ]]; }
+
+install_ffprobe() {
+    ffprobe_present && return 0
+    echo -e "\n${YELLOW}=== Установка ffprobe (пакет ffmpeg) ===${NC}"
+    echo "Нужен TorrServer, чтобы запоминать позицию просмотра и показывать данные о дорожках."
+    apt_install_tracked ffmpeg
+    hash -r
+    if ffprobe_present; then
+        echo -e "${GREEN}✅ ffprobe установлен.${NC}"
+    else
+        echo -e "${YELLOW}⚠️ ffprobe установить не удалось. TorrServer работает и без него, но позиция просмотра не сохраняется.${NC}"
+        echo "   Повторить позже: пункт 3 → 8."
+        return 1
+    fi
+}
+
+# Пункт 3 → 8: поставить ffprobe на уже работающий TorrServer
+add_ffprobe() {
+    ts_need_installed || return
+    if ffprobe_present; then
+        echo -e "${GREEN}ffprobe уже установлен.${NC} Если его поставили при работающем TorrServer, перезапустите TorrServer: пункт 3 → 2."
+        return
+    fi
+    install_ffprobe || return
+    if systemctl is-active --quiet "$TS_SVC"; then
+        echo "Перезапускаю TorrServer, чтобы он увидел ffprobe..."
+        ts_restart
+    fi
+}
+
 # Установка самого TorrServer (общая часть для режимов с VPN и без)
 install_torrserver_core() {
+    install_ffprobe   # до TorrServer: он ищет ffprobe только при запуске; ошибка установку не прерывает
     echo "Если установщик спросит про запуск от root, отвечайте «да»: так проверена вся схема."
 
     # Запоминаем, был ли пользователь torrserver до установщика (он мог создать его сам)
@@ -1106,6 +1141,11 @@ check_vpn() {
 check_torrserver() {
     echo -e "\n${YELLOW}=== Проверка статуса TorrServer ===${NC}"
     systemctl status "$TS_SVC" --no-pager
+    if ffprobe_present; then
+        echo -e "\nffprobe: ${GREEN}установлен${NC} (позиция просмотра и данные о дорожках)"
+    else
+        echo -e "\nffprobe: ${YELLOW}не установлен${NC}, позиция просмотра не сохраняется. Установить: пункт 3 → 8."
+    fi
 }
 
 check_safety() {
@@ -1757,8 +1797,13 @@ torrserver_menu() {
         else
             echo "7. Включить автообновление TorrServer (каждую ночь в 2:20 по времени сервера)"
         fi
+        if ffprobe_present; then
+            echo "8. ffprobe: установлен (позиция просмотра и данные о дорожках)"
+        else
+            echo "8. Установить ffprobe (чтобы сохранялась позиция просмотра; TorrServer перезапустится)"
+        fi
         echo "0. Назад"
-        read -rp "Выберите [0-7]: " c || return
+        read -rp "Выберите [0-8]: " c || return
         case "$c" in
             1) if systemctl is-active --quiet "$TS_SVC"; then ts_stop; else ts_start; fi ;;
             2) ts_restart ;;
@@ -1767,6 +1812,7 @@ torrserver_menu() {
             5) run_ssl_script ;;
             6) run_update_now ;;
             7) if autoupdate_present; then disable_autoupdate; else enable_autoupdate; fi ;;
+            8) add_ffprobe ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
         esac
