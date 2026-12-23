@@ -1743,7 +1743,7 @@ TIMER = "__TIMER__"
 FINISH = "/usr/bin/touch " + DONEQ + "/%K"    # что qBittorrent запускает, когда торрент скачан
 
 TAG = "nas-sent"
-MARK = "NAS: "             # начало временной метки хода отправки: «NAS: 45%», «NAS: роутер недоступен»
+MARK = "NAS: "             # начало временной метки хода отправки: «NAS: 45% · 6.6 МБ/с», «NAS: роутер недоступен». Без запятых: qBittorrent делит по ним метки
 TAG_AUTO = "nas-auto"     # метка прежней версии: только чтобы её убрать
 SKIP_CAT = "__SKIPCAT__"  # категория «не отправлять»
 TAG_SKIP = "nas-skip"     # не трогать (свои торренты из пункта 3 → 4)
@@ -1992,7 +1992,7 @@ def tags_of(t):
 
 
 def clear_marks(qb):
-    """Убирает метки хода отправки («NAS: 45%»)."""
+    """Убирает метки хода отправки («NAS: 45% · 6.6 МБ/с»)."""
     old = [x for x in json.loads(qb.call("/api/v2/torrents/tags")) if x.startswith(MARK)]
     if old:
         qb.call("/api/v2/torrents/deleteTags", {"tags": ",".join(old)})
@@ -2004,6 +2004,7 @@ class Progress:
     def __init__(self, qb, hash_, total=0):
         self.qb, self.hash, self.total = qb, hash_, total
         self.done, self.mark, self.last = 0, None, 0
+        self.sent, self.samples = 0, [(time.time(), 0)]   # для скорости: сколько передано к этому времени
 
     def set(self, text):
         mark = MARK + text if text else None
@@ -2018,12 +2019,23 @@ class Progress:
             pass
         self.mark = mark
 
-    def add(self, n):
+    def add(self, n, sent=True):
+        """sent=False - эта часть уже была на роутере: в проценте учитывается, в скорости нет."""
         self.done += n
+        if sent:
+            self.sent += n
         now = time.time()
         if now - self.last >= 2:
             self.last = now
-            self.set("%d%%" % (min(self.done, self.total) * 100 // max(self.total, 1)))
+            # Скорость за последние 10 секунд
+            self.samples = [s for s in self.samples if now - s[0] <= 10] or self.samples[-1:]
+            t0, b0 = self.samples[0]
+            self.samples.append((now, self.sent))
+            speed = (self.sent - b0) / (now - t0) if now > t0 else 0
+            text = "%d%%" % (min(self.done, self.total) * 100 // max(self.total, 1))
+            if speed >= 1:
+                text += " · %s/с" % human_size(speed).replace(",", ".")
+            self.set(text)
 
 
 def clear_queue(path):
@@ -2175,7 +2187,7 @@ def upload_file(conn, local, remote_dir, name, progress):
     ensure_dir(ftp, remote_dir)
     rs = remote_size(ftp, name)
     if rs == size:
-        progress.add(size)
+        progress.add(size, sent=False)
         return "есть"
     if rs is not None:
         ftp.delete(name)                 # на роутере файл другого размера (старый или битый)
@@ -2184,7 +2196,7 @@ def upload_file(conn, local, remote_dir, name, progress):
     if ps > size:
         ftp.delete(part)
         ps = 0
-    progress.add(ps)
+    progress.add(ps, sent=False)
     if ps < size:
         with open(local, "rb") as f:
             if ps:
@@ -2572,7 +2584,7 @@ def bot_status_text(c, b):
     if ok:
         lines.append("📦 Ждут отправки: %d" % len(ready))
         for t in ready[:5]:
-            mark = "".join(" · " + x[len(MARK):] for x in tags_of(t) if x.startswith(MARK))
+            mark = "".join(" · " + x[len(MARK):].replace(".", ",") for x in tags_of(t) if x.startswith(MARK))
             lines.append("  • <code>%s</code>%s" % (html.escape(t["name"], quote=False), html.escape(mark, quote=False)))
         if len(ready) > 5:
             lines.append("  и ещё %d" % (len(ready) - 5))
