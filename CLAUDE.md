@@ -13,11 +13,12 @@
 | `torrserver.sh` | `torrserver.md` | TorrServer + WireGuard VPN с kill-switch (через VPN идёт только трафик пользователя `torrserver`), профили weak/strong |
 | `qbittorrent.sh` | `qbittorrent.md` | qBittorrent-nox + тот же WireGuard-туннель (можно общий с TorrServer) + kill-switch, создание торрентов и раздача |
 | `jackett.sh` | `jackett.md` | Jackett, пароль и API key, Indexers, FlareSolverr или Byparr в Docker, автосоздание swap |
-| `ssl.sh` | `ssl.md` | сертификаты (acme.sh) и HTTPS для qBittorrent, TorrServer, Jackett, Nextcloud, AdGuard, 3X-UI, веб-панели Minecraft |
+| `ssl.sh` | `ssl.md` | сертификаты (acme.sh) и HTTPS для qBittorrent, TorrServer, Jackett, Nextcloud, AdGuard, 3X-UI, веб-панели Minecraft, мониторинга |
 | `rustdesk.sh` | `rustdesk.md` | свой сервер RustDesk (hbbs/hbbr) для Oracle Micro и Ampere |
 | `lampa.sh` | `lampa.md` | Lampa на сервере (сайт через nginx), уведомления Lampa в Telegram |
 | `adguard_home.sh` | `adguard_home.md` | AdGuard Home (snap), копия настроек на Google Drive |
 | `server_setup.sh` | `server_setup.md` | базовая настройка нового сервера, автообновление |
+| `monitoring.sh` | `monitoring.md` | состояние сервера в браузере (`monitoring.py`, `monitoring.html`): процессор, память, диск, сеть, программы; только просмотр, вход по паролю и отпечатку |
 | `claude_access.sh` | `claude_access.md` | доступ Claude Code к серверу по SSH только для просмотра (пользователь `claude-view`, одна команда `claude-view`) |
 | `minecraft_bedrock.sh` | `minecraft_bedrock.md` | серверы Minecraft Bedrock: установка, настройки, копии (и на Google Диск), обновление, автоматическая оптимизация под Micro и Ampere, веб-панель (`minecraft_panel.py`, `minecraft_panel.html`) |
 | `main.sh` | `main.md` | общее меню, запускает любой скрипт репозитория по номеру (свежая версия с GitHub) |

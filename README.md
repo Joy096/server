@@ -18,6 +18,10 @@
     ```bash
     wget -O server_setup.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/server_setup.sh && sudo bash server_setup.sh
     ```
+*   **[`monitoring.sh`](https://github.com/Joy096/server/raw/refs/heads/main/monitoring.sh):** Страница в браузере с состоянием сервера: процессор, память, диск, сеть, программы и графики за сутки. Только просмотр. Вход по паролю, а после включения HTTPS и по отпечатку. Подробнее: [`monitoring.md`](https://github.com/Joy096/server/blob/main/monitoring.md).
+    ```bash
+    wget -O monitoring.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/monitoring.sh && sudo bash monitoring.sh
+    ```
 *   **[`aapanel_update.sh`](https://github.com/Joy096/server/raw/refs/heads/main/aapanel_update.sh):** Обновление панели aaPanel: запускает `bt 16`.
     ```bash
     wget -O aapanel_update.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/aapanel_update.sh && sudo bash aapanel_update.sh
@@ -142,6 +146,10 @@
 *   **[`server_setup.sh`](https://github.com/Joy096/server/raw/refs/heads/main/server_setup.sh):** Початкове налаштування нового сервера: оновлення системи, брандмауер UFW (SSH, 80, 443), BBR, локаль і часовий пояс, копіювання SSH-ключів у root, нічне автооновлення через cron. ⚠️ Наприкінці перезавантажує сервер. Запускайте першим.
     ```bash
     wget -O server_setup.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/server_setup.sh && sudo bash server_setup.sh
+    ```
+*   **[`monitoring.sh`](https://github.com/Joy096/server/raw/refs/heads/main/monitoring.sh):** Сторінка в браузері зі станом сервера: процесор, пам'ять, диск, мережа, програми та графіки за добу. Лише перегляд. Вхід за паролем, а після ввімкнення HTTPS і за відбитком пальця. Докладніше: [`monitoring.md`](https://github.com/Joy096/server/blob/main/monitoring.md).
+    ```bash
+    wget -O monitoring.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/monitoring.sh && sudo bash monitoring.sh
     ```
 *   **[`aapanel_update.sh`](https://github.com/Joy096/server/raw/refs/heads/main/aapanel_update.sh):** Оновлення панелі aaPanel: запускає `bt 16`.
     ```bash
@@ -268,6 +276,10 @@ Every script below comes with a ready-made command: it downloads the file (repla
     ```bash
     wget -O server_setup.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/server_setup.sh && sudo bash server_setup.sh
     ```
+*   **[`monitoring.sh`](https://github.com/Joy096/server/raw/refs/heads/main/monitoring.sh):** A web page with the server status: CPU, memory, disk, network, programs and 24-hour charts. View only. Password login, plus fingerprint login once HTTPS is on. Details: [`monitoring.md`](https://github.com/Joy096/server/blob/main/monitoring.md).
+    ```bash
+    wget -O monitoring.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/monitoring.sh && sudo bash monitoring.sh
+    ```
 *   **[`aapanel_update.sh`](https://github.com/Joy096/server/raw/refs/heads/main/aapanel_update.sh):** Updates the aaPanel control panel: runs `bt 16`.
     ```bash
     wget -O aapanel_update.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/aapanel_update.sh && sudo bash aapanel_update.sh
@@ -392,6 +404,10 @@ Każdy skrypt poniżej ma gotowe polecenie: pobiera plik (zastępując starszą 
 *   **[`server_setup.sh`](https://github.com/Joy096/server/raw/refs/heads/main/server_setup.sh):** Wstępna konfiguracja nowego serwera: aktualizacja systemu, zapora UFW (SSH, 80, 443), BBR, ustawienia regionalne i strefa czasowa, kopiowanie kluczy SSH do roota, nocna automatyczna aktualizacja przez cron. ⚠️ Na końcu restartuje serwer. Uruchom go jako pierwszy.
     ```bash
     wget -O server_setup.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/server_setup.sh && sudo bash server_setup.sh
+    ```
+*   **[`monitoring.sh`](https://github.com/Joy096/server/raw/refs/heads/main/monitoring.sh):** Strona w przeglądarce ze stanem serwera: procesor, pamięć, dysk, sieć, programy i wykresy z ostatniej doby. Tylko podgląd. Logowanie hasłem, a po włączeniu HTTPS także odciskiem palca. Szczegóły: [`monitoring.md`](https://github.com/Joy096/server/blob/main/monitoring.md).
+    ```bash
+    wget -O monitoring.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/monitoring.sh && sudo bash monitoring.sh
     ```
 *   **[`aapanel_update.sh`](https://github.com/Joy096/server/raw/refs/heads/main/aapanel_update.sh):** Aktualizacja panelu aaPanel: uruchamia `bt 16`.
     ```bash

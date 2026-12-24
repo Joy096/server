@@ -166,7 +166,7 @@ sudo "${APT_ENV[@]}" aptitude upgrade -y
 
 # Защита Always Free сервера Oracle от отключения за простой (скрипт keepalive.sh).
 # Нужна только на бесплатных серверах Oracle Cloud; на других серверах ответьте n.
-# Если скачать keepalive.sh не получилось, настройка не прерывается: его можно поставить позже (меню main.sh, пункт 4).
+# Если скачать keepalive.sh не получилось, настройка не прерывается: его можно поставить позже (меню main.sh, пункт 5).
 KEEPALIVE_URL="https://raw.githubusercontent.com/Joy096/server/refs/heads/main/keepalive.sh"
 echo ""
 echo "=== Защита от отключения за простой (keepalive) ==="
@@ -185,12 +185,41 @@ if [ "$KA_INSTALL" = "1" ]; then
     KA_TMP=$(mktemp /tmp/keepalive.XXXXXX.sh)
     if { curl -fsSL --max-time 30 "$KEEPALIVE_URL" -o "$KA_TMP" 2>/dev/null || wget -q -T 30 -O "$KA_TMP" "$KEEPALIVE_URL" 2>/dev/null; } \
         && [ -s "$KA_TMP" ] && head -n 1 "$KA_TMP" | grep -q '^#!.*bash'; then
-        sudo bash "$KA_TMP" --install || echo "Установка защиты не завершилась. Её можно повторить позже: main.sh, пункт 4 (Keepalive)."
+        sudo bash "$KA_TMP" --install || echo "Установка защиты не завершилась. Её можно повторить позже: main.sh, пункт 5 (Keepalive)."
     else
-        echo "Не удалось скачать keepalive.sh (нет интернета или файла нет в репозитории). Установить защиту можно позже: main.sh, пункт 4 (Keepalive)."
+        echo "Не удалось скачать keepalive.sh (нет интернета или файла нет в репозитории). Установить защиту можно позже: main.sh, пункт 5 (Keepalive)."
     fi
     rm -f "$KA_TMP"
 fi
 
-# Перезагрузкв
+# Состояние сервера в браузере (скрипт monitoring.sh). Логин и пароль задаются здесь же, адрес выводится в конце.
+# Если скачать не получилось, настройка не прерывается: мониторинг можно поставить позже (меню main.sh, пункт 3).
+MONITORING_URL="https://raw.githubusercontent.com/Joy096/server/refs/heads/main/monitoring.sh"
+echo ""
+echo "=== Мониторинг: состояние сервера в браузере ==="
+echo "Страница показывает процессор, память, диск, сеть и программы. Управлять сервером через неё нельзя."
+while true; do
+    read -rp "Установить мониторинг? [Y/n, Enter = Y (да)]: " MON_ANSWER || { MON_ANSWER="n"; echo ""; }
+    case "$MON_ANSWER" in
+        ""|y|Y|д|Д) MON_INSTALL=1; break ;;
+        n|N|н|Н)    MON_INSTALL=0; break ;;
+        *) echo "Введите y (да) или n (нет). Enter = y." ;;
+    esac
+done
+if [ "$MON_INSTALL" = "1" ]; then
+    MON_TMP=$(mktemp /tmp/monitoring.XXXXXX.sh)
+    if { curl -fsSL --max-time 30 "$MONITORING_URL" -o "$MON_TMP" 2>/dev/null || wget -q -T 30 -O "$MON_TMP" "$MONITORING_URL" 2>/dev/null; } \
+        && [ -s "$MON_TMP" ] && head -n 1 "$MON_TMP" | grep -q '^#!.*bash'; then
+        sudo bash "$MON_TMP" --install && MON_DONE=1 || echo "Установка мониторинга не завершилась. Её можно повторить позже: main.sh, пункт 3 (Мониторинг)."
+    else
+        echo "Не удалось скачать monitoring.sh (нет интернета или файла нет в репозитории). Установить мониторинг можно позже: main.sh, пункт 3 (Мониторинг)."
+    fi
+    rm -f "$MON_TMP"
+    echo ""
+    # Пауза, чтобы успеть записать адрес страницы
+    [ "$MON_DONE" = "1" ] && echo "Запишите адрес страницы (он выше). После перезагрузки она запустится сама."
+    read -rp "Нажмите Enter, чтобы закончить настройку и перезагрузить сервер: " _ || echo ""
+fi
+
+# Перезагрузка
 sudo reboot

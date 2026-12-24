@@ -718,6 +718,19 @@ else
     log "8. Веб-панель Minecraft не найдена, пропускаем."
 fi
 
+# Мониторинг сервера: сертификат ставит и проверяет сам monitoring.sh (его копия на сервере)
+MON_SCRIPT="/usr/local/lib/monitoring/monitoring.sh"
+if [[ -f /etc/systemd/system/server-monitoring.service && -f "${MON_SCRIPT}" ]]; then
+    log "9. Обнаружен мониторинг сервера. Устанавливаем сертификат и включаем HTTPS..."
+    if bash "${MON_SCRIPT}" --https "${DOMAIN}"; then
+        log "Мониторинг: HTTPS включён, сертификат обновлён."
+    else
+        log "Мониторинг: HTTPS не включён. Смотрите: journalctl -u server-monitoring -n 30"
+    fi
+else
+    log "9. Мониторинг сервера не найден, пропускаем."
+fi
+
 log "====== Развертывание для ${DOMAIN} завершено. ======"; echo "" >> "${LOG_FILE}"
 EOF
     chmod +x "${HOOK_SCRIPT_PATH}"
@@ -1188,6 +1201,14 @@ remove_minecraft_https() {
     bash "${mc_script}" --panel-https off
 }
 
+# Возвращает мониторинг сервера на http:// и удаляет его копию сертификата
+remove_monitoring_https() {
+    local mon_script="/usr/local/lib/monitoring/monitoring.sh"
+    [[ -f /etc/systemd/system/server-monitoring.service && -f "${mon_script}" ]] || return 0
+    LOGD "Отключаем HTTPS в мониторинге сервера..."
+    bash "${mon_script}" --https off
+}
+
 remove_acme() {
     LOGI "Начинаем удаление acme.sh..."
     remove_qbittorrent_https
@@ -1195,6 +1216,7 @@ remove_acme() {
     remove_torrserver_https
     remove_jackett_https
     remove_minecraft_https
+    remove_monitoring_https
     if [ -f "$HOME/.acme.sh/acme.sh" ]; then
         ~/.acme.sh/acme.sh --uninstall
         LOGI "acme.sh и задача cron успешно удалены."
@@ -1226,7 +1248,7 @@ show_cert_path() {
 }
 
 # --- СТАТУС ПРОГРАММ И HTTPS ---
-APPS_LIST=("Nextcloud" "AdGuard Home" "3X-UI" "qBittorrent" "TorrServer" "Jackett" "Minecraft")
+APPS_LIST=("Nextcloud" "AdGuard Home" "3X-UI" "qBittorrent" "TorrServer" "Jackett" "Minecraft" "Monitoring")
 
 # Отвечает ли порт по HTTPS (проверка с самого сервера, имя в сертификате не проверяем)
 https_answers() {
@@ -1308,6 +1330,15 @@ app_https_state() {
             if [[ -n "$(jq -r '.domain // empty' "${f}" 2>/dev/null)" ]]; then
                 APP_STATE="on"
                 APP_PORT=$(jq -r '.port // empty' "${f}" 2>/dev/null)
+            fi
+            ;;
+        "Monitoring")
+            [[ -f /etc/systemd/system/server-monitoring.service ]] || return 0
+            APP_STATE="off"
+            f="/etc/monitoring/config"
+            if grep -q '^DOMAIN=.' "${f}" 2>/dev/null; then
+                APP_STATE="on"
+                APP_PORT=$(sed -n 's/^PORT=//p' "${f}")
             fi
             ;;
     esac

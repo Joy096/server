@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Состояние сервера</title><meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232447f0'/%3E%3Cpath d='M5 18h6l3-9 5 15 3-6h5' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geologica:wght@400;600;800&family=Onest:wght@400;500;700&family=Sofia+Sans+Semi+Condensed:wght@400;600;800&display=swap">
+<style>
+*{box-sizing:border-box;min-width:0}
+/* Вид 1: Сводка (он же экран входа) */
+body{--bg:#fff;--ink:#10172e;--dim:#5a627a;--acc:#2447f0;--on:#fff;--track:#e3e8fb;--line:#e4e7f0;--bad:#d3261f;--seg:#eef1fb;
+ color-scheme:light;margin:0;min-height:100vh;font:16px/1.5 Onest,system-ui,sans-serif;background:var(--bg);color:var(--ink);font-variant-numeric:tabular-nums;overflow-x:clip}
+/* Вид 2: Приборы */
+body.gauges{--bg:#191b1d;--ink:#f4f1ea;--dim:#a9aaa6;--acc:#ff6a3d;--on:#191b1d;--track:#3a3d40;--line:#34373a;--bad:#ff6a3d;--seg:#2a2d30;color-scheme:dark;font-family:"Sofia Sans Semi Condensed",system-ui,sans-serif;font-size:18px}
+/* Вид 3: Сутки */
+body.day{--ink:#17110f;--dim:#6b5e59;--acc:#ff4a1c;--on:#17110f;--track:#ffe3da;--line:#eee3df;--bad:#d3261f;--seg:#f7efec;font-family:Geologica,system-ui,sans-serif}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer;min-height:44px;padding:0 14px;border-radius:8px}
+button:disabled{opacity:.55;cursor:default}
+h1,h2,p,dl,dd{margin:0}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+::selection{background:var(--acc);color:var(--on)}
+[hidden]{display:none!important}
+svg{display:block;width:100%}
+.w{max-width:1180px;margin:auto;padding:16px 20px 48px}
+#top{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px 16px;max-width:1180px;margin:auto;padding:16px 20px 0}
+#top p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim)}#top b{color:var(--ink);margin-right:10px}
+#seg{display:flex;background:var(--seg);border-radius:10px;padding:3px}
+#seg button{min-height:38px;flex:1 0 auto;color:var(--dim)}#seg button[aria-pressed=true]{background:var(--bg);color:var(--ink)}
+#gear{width:44px;padding:10px}
+#off{background:var(--bad);color:#fff;text-align:center;padding:10px 16px}
+body.gauges #off{color:#191b1d}
+h2{font-size:20px;line-height:1.25;margin-bottom:12px}
+.track{height:8px;border-radius:4px;background:var(--track);overflow:hidden}
+.track i{display:block;height:100%;border-radius:4px;background:var(--acc);transition:width .6s cubic-bezier(.2,.8,.2,1)}
+.track.hot i{background:var(--bad)}
+.chart{position:relative;touch-action:pan-y}
+.chart text{fill:var(--dim);font-size:13px}
+.empty{color:var(--dim);display:grid;place-content:center;text-align:center;padding:0 20px}
+.tip{position:absolute;top:0;pointer-events:none;background:var(--ink);color:var(--bg);border-radius:8px;padding:5px 10px;font-size:14px;white-space:nowrap}
+.prog{display:grid;grid-template-columns:minmax(0,1fr) 64px 84px;gap:0 12px;padding:11px 0;border-top:1px solid var(--line);align-items:baseline}
+.prog span+span,.prog b~span{text-align:right}.prog b{font-weight:500;overflow-wrap:anywhere}.prog:first-child{border:0;color:var(--dim)}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:18px 24px}
+.facts dt{color:var(--dim)}.facts dd{font-size:20px;font-weight:600}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:48px}
+/* Сводка */
+.calm h1{font-size:clamp(36px,6vw,52px);line-height:1.05;letter-spacing:-.03em;margin:24px 0 12px;text-wrap:balance}
+.calm .lead{font-size:18px;color:var(--dim);max-width:44ch;margin-bottom:28px}
+.calm .row{padding:18px 0;border-top:1px solid var(--line)}.calm .row:first-child{border:0}
+.calm .row div:first-child{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+.calm .row strong{font-size:26px;line-height:1.2}.calm .row p{color:var(--dim);font-size:15px;margin-top:6px}
+.calm .two{align-items:end}.calm .two+.two{margin-top:44px;align-items:start}
+/* Приборы */
+.dials{display:grid;grid-template-columns:1fr 1.45fr 1fr;align-items:end;gap:20px;margin:0 0 28px}
+.dial{position:relative;text-align:center}.dial .in{position:absolute;inset:0;display:grid;place-content:center}
+.dial strong{font-size:52px;line-height:1;font-weight:800}.dial.big strong{font-size:104px}
+.dial .in>span{font-size:19px;color:var(--dim)}
+.dial line{stroke:var(--track);stroke-width:3;stroke-linecap:round;transition:stroke .4s}
+.dial line.on{stroke:var(--ink)}.dial line.z{stroke:#6d3a2b}.dial line.z.on{stroke:var(--acc)}.dial line.end{stroke:var(--acc);stroke-width:4.5}
+.dial p{color:var(--dim);margin-top:-22px}
+.gauges .facts{border-block:1px solid var(--line);padding:18px 0;margin-bottom:36px}.gauges .facts dd{font-size:26px}
+.gauges h2{font-size:24px}.gauges .chart text{font-size:15px}
+/* Сутки */
+.day .w{padding-bottom:0}.day .w.low{padding:36px 20px 48px}
+.day h1{font-size:clamp(68px,13vw,132px);line-height:.95;letter-spacing:-.04em;font-weight:800;margin-top:12px}
+.day .sub{font-size:18px;min-height:54px;margin-top:14px}
+.pick{display:grid;grid-template-columns:repeat(4,1fr);background:var(--acc)}
+.pick button{border-radius:0;padding:14px 20px 16px;text-align:left;line-height:1.3;outline-color:#17110f;outline-offset:-5px}
+.pick b{display:block;font-size:22px;font-weight:600}.pick button[aria-pressed=true]{background:#17110f;color:#fff}
+.day .chart text{fill:#17110f}.day .chart .empty{background:var(--track);color:var(--ink)}
+/* Вход и настройки */
+#login{display:grid;place-content:center;justify-items:center;text-align:center;gap:14px;min-height:100vh;padding:32px 20px}
+#login h1{font-size:34px;line-height:1.1;margin-bottom:10px}
+#login form,#login #byfinger{display:grid;gap:14px;justify-items:center;width:min(320px,100%)}
+#login label{display:grid;gap:5px;width:100%;text-align:left;color:var(--dim)}
+input{width:100%;min-height:48px;padding:0 14px;border:1px solid #8b93ab;border-radius:8px;background:var(--bg);color:var(--ink);font-size:16px}
+.main{background:var(--acc);color:var(--on);font-weight:500;width:100%;min-height:48px}.main:hover:enabled{filter:brightness(1.1)}
+.finger{width:148px;height:148px;border-radius:50%;background:var(--acc);color:var(--on);padding:36px;margin:10px 0 4px;transition:transform .2s}
+.finger:hover{transform:scale(1.04)}.finger:active{transform:scale(.97)}
+.link{text-decoration:underline;text-underline-offset:4px;color:var(--dim)}
+.err{color:var(--bad);max-width:34ch}
+dialog{border:0;border-radius:14px;padding:24px;width:min(460px,calc(100vw - 24px));background:var(--bg);color:var(--ink);box-shadow:0 18px 60px #0006}
+dialog::backdrop{background:#0008}
+.gauges dialog{background:#24272a}
+.key{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:0 8px;border-top:1px solid var(--line);padding:6px 0}.key span{color:var(--dim)}
+.acts{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-top:18px}.acts button{border:1px solid var(--line)}
+dialog p{margin-bottom:14px}dialog .main{margin-top:14px}
+@media(max-width:760px){
+ .two{grid-template-columns:minmax(0,1fr);gap:32px}.w{padding:16px 16px 36px}
+ #top{grid-template-columns:minmax(0,1fr) auto;padding:10px 16px 0}#seg{grid-column:1/-1;grid-row:2}
+ .dials{grid-template-columns:1fr 1fr;gap:12px}.dial.big{grid-column:1/-1;order:-1;width:min(100%,330px);margin:auto}
+ .dial strong{font-size:40px}.dial.big strong{font-size:92px}.dial p{margin-top:-10px;font-size:16px}.dial .in>span{font-size:17px}
+ .pick{grid-template-columns:1fr 1fr}.pick button{padding:12px 16px}.day .w.low{padding:28px 16px 36px}
+ .facts{grid-template-columns:1fr 1fr}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body>
+<main id="login" hidden><h1>Состояние сервера</h1>
+ <div id="byfinger" hidden><button class="finger" id="finger" aria-label="Войти по отпечатку"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4M14 13.12c0 2.38 0 6.38-1 8.88M17.29 21.02c.12-.6.43-2.3.5-3.02M2 12a10 10 0 0 1 18-6M2 16h.01M21.8 16c.2-2 .131-5.354 0-6M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2M8.65 22c.21-.66.45-1.32.57-2M9 6.8a6 6 0 0 1 9 5.2v2"/></svg></button>
+ <b>Войти по отпечатку</b><button class="link" id="topass">Войти по паролю</button></div>
+ <form id="bypass" hidden><label>Логин<input id="user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+ <label>Пароль<input id="pass" name="password" type="password" autocomplete="current-password" required></label><button class="main">Войти</button></form>
+ <p class="err" id="lerr" role="alert"></p></main>
+<div id="panel" hidden><p id="off" role="status" hidden>Нет связи с сервером. Пробую подключиться снова.</p>
+ <header id="top"><p><b id="host"></b><span id="os"></span></p><div id="seg" role="group" aria-label="Вид страницы"></div>
+ <button id="gear" aria-label="Настройки"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg></button></header>
+ <main id="app"></main></div>
+<dialog id="set" aria-labelledby="st"><h2 id="st">Вход по отпечатку</h2><p id="sinfo"></p><div id="keys"></div><button class="main" id="add">Добавить это устройство</button><p class="err" id="serr" role="alert"></p>
+ <div class="acts"><button id="exit">Выйти из страницы</button><button id="close">Закрыть</button></div></dialog>
+<script>{
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
+const f=(n,d=0)=>n.toFixed(d).replace('.',','),pad=n=>String(n).padStart(2,'0'),hm=t=>{const d=new Date(t*1e3);return d.getHours()+':'+pad(d.getMinutes())};
+const GB=2**30,size=b=>b>=GB*100?f(b/GB)+' ГБ':b>=GB?f(b/GB,1)+' ГБ':f(b/2**20)+' МБ';
+const of=(a,b)=>(b>=GB*100?f(a/GB):f(a/GB,1))+' из '+f(b/GB,b>=GB*10?0:1)+' ГБ',rate=n=>f(n,n<10?1:0);
+const mem={get:k=>{try{return localStorage.getItem(k)}catch{return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}}};
+const api=async(path,body)=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),15e3);
+ try{const r=await fetch('/api/'+path,{signal:c.signal,...(body?{method:'POST',headers:{'X-Panel':'1','Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
+  const d=await r.json();if(!r.ok)throw Object.assign(new Error(d.error||'Ошибка сервера'),{code:r.status});return d}finally{clearTimeout(t)}};
+const said=e=>e.code?e.message:'Нет связи с сервером. Попробуйте ещё раз.';
+
+// ---- данные. H: строки [время, цп, память, диск, загрузка, отдача]
+let S=null,H=[],view=mem.get('view'),pick='cpu',timer=0,hello=null;
+const VIEWS={calm:'Сводка',gauges:'Приборы',day:'Сутки'};if(!VIEWS[view])view='calm';
+const M={cpu:['Процессор',r=>r[1]],ram:['Память',r=>r[2]],disk:['Диск',r=>r[3]],net:['Сеть',r=>r[4]+r[5]]};
+const now=k=>k==='net'?S.down+S.up:S[k],val=(k,n)=>k==='net'?rate(n)+' Мбит/с':f(n)+'%';
+const rows=()=>[...H.filter(r=>r[0]<S.time-60),[S.time,S.cpu,S.ram,S.disk,S.down,S.up]];
+const recent=()=>{const a=H.slice(-2).map(r=>r[1]);return a.length?Math.min(...a,S.cpu):0};
+const trouble=()=>S.disk>=90?['Заканчивается место на диске',`Свободно ${size(S.disk_total-S.disk_used)}.`]:S.ram>=90?['Заканчивается память',`Свободно ${size(S.ram_total-S.ram_used)}. Ниже видно, какие программы её занимают.`]:
+ recent()>=90?['Процессор сильно загружен','Так уже больше 10 минут. Ниже видно, какая программа его занимает.']:null;
+const lead=()=>{const t=S.time-S.uptime,d=new Date(t*1e3),n=new Date(S.time*1e3),y=new Date(n);y.setDate(y.getDate()-1);
+ const day=d.toDateString()===n.toDateString()?'сегодня':d.toDateString()===y.toDateString()?'вчера':d.toLocaleDateString('ru-UA',{day:'numeric',month:'long'});
+ const w=trouble();return (w?w[1]:'Нагрузка обычная, памяти и места на диске достаточно.')+` Последняя перезагрузка ${day} в ${hm(t)}.`};
+const V={state:()=>(trouble()||['Сервер в порядке'])[0],lead,cpu:()=>f(S.cpu)+'%',ram:()=>f(S.ram)+'%',disk:()=>f(S.disk)+'%',net:()=>val('net',now('net')),
+ cores:()=>S.cores.length<2?'одно ядро':S.cores.length<5?'ядра: '+S.cores.map(c=>f(c)+'%').join(', ').replace(/, ([^,]*)$/,' и $1'):`ядер: ${S.cores.length}, самое занятое ${f(Math.max(...S.cores))}%`,
+ ramd:()=>of(S.ram_used,S.ram_total),diskd:()=>of(S.disk_used,S.disk_total),swap:()=>S.swap_total?of(S.swap_used,S.swap_total):'нет',
+ down:()=>rate(S.down)+' Мбит/с',up:()=>rate(S.up)+' Мбит/с',load:()=>f(S.load,2),
+ uptime:()=>{const m=S.uptime/60|0,h=m/60|0;return h>=24?(h/24|0)+' д '+h%24+' ч':h?h+' ч '+m%60+' мин':m+' мин'},
+ big:()=>pick==='net'?rate(now('net')):f(now(pick))+'%',
+ sub:()=>{const r=rows(),g=M[pick][1],m=r.reduce((a,b)=>g(b)>g(a)?b:a);
+  return (pick==='net'?`Сеть сейчас, Мбит/с: загрузка ${rate(S.down)}, отдача ${rate(S.up)}.`:pick==='cpu'?'Процессор сейчас.':`${M[pick][0]} сейчас: ${V[pick+'d']()}.`)+(r.length>2&&pick!=='disk'?` Максимум за сутки ${val(pick,g(m))} в ${hm(m[0])}.`:'')}};
+const v=k=>`<span data-v="${k}"></span>`;
+// ---- виды
+const progs='<h2>Программы</h2><div data-progs></div>',facts=a=>`<dl class="facts">${a.map(([t,k])=>`<div><dt>${t}</dt><dd>${v(k)}</dd></div>`).join('')}</dl>`;
+const NET=[['Загрузка','down'],['Отдача','up'],['Работает','uptime'],['Средняя нагрузка','load']];
+const ch=h=>`<div class="chart" data-h="${h}"></div>`;
+const dial=(k,t,d,big)=>`<div class="dial ${big?'big':''}"><svg viewBox="0 0 200 200" aria-hidden="true" data-dial="${k}">${Array.from({length:55},(_,i)=>{const a=(135+i*5)*Math.PI/180,r=i%9?82:78,p=(q,g)=>(100+q*g(a)).toFixed(1);return `<line ${i>=44?'class="z"':''} x1="${p(r,Math.cos)}" y1="${p(r,Math.sin)}" x2="${p(94,Math.cos)}" y2="${p(94,Math.sin)}"/>`}).join('')}</svg><div class="in"><strong>${v(k)}</strong><span>${t}</span></div><p>${v(d)}</p></div>`;
+const T={
+ calm:()=>`<div class="w"><div class="two"><div><h1 data-v="state"></h1><p class="lead" data-v="lead"></p><h2>Процессор за сутки</h2>${ch(220)}</div><div>${[['Процессор','cpu','cores'],['Память','ram','ramd'],['Диск','disk','diskd']].map(r=>`<div class="row"><div><span>${r[0]}</span><strong>${v(r[1])}</strong></div><div class="track"><i data-w="${r[1]}"></i></div><p>${v(r[2])}</p></div>`).join('')}</div></div>
+<div class="two"><div>${progs}</div><div><h2>Сеть и система</h2>${facts([...NET,['Подкачка (swap)','swap']])}</div></div></div>`,
+ gauges:()=>`<div class="w"><div class="dials">${dial('ram','Память','ramd')}${dial('cpu','Процессор','cores',1)}${dial('disk','Диск','diskd')}</div>${facts([...NET,['Подкачка','swap']])}<div class="two"><div><h2>Процессор за сутки</h2>${ch(230)}</div><div>${progs}</div></div></div>`,
+ day:()=>`<div class="w"><h1 data-v="big"></h1><p class="sub" data-v="sub"></p></div>${ch(300)}<div class="pick">${Object.keys(M).map(k=>`<button data-pick="${k}">${M[k][0]}<b>${v(k)}</b></button>`).join('')}</div>
+<div class="w low"><div class="two"><div>${progs}</div><div><h2>Система</h2>${facts([['Память','ramd'],['Диск','diskd'],['Подкачка (swap)','swap'],...NET.slice(2)])}</div></div></div>`};
+// ---- график за сутки
+const draw=el=>{const W=el.clientWidth,h=+el.dataset.h;if(!W||!S)return;const full=view==='day',k=full?pick:'cpu',g=M[k][1],r=rows(),pc=k!=='net';
+ if(r.length<3){el.innerHTML=`<div class="empty" style="height:${h}px">График появится минут через десять, дальше история копится за сутки.</div>`;el.onpointermove=el.onpointerdown=null;return}
+ const top=Math.max(...r.map(g)),mx=pc?100:Math.max(1,[1,2,5,10,20,50,100,200,500,1e3,2e3,5e3,1e4].find(x=>x>=top)||top);
+ const L=full?0:52,B=full?36:26,Y0=full?26:10,pw=W-L-(full?0:5),t1=S.time,t0=t1-86400,X=t=>L+Math.max(0,(t-t0)/86400)*pw,Y=y=>Y0+(1-Math.min(1,y/mx))*(h-Y0-B);
+ // Разрыв дольше 15 минут (сервер был выключен) не соединяем линией
+ const parts=[];r.forEach((p,i)=>{if(!i||p[0]-r[i-1][0]>900)parts.push([]);parts[parts.length-1].push(X(p[0]).toFixed(1)+' '+Y(g(p)).toFixed(1))});
+ let s='';if(!full)for(const q of [0,.5,1])s+=`<line x1="${L}" x2="${W}" y1="${Y(mx*q)}" y2="${Y(mx*q)}" stroke="var(--line)"/><text x="${L-8}" y="${Y(mx*q)+4}" text-anchor="end">${mx*q}%</text>`;
+ let tx='';const st=W<560?6:3,d=new Date(t0*1e3);d.setMinutes(0,0,0);for(let i=0;i<26;i++){const t=d/1e3,x=X(t);if(t>t0&&d.getHours()%st===0&&x>L+22&&x<W-22)tx+=`<text x="${x}" y="${full?h-14:h-5}" text-anchor="middle">${pad(d.getHours())}:00</text>`;d.setHours(d.getHours()+1)}
+ for(const p of parts){const a=p[0].split(' ')[0],b=p[p.length-1].split(' ')[0];s+=`<path d="M${a} ${h-B}L${p.join('L')}L${b} ${h-B}Z" fill="var(--acc)" ${full?'':'opacity=".14"'}/>`;if(!full)s+=`<path d="M${p.join('L')}" fill="none" stroke="var(--acc)" stroke-width="2" stroke-linejoin="round"/>`}
+ s+=full?`<rect y="${h-B-.5}" width="${W}" height="${B+1}" fill="var(--acc)"/>`:`<circle cx="${X(t1)}" cy="${Y(g(r[r.length-1]))}" r="4" fill="var(--acc)"/>`;s+=tx;
+ if(!$('svg',el))el.innerHTML='<svg role="img"><g></g><line class="cur" y1="0" stroke="var(--ink)" hidden/></svg><div class="tip" hidden></div>';
+ const svg=$('svg',el),c=$('.cur',el),tip=$('.tip',el);svg.setAttribute('viewBox',`0 0 ${W} ${h}`);svg.setAttribute('height',h);svg.setAttribute('aria-label',`${M[k][0]} за сутки, максимум ${val(k,top)}`);svg.firstChild.innerHTML=s;c.setAttribute('y2',h-B);
+ el.onpointermove=el.onpointerdown=e=>{const t=t0+(e.clientX-el.getBoundingClientRect().left-L)/pw*86400,p=r.reduce((a,b)=>Math.abs(b[0]-t)<Math.abs(a[0]-t)?b:a),x=X(p[0]);
+  c.removeAttribute('hidden');c.setAttribute('x1',x);c.setAttribute('x2',x);tip.hidden=false;tip.textContent=hm(p[0])+'  '+(pc?f(g(p))+'%':`загрузка ${rate(p[4])}, отдача ${rate(p[5])} Мбит/с`);tip.style.left=Math.max(0,Math.min(W-tip.offsetWidth,x-tip.offsetWidth/2))+'px'};
+ el.onpointerleave=()=>{c.setAttribute('hidden','');tip.hidden=true}};
+const paint=()=>{if(!S)return;$('#host').textContent=S.host;$('#os').textContent=S.os+', '+hm(S.time);
+ for(const e of $$('[data-v]')){const t=V[e.dataset.v]();if(e.textContent!==t)e.textContent=t}
+ for(const e of $$('[data-w]')){const n=S[e.dataset.w];e.style.width=n+'%';e.parentNode.classList.toggle('hot',n>=90)}
+ for(const e of $$('[data-dial]')){const n=Math.round(S[e.dataset.dial]/100*54);[...e.children].forEach((l,i)=>{l.classList.toggle('on',i<=n);l.classList.toggle('end',i===n)})}
+ for(const e of $$('[data-pick]'))e.setAttribute('aria-pressed',e.dataset.pick===pick);
+ for(const e of $$('[data-progs]'))e.innerHTML='<div class="prog"><span>Название</span><span>ЦП</span><span>Память</span></div>'+S.programs.map(p=>`<div class="prog"><b>${esc(p[0])}</b><span>${p[1]===null?'…':f(p[1],1)+'%'}</span><span>${size(p[2])}</span></div>`).join('');
+ $$('.chart').forEach(draw)};
+const ro=new ResizeObserver(()=>$$('.chart').forEach(draw));
+const render=()=>{document.body.className=view;ro.disconnect();$('#app').innerHTML=T[view]();$('#seg').innerHTML=Object.keys(VIEWS).map(k=>`<button data-view="${k}" aria-pressed="${k===view}">${VIEWS[k]}</button>`).join('');paint();$$('.chart').forEach(e=>ro.observe(e))};
+// ---- обновление
+let hist=0,run=0;
+const tick=async id=>{if(id!==run)return;if(document.hidden){timer=0;return}
+ try{if(Date.now()-hist>12e4){H=await api('history');hist=Date.now()}const first=!S;S=await api('state');if(id!==run)return;$('#off').hidden=true;first?render():paint();$('#panel').hidden=false}
+ catch(e){if(id!==run)return;if(e.code===401)return boot();$('#panel').hidden=false;$('#off').hidden=false;hist=0}
+ timer=setTimeout(tick,$('#off').hidden?2000:5000,id)};
+const start=()=>{clearTimeout(timer);hist=0;$('#login').hidden=true;tick(++run)};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!timer&&!$('#panel').hidden)start()});
+// ---- вход
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,''),un=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt());
+const canKey=()=>!!(hello&&hello.domain&&location.protocol==='https:'&&location.hostname===hello.domain&&window.PublicKeyCredential);
+const form=byKey=>{$('#byfinger').hidden=!byKey;$('#bypass').hidden=byKey;if(!byKey)$('#user').focus()};
+const boot=async()=>{run++;clearTimeout(timer);timer=0;S=null;$('#panel').hidden=true;document.body.className='';if($('#set').open)$('#set').close();
+ try{hello=await api('hello')}catch{$('#login').hidden=false;$('#lerr').textContent='Нет связи с сервером. Пробую снова.';setTimeout(boot,5000);return}
+ $('#lerr').textContent='';if(hello.logged)return start();$('#login').hidden=false;form(hello.keys&&canKey())};
+$('#topass').onclick=()=>form(false);
+$('#bypass').onsubmit=async e=>{e.preventDefault();const b=$('.main',e.target);b.disabled=true;$('#lerr').textContent='';
+ try{await api('login',{user:$('#user').value,pass:$('#pass').value});$('#pass').value='';hello=await api('hello');start()}catch(x){$('#lerr').textContent=said(x)}b.disabled=false};
+$('#finger').onclick=async()=>{const b=$('#finger');b.disabled=true;$('#lerr').textContent='';
+ try{hello=await api('hello');const c=await navigator.credentials.get({publicKey:{challenge:un(hello.challenge),rpId:hello.domain,userVerification:'required',timeout:6e4}}),r=c.response;
+  await api('key/login',{id:c.id,client:b64(r.clientDataJSON),auth:b64(r.authenticatorData),sig:b64(r.signature)});start()}
+ catch(x){$('#lerr').textContent=x.name==='NotAllowedError'?'Вход отменён. Нажмите ещё раз или войдите по паролю.':said(x)}b.disabled=false};
+// ---- настройки
+const device=()=>{const u=navigator.userAgent;return (/iPhone|iPad/.test(u)?'iPhone или iPad':/Android/.test(u)?'Android':/Windows/.test(u)?'Windows':/CrOS/.test(u)?'Chromebook':/Mac/.test(u)?'Mac':'Компьютер')};
+let K=null;
+const settings=async()=>{K=await api('keys');const ok=canKey();$('#add').hidden=!ok;$('#serr').textContent='';
+ $('#sinfo').textContent=ok?'Добавьте отпечаток на каждом устройстве один раз. Google и Apple переносят его на другие ваши устройства сами. Пароль продолжит работать.':
+  hello.domain?`Откройте страницу по адресу ${hello.domain}, чтобы добавить отпечаток.`:'Отпечаток заработает после включения HTTPS: на сервере запустите monitoring.sh, пункт 2.';
+ $('#keys').innerHTML=K.keys.map(k=>`<div class="key"><div>${esc(k.name)} <span>${new Date(k.added*1e3).toLocaleDateString('ru-UA')}</span></div><button class="link" data-del="${esc(k.id)}">Удалить</button></div>`).join('');if(!$('#set').open)$('#set').showModal()};
+const safe=fn=>async()=>{try{await fn()}catch(x){if(x.code===401)return boot();$('#serr').textContent=x.name==='NotAllowedError'?'Добавление отменено.':x.name==='InvalidStateError'?'Это устройство уже добавлено.':said(x);if(!$('#set').open)$('#set').showModal()}};
+$('#gear').onclick=safe(settings);$('#close').onclick=()=>$('#set').close();
+$('#add').onclick=safe(async()=>{K=await api('keys');const c=await navigator.credentials.create({publicKey:{challenge:un(K.challenge),rp:{id:hello.domain,name:'Состояние сервера'},user:{id:un(K.uid),name:K.user,displayName:K.user},
+  pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{residentKey:'required',requireResidentKey:true,userVerification:'required'},attestation:'none',timeout:6e4,excludeCredentials:K.keys.map(k=>({type:'public-key',id:un(k.id)}))}}),r=c.response;
+ await api('key/add',{id:c.id,client:b64(r.clientDataJSON),auth:b64(r.getAuthenticatorData()),key:b64(r.getPublicKey()),alg:r.getPublicKeyAlgorithm(),name:device()});await settings()});
+$('#exit').onclick=safe(async()=>{await api('logout',{});boot()});
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.view){view=d.view;mem.set('view',view);render()}else if(d.pick){pick=d.pick;paint()}else if(d.del)safe(async()=>{await api('key/del',{id:d.del});await settings()})()});
+boot();
+}</script></body></html>

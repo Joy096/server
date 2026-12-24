@@ -16,19 +16,20 @@ wget -O main.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/
 |---|--------|-------|------|
 | 1 | Подготовка сервера | Базовая настройка нового сервера | `server_setup.sh` |
 | 2 | Подготовка сервера | SSL-сертификаты и HTTPS | `ssl.sh` |
-| 3 | Oracle Cloud | Oracle: поиск, создание, редактирование серверов | `oracle.sh` |
-| 4 | Oracle Cloud | Keepalive: защита от отключения за простой | `keepalive.sh` |
-| 5 | Торренты и кино | TorrServer + VPN | `torrserver.sh` |
-| 6 | Торренты и кино | qBittorrent + VPN | `qbittorrent.sh` |
-| 7 | Торренты и кино | Jackett: поиск по трекерам | `jackett.sh` |
-| 8 | Торренты и кино | Lampa | `lampa.sh` |
-| 9 | VPN и доступ | 3X-UI: панель VPN | `x-ui.sh` |
-| 10 | VPN и доступ | Hysteria 2: VPN-сервер | `hysteria.sh` |
-| 11 | VPN и доступ | Outline VPN | `outline_vpn.sh` |
-| 12 | VPN и доступ | RustDesk: свой сервер удалённого доступа | `rustdesk.sh` |
-| 13 | VPN и доступ | Claude Code: доступ к серверу только для просмотра | `claude_access.sh` |
-| 14 | Прочее | AdGuard Home: блокировка рекламы | `adguard_home.sh` |
-| 15 | Прочее | Minecraft Bedrock: игровые серверы | `minecraft_bedrock.sh` |
+| 3 | Подготовка сервера | Мониторинг: состояние сервера в браузере | `monitoring.sh` |
+| 4 | Oracle Cloud | Oracle: поиск, создание, редактирование серверов | `oracle.sh` |
+| 5 | Oracle Cloud | Keepalive: защита от отключения за простой | `keepalive.sh` |
+| 6 | Торренты и кино | TorrServer + VPN | `torrserver.sh` |
+| 7 | Торренты и кино | qBittorrent + VPN | `qbittorrent.sh` |
+| 8 | Торренты и кино | Jackett: поиск по трекерам | `jackett.sh` |
+| 9 | Торренты и кино | Lampa | `lampa.sh` |
+| 10 | VPN и доступ | 3X-UI: панель VPN | `x-ui.sh` |
+| 11 | VPN и доступ | Hysteria 2: VPN-сервер | `hysteria.sh` |
+| 12 | VPN и доступ | Outline VPN | `outline_vpn.sh` |
+| 13 | VPN и доступ | RustDesk: свой сервер удалённого доступа | `rustdesk.sh` |
+| 14 | VPN и доступ | Claude Code: доступ к серверу только для просмотра | `claude_access.sh` |
+| 15 | Прочее | AdGuard Home: блокировка рекламы | `adguard_home.sh` |
+| 16 | Прочее | Minecraft Bedrock: игровые серверы | `minecraft_bedrock.sh` |
 
 Не включены по решению Vitalii: `aapanel_update.sh`, `tg_monitoring_group_bot.sh`. Скрипты `usb_chromeos_ubuntu.sh` и `usb_chromeos_win.sh` запускаются на компьютере, а не на сервере, поэтому в меню их нет.
 
@@ -46,6 +47,7 @@ wget -O main.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/
 
 ## История
 
+- 25.12.2026: добавлен пункт 3 `monitoring.sh`, остальные сдвинулись на один (Oracle теперь 4, Keepalive 5 и так далее до 16). Ссылки «main.sh, пункт N» в `server_setup.sh` обновлены.
 - 22.12.2026: добавлен пункт 13 `claude_access.sh`, AdGuard Home и Minecraft сдвинулись на 14 и 15.
 - 27.11.2026: `updater.sh` и `lampa_update.sh` удалены из репозитория (их заменили скрипты на сервере, см. `server_setup.md` и `lampa.md`); из списка «не включены» убраны.
 - 27.11.2026: пункт 1 переименован: `server_new.sh` → `server_setup.sh` (название пункта то же).
