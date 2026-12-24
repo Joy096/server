@@ -42,7 +42,9 @@ UNIT_DIR="/etc/systemd/system"
 STATE_DIR="/var/lib/minecraft_bedrock"
 RUN_DIR="/run/minecraft_bedrock"                                    # ответы консоли сервера
 LOCK_FILE="/run/minecraft_bedrock.lock"
+PROPS_TEMPLATE="server.properties.default"                           # файл настроек из установленной версии игры
 BOX64_CACHE_DIR="/var/cache/minecraft_box64"
+IPTABLES_FILE="/etc/iptables/rules.v4"                              # правила, которые Oracle загружает при старте
 SYSCTL_FILE="/etc/sysctl.d/99-minecraft-bedrock.conf"
 TUNING_FILE="$SERVERS_CONFIG_DIR/tuning.conf"                       # профиль Box64 и отметки об оптимизации
 HTTP_UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -54,6 +56,8 @@ LOCK_DEPTH=0
 BDS_HOLD=false
 BDS_HOLD_LIST=""
 LAST_BACKUP_FILE=""
+PUBLIC_IP=""
+PUBLIC_IP_TRIED=""
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
 # --- Утилитарные функции ---
@@ -714,6 +718,7 @@ _perform_update() {
         rm -rf "${new:?}"; error "Не удалось распаковать новую версию (возможно, мало места). Сервер не тронут."; return 1
     fi
     chmod +x "$new/bedrock_server"
+    [ -f "$new/server.properties" ] && cp "$new/server.properties" "$new/$PROPS_TEMPLATE"
 
     if systemctl is-active --quiet "$SERVICE_NAME"; then
         was_running=true
@@ -748,6 +753,7 @@ _perform_update() {
         mv "$old" "$DEFAULT_INSTALL_DIR"; _update_rollback "$new" "${moved[@]}"; $was_running && start_server
         return 1
     fi
+    sync_properties "$old/$PROPS_TEMPLATE" "$DEFAULT_INSTALL_DIR"
     rm -rf "${old:?}"
     if [ -n "$ver" ]; then
         echo "$ver" > "$DEFAULT_INSTALL_DIR/version"; chown "$SERVER_USER":"$SERVER_USER" "$DEFAULT_INSTALL_DIR/version"
@@ -925,51 +931,70 @@ create_server_user() {
     fi
 }
 
-# Открытие порта в фаерволе
-open_firewall_port() {
-    local port_to_open="$1" # Принимаем порт как аргумент
+# Встроенный запрет в iptables (образы Ubuntu от Oracle): без этого порт закрыт даже при правиле в UFW
+ipt_reject_line() { iptables -L INPUT --line-numbers -n 2>/dev/null | awk '$2=="REJECT" || $2=="DROP" {print $1; exit}'; }
 
-    if [ -z "$port_to_open" ]; then
-        warning "Внутренняя ошибка: Порт не передан в open_firewall_port."
-        return 1
-    fi
-
-    msg "Проверка и открытие UDP порта $port_to_open в UFW..."
-    # Добавляем правило, если его еще нет
-    if ! sudo ufw status | grep -qw "$port_to_open/udp"; then
-        sudo ufw allow "$port_to_open"/udp comment "Minecraft Bedrock Server ($port_to_open)" > /dev/null
-        if ! sudo ufw reload > /dev/null; then
-            warning "Не удалось перезагрузить правила UFW."
-        else
-             msg "Правило для UDP порта $port_to_open добавлено."
-        fi
+# Правило iptables для порта $2: $1 = open или close, $3 = tcp или udp
+ipt_port() {
+    local rule=(INPUT -p "$3" --dport "$2" -j ACCEPT) line="-A INPUT -p $3 -m $3 --dport $2 -j ACCEPT" file="$IPTABLES_FILE" n tmp
+    command -v iptables >/dev/null || return 0
+    if [ "$1" = "open" ]; then
+        n=$(ipt_reject_line); [ -n "$n" ] || return 0
+        iptables -C "${rule[@]}" 2>/dev/null || iptables -I INPUT "$n" "${rule[@]:1}" || return 1
     else
-         msg "Правило для UDP порта $port_to_open уже существует."
+        while iptables -C "${rule[@]}" 2>/dev/null; do iptables -D "${rule[@]}" || break; done
     fi
+    # Чтобы пережило перезагрузку. Все правила целиком не сохраняем: туда попали бы и цепочки UFW
+    [ -f "$file" ] || return 0
+    tmp=$(mktemp) || return 1
+    awk -v l="$line" -v m="$1" '$0==l {next} m=="open" && !d && /^-A INPUT .*-j (REJECT|DROP)/ {print l; d=1} {print}' "$file" > "$tmp" && cat "$tmp" > "$file"
+    rm -f "${tmp:?}"
+}
+
+# Подключение начинается по TCP, сама игра идёт по UDP: нужны оба
+open_firewall_port() {
+    local port="$1" proto status
+    [ -n "$port" ] || { warning "Внутренняя ошибка: порт не передан."; return 1; }
+    status=$(ufw status 2>/dev/null)
+    for proto in tcp udp; do
+        if ! grep -qw "$port/$proto" <<< "$status"; then
+            if ufw allow "$port/$proto" comment "Minecraft Bedrock Server ($port)" >/dev/null; then msg "UFW: открыт порт $port/$proto."
+            else warning "Не удалось открыть порт $port/$proto в UFW."; fi
+        fi
+        ipt_port open "$port" "$proto" || warning "Не удалось открыть порт $port/$proto в iptables."
+    done
     return 0
 }
 
-# Закрытие порта в фаерволе
+# Внешний адрес сервера (узнаём один раз за запуск). Результат: PUBLIC_IP, пусто = не удалось
+detect_public_ip() {
+    [ -z "$PUBLIC_IP_TRIED" ] || return 0
+    PUBLIC_IP_TRIED=1
+    PUBLIC_IP=$(curl -4 -s --max-time 5 https://api.ipify.org)
+    [[ "$PUBLIC_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || PUBLIC_IP=""
+}
+
+# У Oracle сервер за NAT и своего внешнего адреса не знает: игре его нужно подсказать.
+# Адрес, который владелец поставил сам, не меняем
+set_public_ip() {
+    local f="$DEFAULT_INSTALL_DIR/server.properties" cur
+    grep -qE '^#? ?server-public-ip=' "$f" 2>/dev/null || return 0
+    cur=$(sed -n 's/^server-public-ip=//p' "$f" | head -n 1)
+    if [ -n "$cur" ] && [ "$cur" != "$(tune_get PUBLIC_IP)" ]; then return 0; fi
+    detect_public_ip
+    if [ -z "$PUBLIC_IP" ]; then [ -n "$cur" ] || warning "Не удалось узнать внешний адрес. Впишите его сами: настройки сервера, «Игроки и сеть», «Внешний адрес»."; return 0; fi
+    if [ "$cur" = "$PUBLIC_IP" ] || hostname -I 2>/dev/null | grep -qwF "$PUBLIC_IP"; then return 0; fi
+    set_property "server-public-ip" "$PUBLIC_IP" "$f" && tune_set PUBLIC_IP "$PUBLIC_IP" && msg "Внешний адрес для игроков: $PUBLIC_IP."
+}
+
 close_firewall_port() {
-    local port_to_close="$1" # Принимаем порт как аргумент
-
-    if [ -z "$port_to_close" ]; then
-        warning "Внутренняя ошибка: Порт не передан в close_firewall_port."
-        return 1
-    fi
-
-    msg "Попытка удаления правила для UDP порта $port_to_close из UFW..."
-    # Удаляем правило, если оно есть
-    if sudo ufw status | grep -qw "$port_to_close/udp"; then
-        sudo ufw delete allow "$port_to_close"/udp > /dev/null
-        if ! sudo ufw reload > /dev/null; then
-            warning "Не удалось перезагрузить правила UFW."
-        else
-             msg "Правило для порта $port_to_close удалено."
-        fi
-    else
-         msg "Правило для порта $port_to_close не найдено."
-    fi
+    local port="$1" proto status
+    [ -n "$port" ] || { warning "Внутренняя ошибка: порт не передан."; return 1; }
+    status=$(ufw status 2>/dev/null)
+    for proto in tcp udp; do
+        if grep -qw "$port/$proto" <<< "$status"; then ufw delete allow "$port/$proto" >/dev/null && msg "UFW: порт $port/$proto закрыт."; fi
+        ipt_port close "$port" "$proto"
+    done
     return 0
 }
 
@@ -1241,11 +1266,11 @@ start_server() {
     get_port_pid() {
         local port=$1
         if command -v ss &>/dev/null; then
-            sudo ss -ulnp | grep ":$port " | grep -o 'pid=[0-9]*' | cut -d'=' -f2 | head -n 1
+            sudo ss -tulnp | grep ":$port " | grep -o 'pid=[0-9]*' | cut -d'=' -f2 | head -n 1
         elif command -v netstat &>/dev/null; then
-            sudo netstat -ulnp | grep ":$port " | awk '{print $7}' | cut -d'/' -f1 | head -n 1
+            sudo netstat -tulnp | grep ":$port " | awk '{print $NF}' | cut -d'/' -f1 | head -n 1
         elif command -v lsof &>/dev/null; then
-            sudo lsof -i UDP:$port -t | head -n 1
+            sudo lsof -i :$port -t | head -n 1
         else
             echo ""
         fi
@@ -1282,6 +1307,10 @@ start_server() {
         msg "Порт $SERVER_PORT свободен."
     fi
     # --- END FIX ---
+
+    # Серверы, созданные до перехода игры на TCP, открывали только UDP
+    if ufw status 2>/dev/null | grep -qw "$SERVER_PORT/udp" || [ -n "$(ipt_reject_line)" ]; then open_firewall_port "$SERVER_PORT"; fi
+    set_public_ip
 
     # Запускаем
     msg "Запуск сервиса '$SERVICE_NAME'..."
@@ -1603,7 +1632,8 @@ _restore_from_archive() {
         rsync -a --ignore-existing "$src/$item/" "$DEFAULT_INSTALL_DIR/$item/"
     done
     set_property "server-port" "$SERVER_PORT" "$DEFAULT_INSTALL_DIR/server.properties"
-    set_property "server-portv6" "$((SERVER_PORT + 1))" "$DEFAULT_INSTALL_DIR/server.properties"
+    if grep -q '^server-portv6=' "$DEFAULT_INSTALL_DIR/server.properties"; then set_property "server-portv6" "$((SERVER_PORT + 1))" "$DEFAULT_INSTALL_DIR/server.properties"; fi
+    sync_properties "" "$DEFAULT_INSTALL_DIR"
     chown -R "$SERVER_USER":"$SERVER_USER" "$DEFAULT_INSTALL_DIR"
     rm -rf "${tmp:?}"
 
@@ -1690,7 +1720,7 @@ get_property() {
     # Ищем строку, которая НЕ закомментирована
     # Используем grep -E для расширенных регулярных выражений
     # sed 's/^ *//;s/ *$//' удаляет пробелы в начале и конце значения
-    current_value=$(grep -E "^\s*${key}\s*=" "$config_file" | cut -d'=' -f2- | sed 's/^ *//;s/ *$//')
+    current_value=$(grep -E "^\s*${key}\s*=" "$config_file" | cut -d'=' -f2- | sed 's/^ *//;s/ *$//' | head -n 1)
 
     # Если не нашли активную строку
     if [ -z "$current_value" ]; then
@@ -1706,41 +1736,21 @@ get_property() {
     echo "$current_value"
 }
 
-# Установка значения параметра в файл конфигурации
+# Записывает параметр $1=$2 в файл $3. Меняется одна строка: рабочая, а если её нет, то закомментированная
+# заготовка («#key=» или «# key=»). Лишние повторы рабочей строки убираются
 set_property() {
-    local key="$1"
-    local value="$2"
-    local config_file="$3"
-
-    # Проверяем существование файла перед записью
-    if [ ! -f "$config_file" ]; then
-        error "Файл конфигурации '$config_file' не найден в set_property."
-        return 1 # Возвращаем ошибку
-    fi
-
-    # Экранируем специальные символы в значении и ключе для sed
-    local escaped_value=$(sed 's/[&|\]/\\&/g' <<< "$value")
-    local escaped_key=$(sed 's/[&/\]/\\&/g' <<< "$key")
-
-    # Проверяем, существует ли ключ (закомментированный или нет)
-    # Используем grep -q для тихой проверки
-    if grep -qE "^\s*#?\s*${escaped_key}=" "$config_file"; then
-        # Ключ существует, обновляем его значение
-        # sed -i редактирует файл на месте
-        # Используем | в качестве разделителя в sed на случай, если в пути есть /
-        # s|^\s*#*\s*${escaped_key}=.*|${key}=${escaped_value}| заменяет всю строку, начинающуюся с ключа (с любым кол-вом пробелов и #), на новую key=value
-        if ! sudo sed -i "s|^\\s*#*\\s*${escaped_key}=.*|${key}=${escaped_value}|" "$config_file"; then
-            warning "Команда sed не смогла обновить ключ '$key' в файле '$config_file'."
-            return 1
-        fi
-    else
-        # Ключ не существует, добавляем его в конец файла
-        if ! echo "${key}=${value}" | sudo tee -a "$config_file" > /dev/null; then
-             warning "Не удалось добавить ключ '$key' в конец файла '$config_file'."
-             return 1
-        fi
-    fi
-    return 0
+    local file="$3" tmp
+    if [ ! -f "$file" ]; then error "Файл конфигурации '$file' не найден."; return 1; fi
+    tmp=$(mktemp "$file.XXXXXX") || return 1
+    if K="$1" V="$2" awk '
+        BEGIN { k = ENVIRON["K"] "="; v = ENVIRON["V"] }
+        NR == FNR { if (index($0, k) == 1) { if (!a) a = FNR } else if (!c && (index($0, "#" k) == 1 || index($0, "# " k) == 1)) c = FNR; next }
+        FNR == (a ? a : c) { print k v; done = 1; next }
+        index($0, k) == 1 { next }
+        { print }
+        END { if (!done) print k v }' "$file" "$file" > "$tmp" \
+        && chown --reference="$file" "$tmp" && chmod --reference="$file" "$tmp" && mv "$tmp" "$file"; then return 0; fi
+    rm -f "${tmp:?}"; warning "Не удалось записать параметр '$1' в '$file'."; return 1
 }
 
 # --- Новые функции настройки по разделам, в стиле игры ---
@@ -1772,6 +1782,7 @@ PROPS_NETWORK=(
     "allow-list|Белый список|bool|false|"
     "online-mode|Проверка учётной записи Xbox Live|bool|true|"
     "default-player-permission-level|Права новых игроков|select|member|visitor,member,operator"
+    "server-public-ip|Внешний адрес (скрипт ставит сам)|opt||"
     "enable-lan-visibility|Видимость в локальной сети|bool|true|"
     "texturepack-required|Требовать пакет текстур сервера|bool|false|"
 )
@@ -1798,7 +1809,82 @@ GAMERULES=(
     "playerssleepingpercentage|Процент спящих для пропуска ночи|0,100"
     "spawnradius|Радиус возрождения|0,128"
     "randomtickspeed|Скорость роста растений|0,4096"
+    "playerwaypoints|Кого видно на панели локатора|"
+    "falldamage|Урон от падения|bool"
+    "firedamage|Урон от огня|bool"
+    "drowningdamage|Урон от утопления|bool"
+    "freezedamage|Урон от холода|bool"
+    "domobloot|Добыча из мобов|bool"
+    "doinsomnia|Фантомы при бессоннице|bool"
+    "dolimitedcrafting|Крафт только по открытым рецептам|bool"
+    "showdeathmessages|Сообщения о смерти|bool"
+    "showrecipemessages|Сообщения о новых рецептах|bool"
+    "showtags|Показывать метки предметов|bool"
+    "showbordereffect|Эффект у границы мира|bool"
+    "sendcommandfeedback|Показывать ответы команд|bool"
+    "commandblocksenabled|Командные блоки работают|bool"
+    "projectilescanbreakblocks|Снаряды ломают блоки|bool"
+    "tntexplosiondropdecay|Динамит уничтожает часть добычи|bool"
+    "maxcommandchainlength|Длина цепочки команд|0,65535"
+    "functioncommandlimit|Команд в одной функции|1,10000"
 )
+# Русские названия остальных параметров. Чего здесь нет, показывается со знаком 🆕 и описанием из файла игры
+PROPS_RU="server-ip|Адрес для подключений на самом сервере
+server-udp-ports|Порты UDP для игры
+server-performance-warning-threshold-ms|Предупреждать о тормозах дольше, мс
+server-performance-warning-cooldown-minutes|Пауза между предупреждениями о тормозах, минут
+persistent-ticking-area-max-count|Постоянных активных областей, не больше
+persistent-ticking-area-max-chunks|Чанков в постоянной активной области, не больше
+transient-ticking-area-max-chunks|Чанков во временных активных областях, не больше
+allow-player-joining|Пускать игроков без разрешения скрипта
+content-log-file-enabled|Журнал ошибок дополнений в файл
+content-log-console-output-enabled|Журнал ошибок дополнений в консоль
+content-log-level|Подробность журнала дополнений
+compression-threshold|Сжимать данные крупнее, байт
+compression-algorithm|Способ сжатия данных
+server-authoritative-movement-strict|Строгая проверка движения игроков
+server-authoritative-dismount-strict|Строгая проверка при спешивании
+server-authoritative-entity-interactions-strict|Строгая проверка действий с существами
+server-authoritative-entity-attack-request-validation|Проверка вида атаки
+server-authoritative-entity-attack-range-validation|Проверка дальности атаки
+server-authoritative-entity-attack-range-tolerance|Запас дальности атаки, блоков
+player-position-acceptance-threshold|Допуск по положению игрока
+player-movement-action-direction-threshold|Допуск по направлению атаки
+server-authoritative-block-breaking-pick-range-scalar|Запас дальности добычи блоков
+chat-restriction|Ограничение чата
+disable-player-interaction|Игроки не взаимодействуют друг с другом
+client-side-chunk-generation-enabled|Дальние чанки рисует устройство игрока
+block-network-ids-are-hashes|Постоянные номера блоков в сети
+disable-persona|Отключить персонажей из редактора
+disable-custom-skins|Запретить свои скины
+server-build-radius-ratio|Какую часть мира готовит сервер
+allow-outbound-script-debugging|Отладка скриптов: исходящая
+allow-inbound-script-debugging|Отладка скриптов: входящая
+force-inbound-debug-port|Отладка скриптов: порт
+script-debugger-listen-address|Отладка скриптов: адрес
+script-debugger-auto-attach|Отладка скриптов: автоподключение
+script-debugger-auto-attach-connect-address|Отладка скриптов: куда подключаться
+script-debugger-auto-attach-timeout|Отладка скриптов: ожидание
+script-debugger-passcode|Отладка скриптов: код доступа
+script-watchdog-enable|Контроль зависших скриптов
+script-watchdog-enable-exception-handling|Контроль скриптов: обработка ошибок
+script-watchdog-enable-shutdown|Контроль скриптов: выключать сервер при сбое
+script-watchdog-hang-exception|Контроль скриптов: прерывать зависшие
+script-watchdog-hang-threshold|Контроль скриптов: зависание, мс
+script-watchdog-spike-threshold|Контроль скриптов: рывок, мс
+script-watchdog-slow-threshold|Контроль скриптов: медленная работа, мс
+script-watchdog-memory-warning|Скрипты: предупреждать о памяти, МБ
+script-watchdog-memory-limit|Скрипты: предел памяти, МБ
+diagnostics-capture-auto-start|Диагностика: запись при старте
+diagnostics-capture-max-files|Диагностика: файлов, не больше
+diagnostics-capture-max-file-size|Диагностика: размер файла, байт
+disable-client-vibrant-visuals|Отключить графику Vibrant Visuals
+sentry-rate-limit-window|Отчёты об ошибках: период, секунд
+sentry-max-events-per-window|Отчёты об ошибках: не больше за период
+enable-profiler|Профилировщик
+enable-editor-network-metrics|Сетевая статистика для отладчика
+convert-world-to-editor-project|Превратить мир в проект редактора
+emit-server-telemetry|Отправлять статистику разработчикам игры"
 # Этих параметров в server.properties нет: прежняя версия скрипта записывала их зря
 BOGUS_PROPS="multiplayer|player-access|visible-lan|pvp|locator-panel|start-with-map|bonus-chest|showcoordinates|showdayspassed|recipesunlock|dofiretick|tntexplodes|doentitydrops|naturalregeneration|dotiledrops|playerssleepingpercentage|doimmediaterespawn|respawnblocksexplode|simulation-distance|spawn-radius|hardcore|enable-command-blocks"
 
@@ -1815,6 +1901,57 @@ display_ru() {
     esac
 }
 
+# --- Параметры из файла самой игры ---
+
+# Все параметры файла $1, включая закомментированные заготовки
+prop_keys() { grep -oE '^#? ?[a-z][a-z0-9-]*=' "$1" 2>/dev/null | tr -d '# =' | awk '!s[$0]++'; }
+
+# Строка параметра $1 из файла $2 вместе с описанием под ней
+prop_block() { tr -d '\r' < "$2" | awk -v k="$1=" 'on && /^[[:space:]]*$/ {exit} on || index($0,k)==1 || index($0,"#" k)==1 || index($0,"# " k)==1 {print; on=1}'; }
+
+# Файл с описаниями: из установленной версии игры, иначе сам server.properties
+props_template() {
+    if [ -f "$DEFAULT_INSTALL_DIR/$PROPS_TEMPLATE" ]; then echo "$DEFAULT_INSTALL_DIR/$PROPS_TEMPLATE"; else echo "$DEFAULT_INSTALL_DIR/server.properties"; fi
+}
+
+# Тип параметра $1 по описанию игры. Ответ: «тип|по умолчанию|варианты»
+prop_type() {
+    local block def allowed words re='\[([0-9]+), ?([0-9]+)\]' re2='^([0-9]+)-([0-9]+)\.?$'
+    block=$(prop_block "$1" "$(props_template)")
+    def=$(head -n 1 <<< "$block"); def=${def#*=}
+    allowed=$(sed -nE 's/^# *Allowed values: *//p' <<< "$block" | head -n 1)
+    words=$(grep -oE '"[^"]+"' <<< "$allowed" | tr -d '"' | paste -sd,)
+    if grep -qiE '^"?true"?,? (or )?"?false"?' <<< "$allowed" || { [ -z "$allowed" ] && [[ "$def" =~ ^(true|false)$ ]]; }; then echo "bool|$def|"
+    elif [[ "$words" == *,* ]] && ! grep -qiE 'integer|number|range|any ' <<< "$allowed"; then echo "select|$def|$words"
+    elif [ -n "$words" ]; then echo "opt|$def|"
+    elif grep -qi 'integer' <<< "$allowed" && [[ "$allowed" =~ $re ]]; then echo "num|$def|${BASH_REMATCH[1]},${BASH_REMATCH[2]}"
+    elif [[ "$allowed" =~ $re2 ]]; then echo "num|$def|${BASH_REMATCH[1]},${BASH_REMATCH[2]}"
+    else echo "opt|$def|"; fi
+}
+
+# После обновления добавляет в server.properties параметры, которых там ещё нет. Значения владельца не меняются.
+# $1 = прежний файл из игры (может не быть), $2 = папка сервера
+sync_properties() {
+    local old="$1" f="$2/server.properties" new="$2/$PROPS_TEMPLATE" key added=() removed=()
+    [ -f "$new" ] && [ -f "$f" ] || return 0
+    while read -r key; do
+        grep -qE "^#? ?$key=" "$f" && continue
+        { [ -z "$(tail -c 1 "$f")" ] || echo; echo; prop_block "$key" "$new"; } >> "$f" && added+=("$key")
+    done < <(prop_keys "$new")
+    # Игра теперь включает белый список по умолчанию. Обновление не должно само закрыть вход игрокам
+    if [[ " ${added[*]} " == *" allow-list "* ]]; then set_property "allow-list" "$(get_property "white-list" "$f" "false")" "$f"; fi
+    if [ -n "$old" ] && [ -f "$old" ]; then
+        while read -r key; do
+            grep -qE "^#? ?$key=" "$new" && continue
+            grep -q "^$key=" "$f" || continue
+            sed -i "s/^$key=/# Убрано из игры: $key=/" "$f" && removed+=("$key")
+        done < <(prop_keys "$old")
+    fi
+    if [ ${#added[@]} -gt 0 ]; then msg "🆕 Новые параметры игры: ${added[*]}. Настроить: «Настройки сервера», пункт 6."; fi
+    if [ ${#removed[@]} -gt 0 ]; then msg "Игра больше не использует: ${removed[*]}."; fi
+    chown "$SERVER_USER":"$SERVER_USER" "$f"
+}
+
 setting_hint() {
     case "$1" in
         gamemode) echo "Меняет режим для новых игроков. Чтобы сменить всем, включите «Всегда ставить режим сервера»." ;;
@@ -1826,7 +1963,8 @@ setting_hint() {
         allow-list) echo "Подключиться смогут только игроки из списка: меню «Управление игроками», пункт 2." ;;
         default-player-permission-level) echo "Посетитель только смотрит, участник строит, оператор управляет сервером." ;;
         allow-cheats) echo "Нужно для команд операторов и командных блоков." ;;
-        *) echo "" ;;
+        server-public-ip) echo "Нужен, если сервер за NAT, как у Oracle. Свой адрес скрипт потом не меняет, пустой заполняет сам." ;;
+        *) prop_block "$1" "$(props_template)" | sed -n '2,$s/^# \{0,1\}//p' | cut -c1-300 | head -n 9 ;;
     esac
 }
 
@@ -1840,7 +1978,7 @@ choose_value() {
     local title="$1" hint="$2" cur="$3" opt args=() list
     IFS=, read -r -a list <<< "$4"
     for opt in "${list[@]}"; do args+=("$opt" "$(display_ru "$opt")" "$([ "$opt" = "$cur" ] && echo ON || echo OFF)"); done
-    whiptail --title "$title" --radiolist "$hint\n\nПробел: отметить, Enter: сохранить" 18 76 "${#list[@]}" "${args[@]}" 3>&1 1>&2 2>&3
+    whiptail --title "$title" --radiolist "$hint\n\nПробел: отметить, Enter: сохранить" 24 78 "${#list[@]}" "${args[@]}" 3>&1 1>&2 2>&3
 }
 
 # Окно ввода: заголовок, подсказка, текущее значение, «мин,макс» или пусто
@@ -1848,7 +1986,7 @@ input_value() {
     local title="$1" hint="$2" val="$3" range="$4"
     [ -n "$range" ] && hint="$hint\n\nОт ${range%,*} до ${range#*,}"
     while true; do
-        val=$(whiptail --title "$title" --inputbox "$hint" 14 76 -- "$val" 3>&1 1>&2 2>&3) || return 1
+        val=$(whiptail --title "$title" --inputbox "$hint" 22 78 -- "$val" 3>&1 1>&2 2>&3) || return 1
         if [ -n "$range" ] && ! validate_number "$val" "${range%,*}" "${range#*,}"; then
             whiptail --msgbox "❌ Нужно число от ${range%,*} до ${range#*,}." 8 50; continue
         fi
@@ -1863,7 +2001,10 @@ props_menu() {
         items=()
         for spec in "$@"; do
             IFS='|' read -r key name type def extra <<< "$spec"
-            items+=("$key" "$name: $(fmt_value "$(display_ru "$(get_property "$key" "$f" "$def")")" 25)")
+            cur=$(display_ru "$(get_property "$key" "$f" "$def")")
+            # Закомментированный параметр: действует значение самой игры
+            if ! grep -q "^$key=" "$f" && grep -qE "^# ?$key=" "$f"; then cur="не задано"; fi
+            items+=("$key" "$name: $(fmt_value "$cur" 25)")
         done
         choice=$(whiptail --title "$title" --menu "Выберите параметр:" 22 100 12 "${items[@]}" "0" "← Назад" 3>&1 1>&2 2>&3) || return 0
         [ "$choice" = "0" ] && return 0
@@ -1871,13 +2012,14 @@ props_menu() {
             IFS='|' read -r key name type def extra <<< "$spec"
             [ "$key" = "$choice" ] || continue
             cur=$(get_property "$key" "$f" "$def")
+            if ! grep -q "^$key=" "$f" && grep -qE "^# ?$key=" "$f"; then cur=""; fi
             case "$type" in
                 bool) val=$(choose_value "$name" "$(setting_hint "$key")" "${cur,,}" "true,false") || break ;;
                 select) val=$(choose_value "$name" "$(setting_hint "$key")" "$cur" "$extra") || break ;;
                 *) val=$(input_value "$name" "$(setting_hint "$key")" "$cur" "$extra") || break
-                   if [ -z "$val" ] && [ "$key" != "level-seed" ]; then whiptail --msgbox "❌ Значение не может быть пустым." 8 50; break; fi ;;
+                   if [ -z "$val" ] && [ "$key" != "level-seed" ] && [ "$type" != "opt" ]; then whiptail --msgbox "❌ Значение не может быть пустым." 8 50; break; fi ;;
             esac
-            if { [ -n "$val" ] || [ "$key" = "level-seed" ]; } && [ "$val" != "$cur" ]; then save_prop "$key" "$val"; fi
+            if { [ -n "$val" ] || [ "$key" = "level-seed" ] || [ "$type" = "opt" ]; } && [ "$val" != "$cur" ]; then save_prop "$key" "$val"; fi
             break
         done
     done
@@ -1887,22 +2029,30 @@ props_menu() {
 gamerule_from() { grep -oiE "(^|[ ,])$1 *= *[a-z0-9]+" <<< "$2" | tail -n 1 | sed 's/.*= *//' | tr '[:upper:]' '[:lower:]'; }
 
 gamerules_menu() {
-    local all spec key name type items choice cur val answer
+    local all spec key name type items choice cur val answer rules known
+    known=$(printf '%s\n' "${GAMERULES[@]}" | cut -d'|' -f1)
     if ! systemctl is-active --quiet "$SERVICE_NAME"; then
         whiptail --msgbox "Игровые правила меняются только на работающем сервере.\n\nЗапустите его: «Управление активным сервером», пункт 1." 11 70; return 1
     fi
     while true; do
         echo "Читаю правила с сервера..."
         all=$(bds_query "gamerule" 'keepinventory *=' 5)
+        rules=("${GAMERULES[@]}")
+        # Правила, которые появились в новой версии игры
+        while read -r key _ cur; do
+            [ -n "$key" ] || continue
+            if [[ "$cur" =~ ^(true|false)$ ]]; then type=bool; elif [[ "$cur" =~ ^[0-9]+$ ]]; then type="0,2147483647"; else type=""; fi
+            rules=("${key,,}|🆕 $key|$type" "${rules[@]}")
+        done < <(grep -oE '[A-Za-z]+ = [A-Za-z0-9_.-]+' <<< "$all" | awk -v k="$known" 'BEGIN {n=split(k,a,"\n"); for(i=1;i<=n;i++) s[a[i]]=1} !(tolower($1) in s) {s[tolower($1)]=1; print}')
         items=()
-        for spec in "${GAMERULES[@]}"; do
+        for spec in "${rules[@]}"; do
             IFS='|' read -r key name type <<< "$spec"
             cur=$(gamerule_from "$key" "$all")
             items+=("$key" "$name: $([ -n "$cur" ] && display_ru "$cur" || echo '?')")
         done
         choice=$(whiptail --title "Игровые правила" --menu "Применяются сразу и сохраняются в мире.\n«?» = сервер не сообщил значение." 24 90 14 "${items[@]}" "0" "← Назад" 3>&1 1>&2 2>&3) || return 0
         [ "$choice" = "0" ] && return 0
-        for spec in "${GAMERULES[@]}"; do
+        for spec in "${rules[@]}"; do
             IFS='|' read -r key name type <<< "$spec"
             [ "$key" = "$choice" ] || continue
             cur=$(gamerule_from "$key" "$all")
@@ -1921,13 +2071,17 @@ gamerules_menu() {
     done
 }
 
+# Все остальные параметры установленной версии игры. Новые (без русского названия) идут первыми
 configure_other_settings() {
-    local f="$DEFAULT_INSTALL_DIR/server.properties" spec key known="server-port|server-portv6|allow-cheats|white-list" others=() list=()
+    local f="$DEFAULT_INSTALL_DIR/server.properties" spec key name fresh=() others=()
+    local known="server-port|server-portv6|allow-cheats|white-list"
     for spec in "${PROPS_COMMON[@]}" "${PROPS_PERF[@]}" "${PROPS_NETWORK[@]}"; do known="$known|${spec%%|*}"; done
-    mapfile -t list < <(grep -oE '^[a-z][a-z0-9-]*=' "$f" | tr -d '=' | grep -vxE "$known" | sort -u)
-    for key in "${list[@]}"; do others+=("$key|$key|text||"); done
-    if [ ${#others[@]} -eq 0 ]; then whiptail --msgbox "Других параметров нет." 8 50; return; fi
-    props_menu "Другие параметры server.properties" "${others[@]}"
+    while read -r key; do
+        name=$(sed -n "s/^$key|//p" <<< "$PROPS_RU")
+        if [ -n "$name" ]; then others+=("$key|$name|$(prop_type "$key")"); else fresh+=("$key|🆕 $key|$(prop_type "$key")"); fi
+    done < <(prop_keys "$f" | grep -vxE "$known")
+    if [ $((${#others[@]} + ${#fresh[@]})) -eq 0 ]; then whiptail --msgbox "Других параметров нет." 8 50; return; fi
+    props_menu "Новые и другие параметры" "${fresh[@]}" "${others[@]}"
 }
 
 configure_menu() {
@@ -1946,7 +2100,7 @@ configure_menu() {
             "3" "Игроки и сеть" \
             "4" "Игровые правила (gamerules)" \
             "5" "Читы и команды" \
-            "6" "Другие параметры" \
+            "6" "Новые и другие параметры" \
             "0" "← Назад" 3>&1 1>&2 2>&3) || break
         case $choice in
             1) props_menu "Общие" "${PROPS_COMMON[@]}" ;;
@@ -2364,8 +2518,9 @@ install_bds() {
     [ -n "$tmp" ] && rm -rf "${tmp:?}"
     [ -n "$ver" ] && echo "$ver" > "$dir/version"
     chmod +x "$dir/bedrock_server"
+    cp "$dir/server.properties" "$dir/$PROPS_TEMPLATE"
     set_property "server-port" "$port" "$dir/server.properties"
-    set_property "server-portv6" "$((port + 1))" "$dir/server.properties"
+    if grep -q '^server-portv6=' "$dir/server.properties"; then set_property "server-portv6" "$((port + 1))" "$dir/server.properties"; fi
     chown -R "$SERVER_USER":"$SERVER_USER" "$dir"
     create_systemd_service "$dir" "$service" || return 1
     open_firewall_port "$port"
@@ -2443,9 +2598,6 @@ create_new_server() {
         warning "Порт $server_port уже используется другим сервером!"
         read -p "Продолжить с этим портом (может вызвать проблемы)? (yes/no): " CONT
         if [[ "$CONT" != "yes" ]]; then msg "Создание сервера отменено."; return 1; fi
-    elif grep -v '^#' "$SERVERS_CONFIG_FILE" | grep -qE ":($((server_port - 1))|$((server_port + 1))):"; then
-        warning "Соседний порт занят другим сервером, а каждому серверу нужно два порта: $server_port (IPv4) и $((server_port + 1)) (IPv6). Лучше взять $((server_port + 2)) или дальше."
-        ask_yn "Всё равно продолжить с портом $server_port?" N || return 1
     fi
 
     # Определение путей
@@ -2500,6 +2652,8 @@ create_new_server() {
     local prev_active="$ACTIVE_SERVER_ID"
     if load_server_config "$server_id" >/dev/null && apply_tuning; then msg "✅ Настройки подобраны под этот сервер: $(hw_text)."; fi
     if [ -n "$prev_active" ]; then load_server_config "$prev_active" >/dev/null; fi
+
+    (SERVER_PORT="$server_port"; oracle_port_hint)
 
     # Предлагаем сделать его активным
     read -p "Сделать '$server_display_name' активным сервером сейчас? (yes/no): " ACTIVATE_NEW
@@ -3064,7 +3218,7 @@ restore_from_migration_archive() {
         fi
 
         # Открытие порта
-        msg "Открытие порта $port/udp..."
+        msg "Открытие порта $port..."
         open_firewall_port "$port" # Эта функция уже обрабатывает ошибки внутри
 
         msg "Сервер '$name' (ID: $id) успешно настроен."
@@ -3265,22 +3419,31 @@ wipe_all_servers() {
     return 0
 }
 
+oracle_port_hint() {
+    msg "Для Oracle Cloud порт нужно открыть ещё и в консоли: Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules. Нужны ДВА правила, в обоих Source CIDR 0.0.0.0/0 и Destination Port Range $SERVER_PORT: одно с IP Protocol TCP, второе с UDP."
+}
+
 troubleshoot_server() {
-    local props="$DEFAULT_INSTALL_DIR/server.properties" ip pid p4 p6 dir out rc run="./bedrock_server"
+    local props="$DEFAULT_INSTALL_DIR/server.properties" ip pid p4 p6 dir out rc proto fix=false run="./bedrock_server"
     if [ -z "$ACTIVE_SERVER_ID" ]; then error "Активный сервер не выбран."; return 1; fi
     msg "--- Диагностика сервера '$ACTIVE_SERVER_ID' ---"
     msg "Железо: $(hw_text)"
 
-    msg "1. Фаервол"
+    msg "1. Порт $SERVER_PORT (нужны TCP и UDP)"
     if ! ufw status 2>/dev/null | grep -q "Status: active"; then
-        warning "UFW не включён: на самом сервере порты он не закрывает."
-    elif ufw status | grep "$SERVER_PORT/udp" | grep -q "ALLOW"; then
-        msg "✅ Порт $SERVER_PORT/udp открыт в UFW."
+        warning "UFW не включён: он порты не закрывает."
+    elif [ "$(ufw status | grep ALLOW | grep -oE "^$SERVER_PORT/(tcp|udp)" | sort -u | wc -l)" = 2 ]; then
+        msg "✅ В UFW открыты $SERVER_PORT/tcp и $SERVER_PORT/udp."
     else
-        warning "Порт $SERVER_PORT/udp закрыт в UFW."
-        ask_yn "Открыть?" Y && open_firewall_port "$SERVER_PORT"
+        warning "В UFW открыт не весь порт $SERVER_PORT."; fix=true
     fi
-    msg "Для Oracle Cloud порт нужно открыть ещё и в консоли: Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules → Source CIDR 0.0.0.0/0, IP Protocol UDP, Destination Port $SERVER_PORT."
+    if [ -n "$(ipt_reject_line)" ]; then
+        for proto in tcp udp; do
+            iptables -C INPUT -p "$proto" --dport "$SERVER_PORT" -j ACCEPT 2>/dev/null || { warning "Порт $SERVER_PORT/$proto закрыт в iptables (встроенный фаервол образа Oracle)."; fix=true; }
+        done
+    fi
+    if $fix && ask_yn "Открыть?" Y; then open_firewall_port "$SERVER_PORT"; fi
+    oracle_port_hint
 
     msg "2. Настройки server.properties"
     if [ -f "$props" ]; then
@@ -3289,11 +3452,12 @@ troubleshoot_server() {
             warning "Задан server-ip=$ip. Если это не адрес этого сервера, игра не запустится."
             ask_yn "Очистить server-ip?" N && set_property "server-ip" "" "$props"
         fi
-        p4=$(get_property "server-port" "$props" "19132"); p6=$(get_property "server-portv6" "$props" "19133")
+        p4=$(get_property "server-port" "$props" "19132"); p6=$(sed -n 's/^server-portv6=//p' "$props" | head -n 1)
         if [ "$p4" = "$p6" ]; then
             warning "Порты IPv4 и IPv6 совпадают ($p4): будет ошибка «Port in use»."
             ask_yn "Поставить для IPv6 порт $((p4 + 1))?" Y && set_property "server-portv6" "$((p4 + 1))" "$props"
         fi
+        set_public_ip
         [ "$p4" = "$SERVER_PORT" ] || warning "Порт в server.properties ($p4) отличается от порта в списке серверов ($SERVER_PORT)."
     else
         error "Файл server.properties не найден."
@@ -3306,7 +3470,7 @@ troubleshoot_server() {
     msg "3. Служба"
     if systemctl is-active --quiet "$SERVICE_NAME"; then
         msg "✅ Служба работает. Игроков: $(get_player_count)"
-        pid=$(ss -ulnp | grep ":$SERVER_PORT " | head -n 1)
+        pid=$(ss -tulnp | grep ":$SERVER_PORT " | head -n 1)
         if [ -n "$pid" ]; then msg "✅ Порт $SERVER_PORT слушается."; else warning "Порт $SERVER_PORT никто не слушает: сервер ещё запускается или в журнале есть ошибка."; fi
         msg "Пробный запуск не нужен: сервер работает, я его не трогаю."
         return 0
@@ -3511,7 +3675,6 @@ init_multiserver || exit 1 # Выходим, если инициализация
 ensure_units
 migrate_jobs
 offer_tuning
-PUBLIC_IP=""
 
 # Главный цикл меню
 while true; do
@@ -3539,8 +3702,8 @@ while true; do
          SERVER_STATUS_LINE="Сервер: $display_name (ID: $ACTIVE_SERVER_ID) | Версия: $current_v | $status_icon"
          
          # Внешний адрес узнаём один раз за запуск
-         if [ -z "$PUBLIC_IP" ]; then PUBLIC_IP=$(curl -s --max-time 3 https://api.ipify.org || hostname -I | cut -d' ' -f1); fi
-         server_ip="$PUBLIC_IP"
+         detect_public_ip
+         server_ip="${PUBLIC_IP:-$(hostname -I | cut -d' ' -f1)}"
          if [ -z "$server_ip" ]; then server_ip="127.0.0.1"; fi
          
          SERVER_ADDRESS_LINE="Адрес: $server_ip:$SERVER_PORT"
