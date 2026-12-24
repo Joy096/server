@@ -22,7 +22,7 @@
 - qBittorrent: есть `/etc/systemd/system/qbittorrent.service`; `WebUI\HTTPS\Enabled=true` в `qBittorrent.conf`, порт `WebUI\Port` (по умолчанию 8080).
 - TorrServer: служба `torrserver`; в `DAEMON_OPTIONS` есть `--ssl`, порт `--sslport` (по умолчанию 8091).
 - Jackett: служба `jackett`; HTTPS включён, если есть `jackett-tls.service` и `/etc/jackett-cert/domain`; порт из `listen N ssl;` в `/etc/jackett-cert/nginx.conf` (по умолчанию 9118).
-- Monitoring (`monitoring.sh`, с 25.12.2026): служба `server-monitoring`; включён, если в `/etc/monitoring/config` непустой `DOMAIN`, порт `PORT` там же. Имя латиницей: `printf` в bash считает байты, русское сбило бы таблицу.
+- Web сервер (`monitoring.sh`, с 25.12.2026): служба `server-monitoring`; включён, если в `/etc/monitoring/config` непустой `DOMAIN`, порт `PORT` там же. Название выбрал Vitalii (25.12.2026, раньше Monitoring). `printf` в bash считает байты, поэтому отступ для этой строки в `show_apps_status` задан вручную.
 - Minecraft (веб-панель, с 24.12.2026): служба `minecraft-panel`; включён, если в `/etc/minecraft_panel/config.json` задан `domain`, порт там же.
 
 ## Hook-скрипт `/root/renew_hook.sh`

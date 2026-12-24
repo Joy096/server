@@ -1248,7 +1248,7 @@ show_cert_path() {
 }
 
 # --- СТАТУС ПРОГРАММ И HTTPS ---
-APPS_LIST=("Nextcloud" "AdGuard Home" "3X-UI" "qBittorrent" "TorrServer" "Jackett" "Minecraft" "Monitoring")
+APPS_LIST=("Nextcloud" "AdGuard Home" "3X-UI" "qBittorrent" "TorrServer" "Jackett" "Minecraft" "Web сервер")
 
 # Отвечает ли порт по HTTPS (проверка с самого сервера, имя в сертификате не проверяем)
 https_answers() {
@@ -1332,7 +1332,7 @@ app_https_state() {
                 APP_PORT=$(jq -r '.port // empty' "${f}" 2>/dev/null)
             fi
             ;;
-        "Monitoring")
+        "Web сервер")
             [[ -f /etc/systemd/system/server-monitoring.service ]] || return 0
             APP_STATE="off"
             f="/etc/monitoring/config"
@@ -1377,6 +1377,7 @@ show_apps_status() {
     for n in "${APPS_LIST[@]}"; do
         app_https_state "$n"
         printf -v pad '%-14s' "$n"
+        [[ "$n" == "Web сервер" ]] && pad="Web сервер    "   # printf считает байты, кириллицу выравниваем сами
         case "${APP_STATE}" in
             none)
                 echo -e " ${pad}не установлен   -"
