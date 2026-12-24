@@ -1829,63 +1829,64 @@ GAMERULES=(
     "functioncommandlimit|Команд в одной функции|1,10000"
     "invisiblearmor|Игроки могут скрывать надетую броню|bool"
 )
-# Русские названия остальных параметров. Чего здесь нет, показывается со знаком 🆕 и описанием из файла игры
-PROPS_RU="server-ip|Адрес для подключений на самом сервере
-server-udp-ports|Порты UDP для игры
-server-performance-warning-threshold-ms|Предупреждать о тормозах дольше, мс
-server-performance-warning-cooldown-minutes|Пауза между предупреждениями о тормозах, минут
-persistent-ticking-area-max-count|Постоянных активных областей, не больше
-persistent-ticking-area-max-chunks|Чанков в постоянной активной области, не больше
-transient-ticking-area-max-chunks|Чанков во временных активных областях, не больше
-allow-player-joining|Пускать игроков без разрешения скрипта
-content-log-file-enabled|Журнал ошибок дополнений в файл
-content-log-console-output-enabled|Журнал ошибок дополнений в консоль
-content-log-level|Подробность журнала дополнений
-compression-threshold|Сжимать данные крупнее, байт
-compression-algorithm|Способ сжатия данных
-server-authoritative-movement-strict|Строгая проверка движения игроков
-server-authoritative-dismount-strict|Строгая проверка при спешивании
-server-authoritative-entity-interactions-strict|Строгая проверка действий с существами
-server-authoritative-entity-attack-request-validation|Проверка вида атаки
-server-authoritative-entity-attack-range-validation|Проверка дальности атаки
-server-authoritative-entity-attack-range-tolerance|Запас дальности атаки, блоков
-player-position-acceptance-threshold|Допуск по положению игрока
-player-movement-action-direction-threshold|Допуск по направлению атаки
-server-authoritative-block-breaking-pick-range-scalar|Запас дальности добычи блоков
-chat-restriction|Ограничение чата
-disable-player-interaction|Игроки не взаимодействуют друг с другом
-client-side-chunk-generation-enabled|Дальние чанки рисует устройство игрока
-block-network-ids-are-hashes|Постоянные номера блоков в сети
-disable-persona|Отключить персонажей из редактора
-disable-custom-skins|Запретить свои скины
-server-build-radius-ratio|Какую часть мира готовит сервер
-allow-outbound-script-debugging|Отладка скриптов: исходящая
-allow-inbound-script-debugging|Отладка скриптов: входящая
-force-inbound-debug-port|Отладка скриптов: порт
-script-debugger-listen-address|Отладка скриптов: адрес
-script-debugger-auto-attach|Отладка скриптов: автоподключение
-script-debugger-auto-attach-connect-address|Отладка скриптов: куда подключаться
-script-debugger-auto-attach-timeout|Отладка скриптов: ожидание
-script-debugger-passcode|Отладка скриптов: код доступа
-script-watchdog-enable|Контроль зависших скриптов
-script-watchdog-enable-exception-handling|Контроль скриптов: обработка ошибок
-script-watchdog-enable-shutdown|Контроль скриптов: выключать сервер при сбое
-script-watchdog-hang-exception|Контроль скриптов: прерывать зависшие
-script-watchdog-hang-threshold|Контроль скриптов: зависание, мс
-script-watchdog-spike-threshold|Контроль скриптов: рывок, мс
-script-watchdog-slow-threshold|Контроль скриптов: медленная работа, мс
-script-watchdog-memory-warning|Скрипты: предупреждать о памяти, МБ
-script-watchdog-memory-limit|Скрипты: предел памяти, МБ
-diagnostics-capture-auto-start|Диагностика: запись при старте
-diagnostics-capture-max-files|Диагностика: файлов, не больше
-diagnostics-capture-max-file-size|Диагностика: размер файла, байт
-disable-client-vibrant-visuals|Отключить графику Vibrant Visuals
-sentry-rate-limit-window|Отчёты об ошибках: период, секунд
-sentry-max-events-per-window|Отчёты об ошибках: не больше за период
-enable-profiler|Профилировщик
-enable-editor-network-metrics|Сетевая статистика для отладчика
-convert-world-to-editor-project|Превратить мир в проект редактора
-emit-server-telemetry|Отправлять статистику разработчикам игры"
+# Русские названия остальных параметров: ключ|название|раздел меню (common, perf, net, cheats, tech).
+# Тип и варианты берутся из файла игры. Чего здесь нет, попадает в раздел «Новые» со знаком 🆕
+PROPS_RU="server-ip|Адрес для подключений на самом сервере|net
+server-udp-ports|Порты UDP для игры|net
+server-performance-warning-threshold-ms|Предупреждать о тормозах дольше, мс|perf
+server-performance-warning-cooldown-minutes|Пауза между предупреждениями о тормозах, минут|perf
+persistent-ticking-area-max-count|Постоянных активных областей, не больше|perf
+persistent-ticking-area-max-chunks|Чанков в постоянной активной области, не больше|perf
+transient-ticking-area-max-chunks|Чанков во временных активных областях, не больше|perf
+allow-player-joining|Пускать игроков без разрешения скрипта|net
+content-log-file-enabled|Журнал ошибок дополнений в файл|tech
+content-log-console-output-enabled|Журнал ошибок дополнений в консоль|tech
+content-log-level|Подробность журнала дополнений|tech
+compression-threshold|Сжимать данные крупнее, байт|net
+compression-algorithm|Способ сжатия данных|net
+server-authoritative-movement-strict|Строгая проверка движения игроков|cheats
+server-authoritative-dismount-strict|Строгая проверка при спешивании|cheats
+server-authoritative-entity-interactions-strict|Строгая проверка действий с существами|cheats
+server-authoritative-entity-attack-request-validation|Проверка вида атаки|cheats
+server-authoritative-entity-attack-range-validation|Проверка дальности атаки|cheats
+server-authoritative-entity-attack-range-tolerance|Запас дальности атаки, блоков|cheats
+player-position-acceptance-threshold|Допуск по положению игрока|cheats
+player-movement-action-direction-threshold|Допуск по направлению атаки|cheats
+server-authoritative-block-breaking-pick-range-scalar|Запас дальности добычи блоков|cheats
+chat-restriction|Ограничение чата|net
+disable-player-interaction|Игроки не взаимодействуют друг с другом|net
+client-side-chunk-generation-enabled|Дальние чанки рисует устройство игрока|perf
+block-network-ids-are-hashes|Постоянные номера блоков в сети|net
+disable-persona|Отключить персонажей из редактора|net
+disable-custom-skins|Запретить свои скины|net
+server-build-radius-ratio|Какую часть мира готовит сервер|perf
+allow-outbound-script-debugging|Отладка скриптов: исходящая|tech
+allow-inbound-script-debugging|Отладка скриптов: входящая|tech
+force-inbound-debug-port|Отладка скриптов: порт|tech
+script-debugger-listen-address|Отладка скриптов: адрес|tech
+script-debugger-auto-attach|Отладка скриптов: автоподключение|tech
+script-debugger-auto-attach-connect-address|Отладка скриптов: куда подключаться|tech
+script-debugger-auto-attach-timeout|Отладка скриптов: ожидание|tech
+script-debugger-passcode|Отладка скриптов: код доступа|tech
+script-watchdog-enable|Контроль зависших скриптов|tech
+script-watchdog-enable-exception-handling|Контроль скриптов: обработка ошибок|tech
+script-watchdog-enable-shutdown|Контроль скриптов: выключать сервер при сбое|tech
+script-watchdog-hang-exception|Контроль скриптов: прерывать зависшие|tech
+script-watchdog-hang-threshold|Контроль скриптов: зависание, мс|tech
+script-watchdog-spike-threshold|Контроль скриптов: рывок, мс|tech
+script-watchdog-slow-threshold|Контроль скриптов: медленная работа, мс|tech
+script-watchdog-memory-warning|Скрипты: предупреждать о памяти, МБ|tech
+script-watchdog-memory-limit|Скрипты: предел памяти, МБ|tech
+diagnostics-capture-auto-start|Диагностика: запись при старте|tech
+diagnostics-capture-max-files|Диагностика: файлов, не больше|tech
+diagnostics-capture-max-file-size|Диагностика: размер файла, байт|tech
+disable-client-vibrant-visuals|Отключить графику Vibrant Visuals|net
+sentry-rate-limit-window|Отчёты об ошибках: период, секунд|tech
+sentry-max-events-per-window|Отчёты об ошибках: не больше за период|tech
+enable-profiler|Профилировщик|tech
+enable-editor-network-metrics|Сетевая статистика для отладчика|tech
+convert-world-to-editor-project|Превратить мир в проект редактора|tech
+emit-server-telemetry|Отправлять статистику разработчикам игры|tech"
 # Этих параметров в server.properties нет: прежняя версия скрипта записывала их зря
 BOGUS_PROPS="multiplayer|player-access|visible-lan|pvp|locator-panel|start-with-map|bonus-chest|showcoordinates|showdayspassed|recipesunlock|dofiretick|tntexplodes|doentitydrops|naturalregeneration|dotiledrops|playerssleepingpercentage|doimmediaterespawn|respawnblocksexplode|simulation-distance|spawn-radius|hardcore|enable-command-blocks"
 
@@ -1948,7 +1949,7 @@ sync_properties() {
             sed -i "s/^$key=/# Убрано из игры: $key=/" "$f" && removed+=("$key")
         done < <(prop_keys "$old")
     fi
-    if [ ${#added[@]} -gt 0 ]; then msg "🆕 Новые параметры игры: ${added[*]}. Настроить: «Настройки сервера», пункт 6."; fi
+    if [ ${#added[@]} -gt 0 ]; then msg "🆕 Новые параметры игры: ${added[*]}. Они в «Настройках сервера»: с переводом в своих разделах, без перевода в пункте 6."; fi
     if [ ${#removed[@]} -gt 0 ]; then msg "Игра больше не использует: ${removed[*]}."; fi
     chown "$SERVER_USER":"$SERVER_USER" "$f"
 }
@@ -2072,17 +2073,30 @@ gamerules_menu() {
     done
 }
 
-# Все остальные параметры установленной версии игры. Новые (без русского названия) идут первыми
-configure_other_settings() {
-    local f="$DEFAULT_INSTALL_DIR/server.properties" spec key name fresh=() others=()
-    local known="server-port|server-portv6|allow-cheats|white-list"
+# Раздел меню: $1 заголовок, $2 код раздела в PROPS_RU, дальше постоянные параметры раздела.
+# Параметры из PROPS_RU показываются, только если они есть в установленной версии игры
+props_section() {
+    local title="$1" code="$2" key name sec specs=() have; shift 2
+    have=$(prop_keys "$DEFAULT_INSTALL_DIR/server.properties")
+    while IFS='|' read -r key name sec; do
+        if [ "$sec" = "$code" ] && grep -qxF -- "$key" <<< "$have"; then specs+=("$key|$name|$(prop_type "$key")"); fi
+    done <<< "$PROPS_RU"
+    if [ $(($# + ${#specs[@]})) -eq 0 ]; then whiptail --msgbox "В этой версии игры таких параметров нет." 8 60; return 0; fi
+    props_menu "$title" "$@" "${specs[@]}"
+}
+
+# Параметры, для которых ещё нет русского названия и раздела
+new_props() {
+    local spec known="server-port|server-portv6|allow-cheats|white-list"
     for spec in "${PROPS_COMMON[@]}" "${PROPS_PERF[@]}" "${PROPS_NETWORK[@]}"; do known="$known|${spec%%|*}"; done
-    while read -r key; do
-        name=$(sed -n "s/^$key|//p" <<< "$PROPS_RU")
-        if [ -n "$name" ]; then others+=("$key|$name|$(prop_type "$key")"); else fresh+=("$key|🆕 $key|$(prop_type "$key")"); fi
-    done < <(prop_keys "$f" | grep -vxE "$known")
-    if [ $((${#others[@]} + ${#fresh[@]})) -eq 0 ]; then whiptail --msgbox "Других параметров нет." 8 50; return; fi
-    props_menu "Новые и другие параметры" "${fresh[@]}" "${others[@]}"
+    prop_keys "$DEFAULT_INSTALL_DIR/server.properties" | grep -vxE "$known" | grep -vxFf <(cut -d'|' -f1 <<< "$PROPS_RU")
+}
+
+configure_new_settings() {
+    local key specs=()
+    while read -r key; do specs+=("$key|🆕 $key|$(prop_type "$key")"); done < <(new_props)
+    if [ ${#specs[@]} -eq 0 ]; then whiptail --msgbox "Новых параметров без перевода нет: все уже в своих разделах." 8 70; return 0; fi
+    props_menu "Новые параметры (ещё без перевода)" "${specs[@]}"
 }
 
 configure_menu() {
@@ -2100,16 +2114,18 @@ configure_menu() {
             "2" "Производительность: дистанции, потоки" \
             "3" "Игроки и сеть" \
             "4" "Игровые правила (gamerules)" \
-            "5" "Читы и команды" \
-            "6" "Новые и другие параметры" \
+            "5" "Читы и защита от читеров" \
+            "6" "Новые параметры, ещё без перевода: $(new_props | wc -l)" \
+            "7" "Для опытных: журналы, отладка скриптов" \
             "0" "← Назад" 3>&1 1>&2 2>&3) || break
         case $choice in
-            1) props_menu "Общие" "${PROPS_COMMON[@]}" ;;
-            2) props_menu "Производительность" "${PROPS_PERF[@]}" ;;
-            3) props_menu "Игроки и сеть" "${PROPS_NETWORK[@]}" ;;
+            1) props_section "Общие" common "${PROPS_COMMON[@]}" ;;
+            2) props_section "Производительность" perf "${PROPS_PERF[@]}" ;;
+            3) props_section "Игроки и сеть" net "${PROPS_NETWORK[@]}" ;;
             4) gamerules_menu ;;
-            5) props_menu "Читы и команды" "allow-cheats|Разрешить читы и команды|bool|false|" ;;
-            6) configure_other_settings ;;
+            5) props_section "Читы и защита от читеров" cheats "allow-cheats|Разрешить читы и команды|bool|false|" ;;
+            6) configure_new_settings ;;
+            7) props_section "Для опытных" tech ;;
             *) break ;;
         esac
     done
