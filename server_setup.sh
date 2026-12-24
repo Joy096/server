@@ -77,9 +77,9 @@ elif ask_yes "Установить веб-сервер?"; then
         read -rp "Логин [Enter = admin]: " WEB_LOGIN || break
         WEB_LOGIN="${WEB_LOGIN:-admin}"
         if ! (LC_ALL=C.UTF-8; [[ "$WEB_LOGIN" =~ ^[[:alnum:]_.-]{1,32}$ ]]); then echo "В логине можно буквы, цифры, точку, _ и -, до 32 знаков, без пробелов."; continue; fi
-        IFS= read -rsp "Пароль, не короче 8 знаков (при вводе не виден): " WEB_PASS || break; echo ""
+        IFS= read -rp "Пароль, не короче 8 знаков: " WEB_PASS || break
         if [ "$(LC_ALL=C.UTF-8; echo "${#WEB_PASS}")" -lt 8 ]; then echo "Пароль короче 8 знаков, попробуйте ещё раз."; continue; fi
-        IFS= read -rsp "Пароль ещё раз: " WEB_PASS2 || break; echo ""
+        IFS= read -rp "Пароль ещё раз: " WEB_PASS2 || break
         if [ "$WEB_PASS" = "$WEB_PASS2" ]; then WEB_INSTALL=1; break; fi
         echo "Пароли не совпали, попробуйте ещё раз."
     done

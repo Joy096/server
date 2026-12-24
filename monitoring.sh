@@ -126,8 +126,8 @@ ask_login() {
     for i in 1 2 3 4 5; do
         read -rp "Логин [Enter = admin]: " name || return 1
         name="${name:-admin}"
-        IFS= read -rsp "Пароль, не короче 8 знаков (при вводе не виден): " pass || return 1; echo
-        IFS= read -rsp "Пароль ещё раз: " pass2 || return 1; echo
+        IFS= read -rp "Пароль, не короче 8 знаков: " pass || return 1
+        IFS= read -rp "Пароль ещё раз: " pass2 || return 1
         if [[ "$pass" != "$pass2" ]]; then err "Пароли не совпали. Попробуйте ещё раз."; continue; fi
         if printf '%s' "$pass" | MONITORING_CONF="$CONF" python3 -I "$DIR/monitoring.py" --passwd "$name"; then
             chown root:"$RUN_USER" "$CONF/user.json"
