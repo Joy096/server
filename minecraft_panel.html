@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Minecraft: управление сервером</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 8 8%27%3E%3Cpath fill=%27%232c1f47%27 d=%27M0 0h8v8H0z%27/%3E%3Cpath fill=%27%23a45cf5%27 d=%27M2 1h4v6H2z%27/%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800&family=Rubik:wght@400;500;600&display=swap">
+<style>
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;font:16px/1.45 Rubik,system-ui,sans-serif;background:#16181b;color:#fff;overflow-x:clip;display:flex;flex-direction:column}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none;padding:0;text-align:inherit}
+button:disabled{opacity:.45;cursor:default}
+h1,h2,p{margin:0}h1,h2{line-height:1.08;text-wrap:balance}
+:focus-visible{outline:3px solid var(--acc);outline-offset:3px}
+::selection{background:var(--acc);color:var(--on)}
+canvas,img{display:block}
+svg.i{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#app{flex:1 0 auto;min-height:max(620px,100vh);position:relative;overflow:hidden;color:var(--ink)}
+.pic canvas{width:100%;height:100%;object-fit:contain}
+.head{width:40px;height:40px;flex:none;border-radius:9px;image-rendering:pixelated}
+.off .head{filter:grayscale(1);opacity:.55}
+.dim{color:var(--dim);font-size:14.5px;display:block}
+
+/* общие элементы, цвета берут из варианта */
+.b{min-height:48px;padding:0 22px;border-radius:var(--r);background:var(--btn);color:var(--btnink);font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:10px;transition:filter .15s,transform .15s;white-space:nowrap}
+.b:hover:not(:disabled){filter:brightness(1.08)}.b:active{transform:scale(.98)}
+.go{background:var(--acc);color:var(--on)}.bad{background:#c8372d;color:#fff}
+.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(130px,240px);gap:6px 24px;align-items:center;padding:13px 0;border-bottom:1px solid var(--line)}
+.row:last-child,.li:last-child{border:0}
+.row small{display:block;color:var(--dim);font-size:14px}
+.row .c{display:flex;justify-content:flex-end;align-items:center;gap:12px}
+.row output{min-width:2.4em;text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
+input[type=range]{accent-color:var(--acc);width:100%;height:32px}
+.f{width:100%;min-height:46px;padding:0 14px;border-radius:var(--r);border:1.5px solid var(--edge);background:var(--field);color:var(--ink)}
+select.f{color-scheme:var(--cs)}select option{background:var(--sheet);color:var(--ink)}
+.f::placeholder{color:var(--dim);opacity:1}
+.sw{width:52px;height:30px;border-radius:15px;background:var(--swoff);position:relative;flex:none;transition:background .2s}
+.sw::after{content:"";position:absolute;left:3px;top:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:transform .25s cubic-bezier(.16,1,.3,1);box-shadow:0 1px 3px #0005}
+.sw::before{content:"";position:absolute;inset:-7px}
+.sw[aria-checked=true]{background:var(--acc)}.sw[aria-checked=true]::after{transform:translateX(22px)}
+.sub{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.sub button{min-height:44px;padding:0 16px;border-radius:var(--r);background:var(--chip);font-weight:500}
+.sub [aria-pressed=true]{background:var(--ink);color:var(--sheet)}
+.li{display:flex;align-items:center;gap:14px;padding:12px 0;border-bottom:1px solid var(--line)}
+.li>div{flex:1}.li b{font-weight:600;display:block}
+.op{display:flex;align-items:center;gap:10px}
+.box{width:40px;height:40px;border-radius:9px;background:var(--chip);display:grid;place-items:center;flex:none}
+.acts{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
+.log{background:#101214;color:#dfe3e6;font:14px/1.65 ui-monospace,Consolas,monospace;padding:16px;height:300px;overflow:auto;border-radius:var(--r);scrollbar-color:#666 #101214;overflow-wrap:anywhere}
+.log i{font-style:normal;color:#7fe07a}.log u{text-decoration:none;color:#ffd75e}
+form{display:flex;gap:10px;margin-top:14px}form .f{flex:1}
+.dirty{position:sticky;bottom:0;margin-top:12px;padding:12px 12px 12px 18px;display:flex;gap:14px;align-items:center;justify-content:space-between;background:var(--ink);color:var(--sheet);border-radius:var(--r)}
+.bar{height:8px;border-radius:4px;background:var(--chip);overflow:hidden}.bar i{display:block;height:100%;background:var(--acc);border-radius:4px}
+.sec{scrollbar-color:var(--edge) transparent;scrollbar-width:thin}
+.sec h2{margin-bottom:16px}
+.x{width:44px;height:44px;display:grid;place-items:center;border-radius:50%;background:var(--chip);flex:none}
+.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}.top h2{margin:0}
+#toast{position:fixed;z-index:30;left:50%;top:22px;translate:-50% 0;padding:14px 22px;border-radius:14px;background:#16181b;color:#fff;box-shadow:0 10px 30px #0006;transition:opacity .25s,transform .35s cubic-bezier(.16,1,.3,1),visibility .35s;text-align:center}
+#toast b{font-weight:600;margin-right:8px}#toast.hid{opacity:0;transform:translateY(-24px);visibility:hidden}
+dialog{border:0;border-radius:18px;padding:26px;max-width:min(440px,calc(100vw - 32px));background:#fff;color:#16181b;box-shadow:0 24px 70px #0008}
+dialog::backdrop{background:#0009}dialog h2{font-size:24px;margin-bottom:8px}
+dialog .b{--r:10px;--btn:#e8eaed;--btnink:#16181b}
+
+/* Незер: вид; Остров: управление */
+#app{--ink:#fff1e8;--dim:#e6b3a3;--acc:#ff8a1f;--on:#2a0806;--btn:#5c1a15;--btnink:#fff1e8;--line:#ffffff1c;--edge:#ffffff40;--field:#1d0506;--chip:#5c1a15;--swoff:#7d4a42;--sheet:#300b0c;--cs:dark;--r:10px;background:radial-gradient(62% 74% at 50% 50%,#9c2a1b,#5a1412 52%,#2c0809)}
+#app.n{background:radial-gradient(62% 74% at 50% 50%,#4a2038,#2b1025 55%,#150711)}
+#app h1,#app h2{font-family:Unbounded,sans-serif;letter-spacing:-.03em}
+#fire{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.pic{position:absolute;inset:8px 0 92px;transition:right .5s cubic-bezier(.16,1,.3,1)}
+.hold{position:absolute;inset:0;margin:auto;height:100%;max-width:100%}
+.pic .hold canvas{width:100%;height:100%}
+.open .pic{right:540px;top:130px}
+.tag{position:absolute;translate:-50% -100%;background:#1d0506;color:#fff;padding:5px 11px;border-radius:7px;font-size:15px;font-weight:500;white-space:nowrap}
+.tag::after{content:"";position:absolute;left:50%;bottom:-4px;width:10px;height:10px;background:#1d0506;transform:translateX(-50%) rotate(45deg);z-index:-1}
+.hi{position:absolute;left:clamp(24px,3.6vw,60px);top:clamp(24px,5vh,52px);z-index:7}
+.wn{display:flex;align-items:center;gap:14px}.wn h1{font-size:clamp(36px,3.9vw,60px);font-weight:800;max-width:9em;overflow-wrap:anywhere}
+.wn .x{background:#1d0506;color:#fff}.wn .x:hover{background:#ff8a1f;color:#2a0806}
+.hi>p{font-size:19px;margin:12px 0 4px}
+.adr{min-height:44px;display:inline-flex;gap:10px;align-items:center;color:var(--dim);font-variant-numeric:tabular-nums}.adr:hover{color:#fff}
+.hi .acts{margin-top:12px}.hi .b{min-height:54px;font-size:17px}
+.open .hi p,.open .hi .adr{display:none}.open .hi{top:24px}.open .wn h1{font-size:30px}
+.wm{position:absolute;top:calc(100% + 8px);left:0;width:310px;background:#1d0506;border-radius:14px;padding:8px;box-shadow:0 18px 44px #000a}
+.wn{position:relative}.wm button{display:flex;width:100%;gap:12px;align-items:center;padding:10px 12px;min-height:56px;border-radius:9px}.wm button:hover{background:#5c1a15}.wm b{display:block;font-weight:600}
+.dot{width:12px;height:12px;border-radius:3px;background:#7d4a42;flex:none}.dot.on{background:#ff8a1f}
+.st{position:absolute;right:clamp(24px,3.6vw,60px);top:clamp(24px,5vh,52px);display:grid;gap:20px;text-align:right;z-index:2;width:170px}
+.st b{display:block;font:600 30px/1.1 Unbounded,sans-serif;letter-spacing:-.03em}
+.st .bar{margin-top:7px;background:#1d0506}.st .bar i{margin-left:auto}
+.open .st{display:none}
+.dock{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);display:flex;gap:4px;padding:8px;background:#1d0506;border-radius:20px;box-shadow:0 14px 34px #0008;z-index:5;transition:left .5s cubic-bezier(.16,1,.3,1)}
+.open .dock{left:calc(50% - 270px)}
+.dock button{width:98px;height:64px;border-radius:13px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:14px;font-weight:500;color:#f3cdbf}
+.dock button:hover{background:#5c1a15}.dock [aria-current]{background:#ff8a1f;color:#2a0806}
+.sec{position:absolute;right:20px;top:20px;bottom:20px;width:520px;background:var(--sheet);border-radius:20px;padding:24px 28px;overflow:auto;z-index:6;box-shadow:0 18px 50px #0009}
+.sec h2{font-size:24px;font-weight:800}.sec h3{font-size:18px;font-weight:600;margin:24px 0 2px;color:#ffb36b}
+.sec .bar{background:#1d0506}
+.sec .x:hover{background:#ff8a1f;color:#2a0806}
+.find{position:sticky;top:-24px;background:var(--sheet);padding:10px 0;z-index:1}
+.row[hidden],h3[hidden]{display:none}
+.big{display:flex;gap:18px;align-items:center;background:#1d0506;border-radius:14px;padding:18px 20px;margin-bottom:8px}.big b{font:600 24px/1.2 Unbounded,sans-serif;display:block}.big>div{flex:1}
+.login{position:absolute;inset:0;display:grid;grid-template-columns:1.25fr 1fr;align-items:center}
+.login .pic{position:relative;inset:auto;height:86%}.login form{display:grid;gap:14px;width:min(380px,100%);margin:0}
+.login h1{font-size:44px;font-weight:800;margin-bottom:8px}.login label{display:grid;gap:6px;color:var(--dim)}.login .b{min-height:56px;font-size:18px;margin-top:6px}
+.sec[hidden]{display:none}#dz{position:sticky;bottom:0;z-index:1}#dz .dirty{position:static}#app.open~#toast,#app.open~#job{left:calc(50% - 270px)}#job:not([hidden])~#toast{top:86px}.sec .row{grid-template-columns:minmax(0,1fr) auto}.sec .row .f{width:210px}.sec .row input[type=range]{width:160px}.sec .log{height:max(260px,calc(100vh - 310px))}.b.sm{min-height:44px;padding:0 16px}.two{display:flex;gap:8px;flex:none;flex-wrap:wrap}
+.log i{color:#8f979f}.log u{color:#ff9b8a}.st .ver{font-size:22px}
+#job{position:fixed;z-index:29;left:50%;top:22px;transform:translateX(-50%);margin:0;padding:14px 22px;border-radius:14px;background:#16181b;color:#fff;box-shadow:0 10px 30px #0006;display:flex;gap:12px;align-items:center;max-width:calc(100vw - 32px)}#job[hidden]{display:none}
+.spin{width:18px;height:18px;flex:none;background:#ff8a1f;border-radius:3px;animation:sp 1.2s steps(4) infinite}@keyframes sp{to{transform:rotate(180deg)}}
+.warn{color:#ffb36b;font-weight:500}.warn:empty{display:none}.mid{position:absolute;inset:0;display:grid;place-items:center;font-size:19px}
+dialog{--acc:#ff8a1f;--on:#2a0806;--r:10px;--ink:#fff1e8;--dim:#e6b3a3;--line:#ffffff1c;--edge:#ffffff40;--field:#1d0506;--sheet:#300b0c;--swoff:#7d4a42;--cs:dark;background:#300b0c;color:#fff1e8;width:440px}
+dialog .b{--btn:#5c1a15;--btnink:#fff1e8}dialog h2{font-family:Unbounded,sans-serif;letter-spacing:-.03em}dialog form{display:grid;gap:14px}dialog label{display:grid;gap:6px;color:var(--dim)}dialog .row{grid-template-columns:minmax(0,1fr) auto}
+dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;font-size:13px;background:#1d0506;padding:12px;border-radius:10px}summary{cursor:pointer;margin-top:12px;color:var(--dim)}
+@media(max-width:1180px){.dock button{width:80px;font-size:13px}.st{width:130px}}
+@media(max-width:1000px){#app{min-height:0;display:flex;flex-direction:column;gap:16px;padding:18px}
+ .hi,.pic,.st,.dock,.sec{position:relative!important;inset:auto!important;left:auto!important;width:100%!important;transform:none!important}
+ .pic{height:74vw!important}.st{display:grid!important;grid-template-columns:1fr 1fr;text-align:left}.st .bar i{margin-left:0}.dock{flex-wrap:wrap}.dock button{flex:1 1 80px}.open .pic{display:none}.sec{padding:20px 16px}
+ .row{grid-template-columns:minmax(0,1fr) minmax(110px,170px)}.login{position:static;display:block}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}#fire{display:none}.spin{animation:none}}
+@media(max-width:1000px){#app.open~#toast,#app.open~#job{left:50%}.open .st{display:none!important}.sec .row .f{width:150px}.sec .row input[type=range]{width:110px}}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<p id="job" role="status" hidden></p>
+<div id="toast" class="hid" role="status"></div>
+<dialog id="dlg"></dialog>
+<script>
+{
+const $=(s,r=document)=>r.querySelector(s), esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const cv=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c};
+/* ---------- миры из кубиков ---------- */
+const rnd=s=>()=>(s=(s*16807)%2147483647)/2147483647;
+const hx=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16));
+/* материал: верх, бок, шум, светится, прозрачность */
+const M={grass:['#7ccb4c','#8f6239',.06],dirt:['#8f6239','#8f6239',.07],stone:['#9aa0a6','#8b9198',.06],coal:['#6d7278','#5b6066',.2],gold:['#f2c94c','#c7a24a',.15],
+ sand:['#f0dfa4','#dcc88a',.03],water:['#3f9cf0','#3388dd',.03,0,.86],log:['#a37a48','#6f4e2b',.08],leaf:['#4fa53a','#418f30',.12],plank:['#d2a463','#c4955a',.05],roof:['#c4523a','#b0452f',.05],
+ white:['#fbf3e8','#f3e8da',.02],dark:['#5b3340','#4c2935',.05],glass:['#ffe08a','#ffd66b',.02,1],door:['#7a4b28','#6b4020',.05],path:['#d9c7a0','#b79f78',.05],cobble:['#aeb3b8','#979da3',.1],
+ pink:['#ffa9c9','#f78bb4',.09],petal:['#ffc0d7','#8f6239',.05],trunk:['#6b3b3f','#55292f',.07],lamp:['#fff1b8','#ffdd7a',.03,1],
+ rack:['#a03a35','#84292a',.12],nyl:['#c22f38','#84292a',.1],lava:['#ffb02e','#ff7a18',.1,1],obs:['#3b2a5c','#2c1f47',.12],portal:['#c07bff','#a45cf5',.12,1],crim:['#d8283f','#b01d33',.12],shroom:['#ffd08a','#ffb45c',.05,1],stem:['#7d2f4e','#662440',.08],basalt:['#5b5560','#4a4550',.1]};
+function voxel(build,on,n,s=30){
+ const W=new Map(),key=(x,y,z)=>x+','+y+','+z,set=(x,y,z,m)=>W.set(key(x,y,z),[x,y,z,m]),get=(x,y,z)=>W.get(key(x,y,z)),ents=[];
+ build({set,get,del:(x,y,z)=>W.delete(key(x,y,z)),ent:(...e)=>ents.push(e),r:rnd(77),on,n});
+ const H=1.2,X=(x,y)=>(x-y)*s,Y=(x,y,z)=>(x+y)*s/2-z*s*H;
+ let a=1e9,b=-1e9,c=1e9,d=-1e9;for(const[x,y,z]of W.values()){a=Math.min(a,X(x,y+1));b=Math.max(b,X(x+1,y));c=Math.min(c,Y(x,y,z+1));d=Math.max(d,Y(x+1,y+1,z))}
+ const p=6,cv=document.createElement('canvas');cv.width=b-a+p*2|0;cv.height=d-c+p*2|0;const g=cv.getContext('2d');g.translate(p-a,p-c);const r=rnd(5);
+ const tone=(c,k,e)=>{let v=c.map(q=>q*k);if(!on&&!e)v=[v[0]*.34+10,v[1]*.38+16,v[2]*.52+44];return`rgb(${v.map(q=>Math.max(0,Math.min(255,q|0)))})`};
+ const quad=(o,u,v,col)=>{g.fillStyle=col;g.beginPath();g.moveTo(o[0],o[1]);g.lineTo(o[0]+u[0],o[1]+u[1]);g.lineTo(o[0]+u[0]+v[0],o[1]+u[1]+v[1]);g.lineTo(o[0]+v[0],o[1]+v[1]);g.fill()};
+ const faceq=(o,u,v,base,k,ns,e,strip)=>{const N=4;quad(o,u,v,tone(base,k,e));g.save();
+  for(let i=0;i<N;i++)for(let j=0;j<N;j++){const f=(r()-.5)*2*ns,top=strip&&(j==0||(j==1&&r()<.4));if(Math.abs(f)<ns*.3&&!top)continue;
+   quad([o[0]+u[0]*i/N+v[0]*j/N,o[1]+u[1]*i/N+v[1]*j/N],[u[0]/N+.4,u[1]/N],[v[0]/N,v[1]/N+.4],tone(top?strip:base,k*(1+f),e))}g.restore()};
+ const solid=(x,y,z)=>{const q=get(x,y,z);return q&&!M[q[3]][4]};
+ const box=(x,y,z,w,dd,h,c)=>{const o=hx(c);quad([X(x,y+dd),Y(x,y+dd,z+h)],[w*s,w*s/2],[0,h*s*H],tone(o,.88));quad([X(x+w,y+dd),Y(x+w,y+dd,z+h)],[dd*s,-dd*s/2],[0,h*s*H],tone(o,.68));quad([X(x,y),Y(x,y,z+h)],[w*s,w*s/2],[-dd*s,dd*s/2],tone(o,1.05))};
+ const tags=[];
+ const list=[...W.values(),...ents.map(e=>[e[0],e[1],e[2],null,e])].sort((a,b)=>(a[0]+a[1]+a[2])-(b[0]+b[1]+b[2])||a[2]-b[2]);
+ for(const[x,y,z,m,e]of list){
+  if(!m){const k=e[3],D=e[4];
+   quad([X(x+.5,y+.1),Y(x+.5,y+.1,z)+1],[.42*s,.21*s],[-.42*s,.21*s],'#0003');
+   if(k=='man'){box(x+.3,y+.35,z,.4,.3,.6,'#33427c');box(x+.12,y+.38,z+.6,.18,.24,.62,D[1]);box(x+.3,y+.33,z+.6,.4,.34,.64,D[3]);box(x+.7,y+.38,z+.6,.18,.24,.62,D[1]);box(x+.24,y+.24,z+1.24,.52,.52,.36,D[1]);box(x+.22,y+.22,z+1.6,.56,.56,.2,D[0]);
+    const ex=(u)=>quad([X(x+.24+u,y+.76),Y(x+.24+u,y+.76,z+1.5)],[.08*s,.04*s],[0,.12*s],tone(hx(D[2]),.8));ex(.1);ex(.32);
+    tags[e[5]]=[(X(x+.5,y+.5)+p-a)/cv.width,(Y(x+.5,y+.5,z+2)+p-c)/cv.height]}
+   else{box(x+.1,y+.2,z,.16,.16,.35,'#d8b59a');box(x+.62,y+.5,z,.16,.16,.35,'#d8b59a');box(x+.62,y+.2,z,.16,.16,.35,'#d8b59a');box(x+.1,y+.5,z,.16,.16,.35,'#d8b59a');box(x+.05,y+.12,z+.3,.8,.62,.55,'#fbf7f0');box(x+.8,y+.22,z+.55,.32,.4,.38,'#e3c2a8');box(x+.76,y+.2,z+.85,.3,.44,.14,'#fbf7f0')}
+   continue}
+  const q=M[m],e2=q[3],al=q[4];g.globalAlpha=al||1;const same=(a,b,c)=>al?get(a,b,c):solid(a,b,c);
+  const T=hx(q[0]),S=hx(q[1]);
+  if(!same(x,y+1,z))faceq([X(x,y+1),Y(x,y+1,z+1)],[s,s/2],[0,s*H],S,e2?1:.95,q[2],e2,(m=='grass'||m=='petal'||m=='nyl')&&T);
+  if(!same(x+1,y,z))faceq([X(x+1,y+1),Y(x+1,y+1,z+1)],[s,-s/2],[0,s*H],S,e2?.9:.72,q[2],e2,(m=='grass'||m=='petal'||m=='nyl')&&T);
+  if(!same(x,y,z+1)){let k=1.03;if(!e2){for(let i=1;i<9;i++)if(solid(x,y+i,z+i)||solid(x,y+i-1,z+i)&&i>1){k=.8;break}for(const[i,j]of[[1,0],[-1,0],[0,1],[0,-1]])if(solid(x+i,y+j,z+1))k-=.035}
+   faceq([X(x,y),Y(x,y,z+1)],[s,s/2],[-s,s/2],T,k,q[2]*.7,e2)}
+  g.globalAlpha=1}
+ cv.tags=tags;return cv}
+const isle=(w,R,top,under,fn,ores)=>{const{set,r}=w,hh={};for(let x=-R-1;x<=R+1;x++)for(let y=-R-1;y<=R+1;y++){const q=Math.hypot(x,y)+Math.sin(x*1.3)*.7+Math.cos(y*1.7+x)*.7;if(q>R)continue;const h=fn(x,y);hh[x+','+y]=h;const dep=Math.round(Math.pow(1-q/R,.75)*R*.95+r()*1.6);for(let z=h;z>=-dep;z--)set(x,y,z,z==h?top(x,y):z>h-3?under[0]:r()<.05?ores[r()*ores.length|0]:under[1])}return(x,y)=>hh[x+','+y]};
+const tree=(w,x,y,z,h,R,t,l,fl=1)=>{for(let i=0;i<h;i++)w.set(x,y,z+i,t);for(let a=-4;a<=4;a++)for(let b=-4;b<=4;b++)for(let c=-3;c<=3;c++)if(Math.hypot(a,b,c*fl)<R+w.r()*.45-.2&&!w.get(x+a,y+b,z+h+c))w.set(x+a,y+b,z+h+c,typeof l=='function'?l():l)};
+const LOOK=[['#4a2f1b','#c68e6b','#2b4aa8','#17a3a3'],['#e08a32','#f0c29f','#2f7a3c','#f2c230'],['#1f1a17','#a8714e','#5a3a22','#c9423a'],['#e6cf6a','#f0c9a6','#4f7fc9','#7a56b8']];
+const B={
+ nether(w){const R=12,pool=(x,y)=>Math.hypot(x-4,y-2)<4.2;const at=isle(w,R,(x,y)=>w.r()<.55?'nyl':'rack',['rack','rack'],(x,y)=>pool(x,y)?0:Math.round(3.4*Math.exp(-((x+7)**2+(y+7)**2)/30)+(y<-8?2:0)),['gold','lamp','basalt']);
+  const L=w.on?'lava':'basalt';for(let x=-1;x<=R+1;x++)for(let y=-3;y<=8;y++)if((pool(x,y)||x>6&&y>=1&&y<=3)&&at(x,y)!=null)w.set(x,y,at(x,y),L);
+  for(let y=1;y<=3;y++){let x=R+2;while(x>0&&at(x,y)==null)x--;for(let z=0;z>-10;z--)w.set(x+1,y,z,L)}
+  for(let x=-6;x<=-1;x++)for(let z=1;z<=8;z++){const e=x==-6||x==-1||z==1||z==8;if(e)w.set(x,1,z,'obs');else if(w.on)w.set(x,1,z,'portal')}
+  for(let x=-7;x<=0;x++)for(let y=2;y<=3;y++)w.set(x,y,at(x,y)??0,'basalt');
+  for(const[x,y,h]of[[-8,-5,6],[0,-9,6],[-10,5,4],[8,-6,5]])if(at(x,y)!=null)tree(w,x,y,at(x,y)+1,h,2.7,'stem',()=>w.r()<.08?'shroom':'crim',1.2);
+  for(const[x,y,h]of[[-3,-7,7],[5,-7,5],[9,5,4],[5,9,3]])if(at(x,y)!=null)for(let z=1;z<=h;z++)w.set(x,y,at(x,y)+z,z==h?'lamp':'basalt');
+  if(w.on)[[-6,5],[1,9],[7,-3],[-3,10],[9,0],[-9,1],[3,-6],[-6,9]].slice(0,w.n).forEach(([x,y],i)=>w.ent(x,y,(at(x,y)??0)+1,'man',LOOK[i%LOOK.length],i))}};
+const pics={},pic=(on,n)=>pics[on+(on?n:0)]??=voxel(B.nether,on,n);
+const R=(...a)=>a;
+const face=(h,s,e)=>[R(s,0,0,16,16),R(h,0,0,16,5),R(h,0,5,2,3),R(h,14,5,2,3),R('#fff',3,8,2,2),R(e,5,8,2,2),R('#fff',11,8,2,2),R(e,9,8,2,2),R(h,6,12,4,1)];
+const cache={},src=(k,a)=>cache[k]??=(()=>{const c=cv(16,16),g=c.getContext('2d');for(const[f,...b]of a){g.fillStyle=f;g.fillRect(...b)}return c.toDataURL()})();
+/* искры */
+function fire(){const c=document.createElement('canvas');c.id='fire';c.setAttribute('aria-hidden','true');const g=c.getContext('2d'),P=Array.from({length:46},()=>[Math.random(),Math.random(),.4+Math.random(),Math.random()*9]);let L=0;
+ const go=t=>{requestAnimationFrame(go);if(document.hidden||t-L<33||matchMedia('(prefers-reduced-motion:reduce)').matches)return;L=t;const W=c.clientWidth,H=c.clientHeight;if(c.width!=W||c.height!=H){c.width=W;c.height=H}g.clearRect(0,0,W,H);
+  for(const p of P){p[1]-=.0016*p[2];if(p[1]<-.02){p[1]=1.02;p[0]=Math.random()}const s=Math.round(3+p[2]*4);g.globalAlpha=Math.min(1,p[1]*1.5)*.8;g.fillStyle=lit()?(p[2]>.9?'#ffc24d':'#ff7a18'):'#a45cf5';g.fillRect(p[0]*W+Math.sin(t/1400+p[3])*16|0,p[1]*H|0,s,s)}};
+ requestAnimationFrame(go);return c}
+/* ---------- данные ---------- */
+const RU={true:'Включено',false:'Выключено',survival:'Выживание',creative:'Творческий',adventure:'Приключение',peaceful:'Мирная',easy:'Лёгкая',normal:'Обычная',hard:'Сложная',DEFAULT:'Обычный мир',FLAT:'Плоский мир',visitor:'Посетитель',member:'Участник',operator:'Оператор',everyone:'Все',off:'Никого',verbose:'Подробно',info:'Инфо',warning:'Предупреждения',error:'Ошибки',none:'Нет'};
+const SECS={common:'Общие',perf:'Скорость',net:'Игроки и сеть',cheats:'Читы и защита',tech:'Для опытных',new:'Новые'};
+const GROUPS={'Мир':'keepinventory dodaylightcycle doweathercycle domobspawning mobgriefing dofiretick tntexplodes respawnblocksexplode projectilescanbreakblocks tntexplosiondropdecay randomtickspeed doinsomnia playerssleepingpercentage',
+'Игроки и урон':'pvp naturalregeneration doimmediaterespawn falldamage firedamage drowningdamage freezedamage spawnradius invisiblearmor','Добыча и рецепты':'doentitydrops dotiledrops domobloot recipesunlock dolimitedcrafting',
+'Экран и подсказки':'showcoordinates showdaysplayed locatorbar playerwaypoints showdeathmessages showrecipemessages showtags showbordereffect','Команды':'commandblockoutput sendcommandfeedback commandblocksenabled maxcommandchainlength functioncommandlimit'};
+const groupOf=r=>r.name.startsWith('🆕')?'Новые':Object.keys(GROUPS).find(g=>GROUPS[g].split(' ').includes(r.key))||'Другие';
+const st={tab:'home',grp:'common',id:localStorage.world||'',s:null,data:{},err:{},edit:{},menu:false,login:false,off:false,said:[],job:0};
+const W=()=>st.s?.worlds.find(w=>w.id==st.s.id), on=()=>!!W()?.on, busy=()=>!!st.s?.job?.running;
+const lit=()=>st.login||!W()||on();
+const names=()=>on()?st.s.players?.online||[]:[];
+async function api(path,body){
+ let r;try{r=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json','X-Panel':'1'},body:JSON.stringify(body)}:{})}catch{st.off=true;throw Error('Нет связи с сервером')}
+ st.off=false;const d=await r.json().catch(()=>({error:'Сервер ответил непонятно'}));
+ if(r.status==401){if(!st.login){st.login=true;st.s=null;draw()}throw Error('')}
+ if(!r.ok)throw Error(d.error||'Ошибка');return d}
+const act=(a,...args)=>api('do',{act:a,id:st.s?.id||'',args:args.map(String)});
+/* быстрое действие: выполнить, показать результат */
+async function quick(ok,a,...args){try{await act(a,...args);if(ok)toast(...ok);return true}catch(e){if(e.message)toast('Не получилось.',e.message,1);return false}}
+
+/* ---------- элементы ---------- */
+const ICO={grass:'M12 3 21 8v8l-9 5-9-5V8zM3 8l9 5 9-5M12 13v8',lever:'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5',book:'M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11',who:'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M2.5 20a6.5 6.5 0 0 1 13 0M16 4.3a3.5 3.5 0 0 1 0 6.4M18.5 14.5a6.5 6.5 0 0 1 3 5.5',chest:'M3 10V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v3M3 10h18v10H3zM10 10v4h4v-4',cmd:'M3 4h18v16H3zM7 9l3 3-3 3M13 15h4',pow:'M12 3v9M6.5 7a8 8 0 1 0 11 0',re:'M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6',up:'M12 4v11M7 10l5 5 5-5M4 20h16',x:'M6 6l12 12M18 6 6 18',down:'M6 9l6 6 6-6',copy:'M9 9h11v11H9zM5 15H4V4h11v1',exit:'M10 4H4v16h6M15 8l4 4-4 4M19 12H9',plus:'M12 5v14M5 12h14'};
+const I=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICO[n]}"/></svg>`;
+const NAV=[['home','Сервер','grass'],['set','Настройки','lever'],['rules','Правила','book'],['who','Игроки','who'],['back','Копии','chest'],['upd','Обновления','up'],['con','Консоль','cmd']];
+const NM={set:'Настройки сервера',rules:'Игровые правила',who:'Игроки',back:'Копии мира',upd:'Обновления',con:'Консоль'};
+const NEED={set:'settings',rules:'rules',who:'players',back:'backups',upd:'backups',con:'console'};
+const sw=(v,a,l)=>`<button class="sw" role="switch" aria-checked="${!!v}" aria-label="${esc(l)}" ${a}></button>`;
+const opt=(o,v)=>o.map(([k,l])=>`<option value="${esc(k)}"${k==v?' selected':''}>${esc(l)}</option>`).join('');
+const sel=(id,l,o,v,a='')=>`<select class="f" id="${id}" aria-label="${esc(l)}" ${a}>${opt(o,v)}</select>`;
+const row=(l,c,h='',a='')=>`<div class="row" ${a}><div>${esc(l)}${h?`<small>${esc(h)}</small>`:''}</div><div class="c">${c}</div></div>`;
+const wait='<p class="dim load">Читаю с сервера…</p>';
+const pl=(n,a,b,c)=>n+' '+(n%10==1&&n%100!=11?a:n%10>1&&n%10<5&&(n%100<10||n%100>20)?b:c);
+const hash=s=>[...s.toLowerCase()].reduce((a,c)=>a*31+c.charCodeAt(0)>>>0,7);
+const hd=n=>{const i=hash(n)%LOOK.length,l=LOOK[i];return`<img class="head" src="${src('h'+i,face(l[0],l[1],l[2]))}" alt="">`};
+/* дата из имени копии backup_id_2026-12-24_18-20-37.zip */
+const when=f=>{const m=f.match(/_(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)-\d\d\./);if(!m)return[f,''];const d=new Date(m[1],m[2]-1,m[3]),t=new Date();t.setHours(0,0,0,0);const n=Math.round((t-d)/864e5);
+ return[n==0?'Сегодня':n==1?'Вчера':d.toLocaleDateString('ru',{day:'numeric',month:'long',year:d.getFullYear()==t.getFullYear()?undefined:'numeric'}),m[4]+':'+m[5]]};
+
+/* ---------- разделы ---------- */
+const val=p=>st.edit[p.key]??p.value;
+function ctl(p){const v=val(p),id='s-'+p.key,a=`data-k="${p.key}"`;
+ if(p.type=='bool')return sw(v=='true',a,p.name);
+ if(p.type=='select'){const o=p.extra.split(',');if(!o.includes(v))o.unshift(v);return sel(id,p.name,o.map(x=>[x,RU[x]||x||'не задано']),v,a)}
+ if(p.type=='num'){const[m,x]=p.extra.split(',');return x-m<=200?`<input type="range" id="${id}" ${a} aria-label="${esc(p.name)}" min="${m}" max="${x}" value="${esc(v)}"><output>${esc(v)}</output>`:`<input class="f" type="number" id="${id}" ${a} aria-label="${esc(p.name)}" min="${m}" max="${x}" value="${esc(v)}">`}
+ return`<input class="f" id="${id}" ${a} aria-label="${esc(p.name)}" maxlength="200" value="${esc(v)}">`}
+const dz=()=>{const n=Object.keys(st.edit).length;return n?`<div class="dirty"><span>Изменено: ${n}</span><span class="two">${on()?`<button class="b" data-do="save">Сохранить</button><button class="b go" data-do="saveRe">И перезапустить</button>`:`<button class="b go" data-do="save">Сохранить</button>`}</span></div>`:''};
+const FREQ=[['off','Не делать'],['day','Каждый день'],['two','Дважды в день'],['week','Раз в неделю'],['hour','Каждый час']];
+const TIMES=[...Array(24)].flatMap((_,h)=>['00','30'].map(m=>String(h).padStart(2,'0')+':'+m));
+/* crontab ↔ понятное расписание */
+const parse=c=>{if(!c)return{f:'off',t:'04:00'};const[m,h,,,d]=c.split(' '),t=String(parseInt(h)||0).padStart(2,'0')+':'+m.padStart(2,'0');return{f:h=='*'?'hour':h.includes(',')?'two':d!='*'?'week':'day',t}};
+const cron=(f,t)=>{const[h,m]=t.split(':').map(Number);return f=='off'?'off':f=='hour'?`${m} * * * *`:f=='two'?`${m} ${h%12},${h%12+12} * * *`:`${m} ${h} * * ${f=='week'?0:'*'}`};
+const plan=(k,c,no,freq)=>{const p=parse(c),T=TIMES.includes(p.t)?TIMES:[p.t,...TIMES];return`<h3>Расписание</h3>`+row('Как часто',sel(k+'-f','Как часто',freq.map(([a,b])=>[a,a=='off'?no:b]),p.f,`data-plan="${k}"`),p.f=='week'?'По воскресеньям':'')+(p.f=='off'||p.f=='hour'?'':row('Время',sel(k+'-t','Время',T.map(x=>[x,x]),p.t,`data-plan="${k}"`),'По часам сервера'))};
+const V={
+ set(d){const has=Object.keys(SECS).filter(s=>d.some(p=>p.sec==s)),g=has.includes(st.grp)?st.grp:has[0];
+  return`<div class="sub">${has.map(s=>`<button data-g="${s}" aria-pressed="${s==g}">${SECS[s]}</button>`).join('')}</div>`+d.filter(p=>p.sec==g).map(p=>row(p.name,ctl(p),p.hint)).join('')+`<div id="dz">${dz()}</div>`},
+ rules(d){let g='';const R=[...d].map(r=>({...r,g:groupOf(r)})),o=['Новые',...Object.keys(GROUPS),'Другие'];R.sort((a,b)=>o.indexOf(a.g)-o.indexOf(b.g));
+  return`<div class="find"><input class="f" id="f-q" type="search" aria-label="Найти правило" placeholder="Найти правило, например урон"></div>`+R.map(r=>{const a=`data-r="${r.key}"`,h=g==r.g?'':`<h3>${g=r.g}</h3>`,n=r.name.replace('🆕 ','');
+   return h+row(n,r.type=='bool'?sw(r.value=='true',a,n):r.key=='playerwaypoints'?sel('r-'+r.key,n,[['everyone','Все'],['off','Никого']],r.value,a):r.type?`<input class="f" type="number" id="r-${r.key}" ${a} aria-label="${esc(n)}" min="${r.type.split(',')[0]}" max="${r.type.split(',')[1]}" value="${esc(r.value)}">`:`<input class="f" id="r-${r.key}" ${a} aria-label="${esc(n)}" value="${esc(r.value)}">`,'',`data-n="${esc(n.toLowerCase())}"`)}).join('')+'<p class="dim" id="none" hidden>Такого правила нет. Попробуйте другое слово.</p>'},
+ who(d){return row('Белый список',sw(d.allowOn,'data-mode="1"','Белый список'),d.allowOn?'Войдут только те, у кого включено «Пускать»':'Сейчас войти может любой, кто знает адрес')+
+  (d.people.length?d.people.map(p=>`<div class="li ${p.online?'':'off'}">${hd(p.name)}<div><b>${esc(p.name)}</b><span class="dim">${p.online?'в игре':'не в игре'}${p.op?', оператор':''}</span></div><button class="b sm" data-p="${esc(p.name)}">Права</button></div>`).join(''):'<p class="dim" style="padding:14px 0">Пока никого. Добавьте ник: так игрок попадёт в белый список.</p>')+
+  `<form id="addp"><input class="f" id="f-nick" aria-label="Ник игрока" placeholder="Ник в Xbox Live" maxlength="32" autocomplete="off" required><button class="b go">Добавить</button></form>`},
+ back(d){return`<div class="acts" style="margin:0 0 6px"><button class="b go" data-do="backup"${busy()?' disabled':''}>Создать копию</button></div>`+(d.files.length?d.files.map(f=>{const[a,b]=when(f.file);return`<div class="li"><span class="box">${I('chest')}</span><div><b>${a}, ${b}</b><span class="dim">${Math.max(1,Math.round(f.size/1048576))} МБ</span></div><button class="b sm" data-back="${esc(f.file)}"${busy()?' disabled':''}>Вернуть</button></div>`}).join(''):'<p class="dim" style="padding:14px 0">Копий ещё нет.</p>')+
+  plan('backup',d.backup,'Не делать',FREQ)+row('Копия, когда все вышли',sw(d.empty,'data-empty="1"','Копия, когда все вышли'),'Когда из игры выходит последний игрок')+
+  (d.gdrive?row('Где хранить',sel('store','Где хранить',[['local','На сервере'],['both','И на Google Диске']],st.store||d.storage||'both')):'')+
+  `<p class="dim" style="margin-top:12px">Хранятся: ${esc(d.policy)}.${d.all?' Есть и общее расписание для всех миров, оно настроено в меню скрипта.':''}</p>`},
+ upd(d){const c=st.check;return`<div class="big"><div><b>${esc(d.version||'неизвестна')}</b><span class="dim">${!c?'Установленная версия':c==1?'Проверяю…':c.latest==c.current?'Это последняя версия':'Вышла версия '+esc(c.latest)}</span></div>${c&&c!=1&&c.latest!=c.current?`<button class="b go" data-do="update"${busy()?' disabled':''}>Обновить</button>`:`<button class="b go" data-do="check"${c==1?' disabled':''}>Проверить</button>`}</div>`+
+  plan('update',d.update,'Не обновлять',FREQ.filter(x=>x[0]!='two'))+`<p class="dim" style="margin-top:12px">Перед обновлением сервер сам делает копию мира. Если новая версия не установится, вернёт прежнюю. По расписанию обновляется, только когда никто не играет.</p>`},
+ con(d){return`<div class="log" id="log" tabindex="0" aria-label="Журнал сервера">${logs(d)}</div><form id="cmd"><input class="f" id="f-cmd" aria-label="Команда" placeholder="Команда, например list" autocomplete="off" maxlength="400" required><button class="b go"${on()?'':' disabled'}>Отправить</button></form>
+  <div class="sub" style="margin:12px 0 0">${['list','time set day','weather clear','say Обед!'].map(c=>`<button data-c="${c}"${on()?'':' disabled'}>${c}</button>`).join('')}</div>`}};
+const logs=d=>{const t=[...d.trim().split('\n').filter(Boolean),...st.said].slice(-220);return t.length?t.map(l=>{const m=l.match(/^\[\S+ (\d\d:\d\d:\d\d)\S* (\w+)\] ?(.*)/);return m?`<i>${m[1]}</i> ${m[2]=='ERROR'?'<u>'+esc(m[3])+'</u>':esc(m[3])}`:esc(l)}).join('<br>'):on()?'Пока пусто. Записи появятся, когда сервер что-нибудь сообщит.':'Сервер остановлен.'};
+
+/* ---------- отрисовка: меняется только то, что изменилось ---------- */
+const put=(e,h)=>{if(e._h!==h){e._h=h;e.innerHTML=h;return true}};
+let shape='';
+function draw(){
+ const a=$('#app'),w=W(),h=st.tab=='home'||!w,mode=st.login?'login':!st.s?'load':!w?'empty':'main';
+ a.className=(mode=='main'&&!on()?'n':'')+(h||mode!='main'?'':' open');
+ if(shape!=mode){shape=mode;const f=$('#fire')||fire();a.innerHTML=mode=='login'?`<div class="login"><div class="pic"></div><form id="login"><h1>Вход</h1><label>Имя<input class="f" id="f-user" autocomplete="username" required></label><label>Пароль<input class="f" id="f-pass" type="password" autocomplete="current-password" required></label><p class="warn" id="lerr" role="alert"></p><button class="b go">Войти</button></form></div>`:
+   mode=='load'?'<p class="mid">Подключаюсь к серверу…</p>':mode=='empty'?`<div class="login"><div class="pic"></div><div><h1>Миров пока нет</h1><p class="dim" style="font-size:17px;margin:10px 0 20px">Создайте первый: игра скачается и запустится сама.</p><button class="b go" data-w="+">Создать мир</button></div></div>`:
+   '<div class="pic"></div><div class="hi"></div><div class="st"></div><nav class="dock" aria-label="Разделы"></nav><section class="sec" hidden></section>';a.prepend(f);if(mode=='login')$('#f-user').focus()}
+ scene();if(mode!='main')return;
+ const o=names(),kn=st.s.players?.known,dis=busy()?' disabled':'';
+ put($('.hi'),`<div class="wn"><h1>${esc(w.name)}</h1><button class="x" data-m="1" aria-expanded="${st.menu}" aria-label="Выбрать мир" title="Выбрать мир">${I('down')}</button>${st.menu?`<div class="wm">${st.s.worlds.map(x=>`<button data-w="${x.id}"><span class="dot ${x.on?'on':''}"></span><span><b>${esc(x.name)}</b><span class="dim">${x.on?'работает':'остановлен'}</span></span></button>`).join('')}<button data-w="+">${I('plus')}<b>Создать новый мир</b></button><button data-w="-">${I('exit')}<b>Выйти (${esc(st.s.user)})</b></button></div>`:''}</div>
+ <p>${st.off?'Нет связи с сервером':on()?(kn?`Сервер работает, в игре: ${o.length} из ${esc(w.max)}`:'Сервер работает'):'Сервер остановлен'}</p><button class="adr" data-cp="1" title="Скопировать адрес">${esc(location.hostname)} : ${esc(w.port)}${I('copy')}</button><div class="acts"><button class="b ${on()?'bad':'go'}" data-do="power"${dis}>${I('pow')}${on()?'Остановить':'Запустить'}</button><button class="b" data-do="restart"${on()?dis:' disabled'}>${I('re')}Перезапуск</button></div>`);
+ const y=st.s.sys;put($('.st'),[['процессор',y.cpu],['память',y.ram],['диск',y.disk]].map(([l,n])=>`<div><b>${n}%</b><span class="dim">${l}</span><div class="bar"><i style="width:${n}%"></i></div></div>`).join('')+`<div><b class="ver">${esc((w.version||'?').split('.').slice(0,3).join('.'))}</b><span class="dim">версия игры</span></div>`);
+ put($('.dock'),NAV.map(([k,l,i])=>`<button data-t="${k}"${st.tab==k?' aria-current="page"':''}>${I(i)}<span>${l}</span></button>`).join(''));
+ const s=$('.sec');s.hidden=h;if(h){s._h='';s.innerHTML='';return}
+ const d=st.data[st.tab],e=st.err[st.tab];
+ const html=`<div class="top"><h2>${NM[st.tab]}</h2><button class="x" data-t="home" aria-label="Закрыть">${I('x')}</button></div>`+(d!=null?V[st.tab](d):e?`<p class="dim" style="font-size:16px">${esc(e)}</p><div class="acts">${st.tab=='rules'&&!on()?`<button class="b go" data-do="power"${dis}>Запустить сервер</button>`:'<button class="b" data-do="again">Повторить</button>'}</div>`:wait);
+ const f=document.activeElement,fid=s.contains(f)&&f.id,v=fid&&'value'in f?f.value:null,top=s.scrollTop,l0=$('#log'),down=!l0||l0.scrollHeight-l0.scrollTop-l0.clientHeight<40;
+ if(put(s,html)){s.scrollTop=top;if(fid&&$('#'+CSS.escape(fid))){const n=$('#'+CSS.escape(fid));if(v!=null&&['f-nick','f-cmd'].includes(fid))n.value=v;n.focus({preventScroll:true})}if(st.tab=='rules'&&d&&st.q){$('#f-q').value=st.q;filter()}const l=$('#log');if(l&&down)l.scrollTop=l.scrollHeight}
+}
+function scene(){const e=$('.pic');if(!e)return;const o=names(),L=lit(),k=L+'|'+(st.login?'':o.slice(0,8).join('|'));if(e._k===k)return;e._k=k;
+ const c=pic(L,Math.min(8,o.length)),d=document.createElement('div');d.className='hold';d.style.aspectRatio=c.width+'/'+c.height;d.append(c);
+ c.tags.forEach((t,i)=>{if(!o[i])return;const s=document.createElement('span');s.className='tag';s.textContent=o[i];s.style.cssText=`left:${t[0]*100}%;top:${t[1]*100-1}%`;d.append(s)});e.replaceChildren(d)}
+
+/* ---------- связь ---------- */
+let timer,polling;
+async function poll(){clearTimeout(timer);if(polling)return;polling=true;
+ try{if(!st.login&&!document.hidden){const s=await api('state'+(st.id?'?id='+st.id:''));const first=!st.s,was=W();st.s=s;st.id=s.id||'';localStorage.world=st.id;job(s.job,first);
+  if(was&&was.id==s.id&&was.on!=on()&&st.tab!='home'&&!(st.tab=='set'))loadTab();else if(st.tab=='con')loadTab(1);else if(st.tab=='who')loadTab(1)}}
+ catch{}polling=false;draw();timer=setTimeout(poll,busy()?1500:st.tab=='con'?3000:5000)}
+async function loadTab(soft){const t=st.tab,id=st.s?.id;if(!NEED[t]||!id)return;if(!soft){st.data[t]=null;st.err[t]='';draw()}
+ try{const d=await api(NEED[t]+'?id='+id);if(st.s?.id!=id)return;st.data[t]=d;st.err[t]=''}catch(e){if(!soft&&e.message){st.data[t]=null;st.err[t]=e.message}}if(st.tab==t)draw()}
+const JOB={start:['Запускаю сервер','Сервер запущен','Можно заходить в игру'],stop:['Останавливаю, мир сохраняется','Сервер остановлен','Мир сохранён'],restart:['Перезапускаю сервер','Сервер перезапущен','Мир сохранён'],backup:['Создаю копию мира','Копия готова','Игру не прерывали'],restore:['Возвращаю мир из копии','Мир восстановлен','Прежний мир хранится на сервере ещё неделю'],update:['Обновляю игру, это займёт пару минут','Обновление установлено',''],create:['Создаю мир: скачиваю игру, это займёт пару минут','Новый мир готов','Добавьте игроков в белый список, иначе он никого не пустит']};
+function job(j,first){const e=$('#job');if(!j){e.hidden=true;return}
+ e.hidden=!j.running;if(j.running){st.job=j.n;put(e,`<span class="spin"></span>${JOB[j.act][0]}…`);return}
+ if(first||st.done==j.n){st.done=j.n;return}st.done=j.n;st.check=null;
+ if(j.ok){const t=JOB[j.act];toast(j.latest?'Обновлений нет':t[1],j.latest?'Стоит последняя версия':t[2]);if(j.act=='create')newest()}else ask('Не получилось',j.msg,'Понятно',null,j.log);
+ if(st.tab!='home'&&st.tab!='set')loadTab()}
+const newest=()=>{const w=st.s.worlds.at(-1);if(w&&w.id!=st.id)go(w.id)};
+function go(id){st.id=id;st.data={};st.err={};st.edit={};st.said=[];st.check=null;st.tab='home';if(st.s){st.s.id=id;st.s.players=null}draw();polling=false;poll()}
+async function run(a,...args){try{await act(a,...args);st.s.job={running:true,act:a,n:0};job(st.s.job);draw();polling=false;poll()}catch(e){if(e.message)toast('Не получилось.',e.message,1)}}
+
+/* ---------- сообщения и вопросы ---------- */
+let tm;const toast=(b,t='',bad)=>{const e=$('#toast');e.innerHTML=`<b>${esc(b)}</b>${esc(t)}`;e.className='';clearTimeout(tm);tm=setTimeout(()=>e.className='hid',bad?6000:3200)};
+/* fn=null: только кнопка «Понятно» */
+function ask(t,x,y,fn,more=''){const d=$('#dlg');d.innerHTML=`<h2>${esc(t)}</h2><p>${esc(x)}</p>${more?`<details><summary>Подробности</summary><pre>${esc(more)}</pre></details>`:''}<div class="acts">${fn?'<button class="b" data-x="1">Отмена</button>':''}<button class="b go" data-y="1">${esc(y)}</button></div>`;d._fn=fn;if(!d.open)d.showModal()}
+const form=(t,body,y,fn)=>{const d=$('#dlg');d.innerHTML=`<h2>${esc(t)}</h2><form id="dform">${body}<div class="acts"><button type="button" class="b" data-x="1">Отмена</button><button class="b go">${esc(y)}</button></div></form>`;d._fn=fn;d.showModal()};
+const inside=()=>names().length?`Сейчас в игре: ${names().length}. Их отключит. `:'';
+const stored=()=>$('#store')?.value||(st.data.back?.gdrive?st.store||st.data.back.storage||'both':'local');
+async function save(re){if([...document.querySelectorAll('.sec input[data-k]')].some(i=>!i.reportValidity()))return;
+ const e=Object.entries(st.edit).flat();if(!e.length)return;if(!await quick(re?null:['Настройки сохранены',on()?'Подействуют после перезапуска':''],'set',...e))return;
+ for(const p of st.data.set||[])if(p.key in st.edit)p.value=String(st.edit[p.key]);st.edit={};draw();if(re)run('restart')}
+const DO={power(){on()?names().length?ask('Остановить сервер?',inside()+'Мир сохранится.','Остановить',()=>run('stop')):run('stop'):run('start')},
+ restart(){ask('Перезапустить сервер?',inside()+'Мир сохранится, это займёт около 20 секунд.','Перезапустить',()=>run('restart'))},
+ backup(){run('backup',stored())},save(){save()},saveRe(){names().length?ask('Сохранить и перезапустить?',inside()+'Мир сохранится.','Перезапустить',()=>save(1)):save(1)},again(){loadTab()},
+ async check(){st.check=1;draw();try{st.check=await api('check?id='+st.s.id)}catch(e){st.check=null;toast('Не получилось.',e.message,1)}draw()},
+ update(){ask('Обновить игру?',inside()+'Сервер сделает копию мира, поставит новую версию и запустится снова.','Обновить',()=>run('update'))}};
+function person(n){const p=st.data.who.people.find(p=>p.name==n);if(!p)return;const d=$('#dlg');d._fn=null;d._p=n;
+ d.innerHTML=`<h2>${esc(n)}</h2>${row('Пускать на сервер',sw(p.allow,'data-pa="1"','Пускать на сервер'),'Есть в белом списке')}${row('Оператор',sw(p.op,'data-po="1"','Оператор'),p.online||p.xuid?'Может управлять сервером из игры':'Назначить можно, когда игрок зайдёт на сервер')}<div class="acts">${p.online?'<button class="b" data-kick="1">Отключить от игры</button>':''}<button class="b go" data-x="1">Готово</button></div>`;if(!d.open)d.showModal()}
+async function command(c){st.said.push('> '+c);try{const r=await act('cmd',c);st.data.con=await api('console?id='+st.s.id);st.said=c.trim()=='list'?r.out.trim().split('\n').filter(Boolean):[]}catch(e){if(e.message)st.said.push(e.message)}draw()}
+async function setRule(k,v){const r=st.data.rules?.find(r=>r.key==k);if(!r)return;const n=r.name.replace('🆕 ','');if(await quick([n+':',(RU[v]||v)],'rule',k,v))r.value=String(v);$('.sec')._h='';draw()}
+async function setPlan(k){const d=st.data[st.tab],p=parse(d[k]),c=cron($(`#${k}-f`).value,$(`#${k}-t`)?.value||p.t);if(await quick(['Расписание сохранено'],'schedule',k,c,stored()))d[k]=c=='off'?'':c;$('.sec')._h='';draw()}
+const filter=()=>{st.q=$('#f-q').value;const q=st.q.trim().toLowerCase();let n=0,hd=null,c=0;for(const x of $('.sec').children){if(x.tagName=='H3'){if(hd)hd.hidden=!c;hd=x;c=0}else if(x.dataset.n){const ok=x.dataset.n.includes(q);x.hidden=!ok;c+=ok;n+=ok}}if(hd)hd.hidden=!c;$('#none').hidden=n>0};
+/* по http браузер не даёт navigator.clipboard, поэтому запасной способ */
+function copy(t){const ok=()=>toast('Адрес скопирован',t),old=()=>{const a=document.createElement('textarea');a.value=t;document.body.append(a);a.select();const r=document.execCommand('copy');a.remove();r?ok():toast('Адрес:',t)};navigator.clipboard?navigator.clipboard.writeText(t).then(ok,old):old()}
+
+/* ---------- события ---------- */
+const edit=(k,v)=>{const p=st.data.set.find(p=>p.key==k);if(String(v)==p.value)delete st.edit[k];else st.edit[k]=String(v);$('#dz').innerHTML=dz()};
+document.addEventListener('click',async e=>{if(st.menu&&!e.target.closest('.wn')){st.menu=false;draw()}
+ const b=e.target.closest('button');if(!b||b.disabled)return;const d=b.dataset,D=$('#dlg'),v=b.className=='sw'&&b.getAttribute('aria-checked')!='true',flip=()=>b.setAttribute('aria-checked',v);
+ if(b.closest('dialog')){
+  if(d.x)D.close();else if(d.y){const f=D._fn;D.close();f?.()}
+  else if(d.pa||d.po){flip();const p=st.data.who.people.find(p=>p.name==D._p),k=d.pa?'allow':'op';if(await quick(null,...(d.pa?['allow',v?'add':'del',p.name]:['op',p.name,v])))p[k]=v;draw();person(p.name)}
+  else if(d.kick){D.close();await quick(['Игрок отключён',D._p],'kick',D._p);setTimeout(()=>loadTab(1),1500)}return}
+ if(d.m){st.menu=!st.menu;draw()}
+ else if(d.w){st.menu=false;if(d.w=='-'){await api('logout',{}).catch(()=>{});st.login=true;st.s=null;draw()}
+  else if(d.w=='+'){draw();form('Новый мир',`<label>Название<input class="f" id="n-name" maxlength="60" required pattern="[^;]+"></label><label>Режим игры${sel('n-mode','Режим',['survival','creative','adventure'].map(x=>[x,RU[x]]),'survival')}</label><label>Сложность${sel('n-diff','Сложность',['peaceful','easy','normal','hard'].map(x=>[x,RU[x]]),'easy')}</label><label>Тип мира${sel('n-type','Тип',['DEFAULT','FLAT'].map(x=>[x,RU[x]]),'DEFAULT')}</label><p>Скачается около 100 МБ. Каждый запущенный мир занимает память сервера.</p>`,'Создать',()=>run('create',...['n-name','n-mode','n-diff','n-type'].map(i=>$('#'+i).value.trim())))}
+  else go(d.w)}
+ else if(d.cp)copy(location.hostname+':'+W().port);
+ else if(d.t){if(d.t==st.tab)return;st.q='';st.tab=d.t;if(d.t=='home')draw();else loadTab()}
+ else if(d.g){st.grp=d.g;draw();$('.sec').scrollTop=0}
+ else if(d.do)DO[d.do]();
+ else if(d.p)person(d.p);
+ else if(d.back){const[a,t]=when(d.back);ask('Вернуть эту копию?',`Мир и настройки станут такими, как в копии «${a}, ${t}». ${inside()}Нынешний мир сервер сохранит на неделю.`,'Вернуть мир',()=>run('restore',d.back))}
+ else if(d.c)command(d.c);
+ else if(b.className=='sw'){flip();
+  if(d.k)edit(d.k,v);else if(d.r){b.disabled=true;setRule(d.r,v)}
+  else if(d.mode){if(await quick(['Белый список',v?'включён':'выключен'],'allowmode',v))st.data.who.allowOn=v;$('.sec')._h='';draw()}
+  else if(d.empty){if(await quick([v?'Включено':'Выключено'],'schedule','empty',v?'on':'off',stored()))st.data.back.empty=v;$('.sec')._h='';draw()}}});
+document.addEventListener('input',e=>{const t=e.target;if(t.id=='f-q')return filter();if(!t.dataset.k)return;edit(t.dataset.k,t.value);const o=t.nextElementSibling;if(o?.tagName=='OUTPUT')o.textContent=t.value});
+document.addEventListener('change',async e=>{const t=e.target,d=t.dataset;if(d.plan)setPlan(d.plan);
+ else if(t.id=='store'){st.store=t.value;const b=st.data.back;if(b.backup)await quick(['Сохранено'],'schedule','backup',b.backup,t.value);if(b.empty)await quick(null,'schedule','empty','on',t.value);b.storage=t.value}
+ else if(d.r){if(t.reportValidity&&!t.reportValidity())return;if(t.value!=='')setRule(d.r,t.value)}});
+document.addEventListener('submit',async e=>{e.preventDefault();const f=e.target;
+ if(f.id=='login'){const b=$('button',f);b.disabled=true;$('#lerr').textContent='';try{await api('login',{user:$('#f-user').value,pass:$('#f-pass').value});st.login=false;st.tab='home';draw();poll()}catch(x){$('#lerr').textContent=x.message||'Не получилось войти'}b.disabled=false}
+ else if(f.id=='dform'){const g=$('#dlg')._fn;g?.();$('#dlg').close()}
+ else if(f.id=='addp'){const i=$('#f-nick'),n=i.value.trim();if(!n)return;if(await quick(['Игрок добавлен',n+' в белом списке'],'allow','add',n)){i.value='';loadTab(1)}}
+ else if(f.id=='cmd'){const i=$('#f-cmd'),c=i.value.trim();if(!c)return;i.value='';command(c)}});
+addEventListener('keydown',e=>{if(e.key!='Escape'||$('#dlg').open)return;if(st.menu)st.menu=false;else if(st.tab!='home')st.tab='home';else return;draw()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
+addEventListener('beforeunload',e=>{if(Object.keys(st.edit).length)e.preventDefault()});
+draw();poll();
+}
+</script>
+</body>
+</html>

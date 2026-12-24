@@ -46,6 +46,11 @@ PROPS_TEMPLATE="server.properties.default"                           # файл 
 BOX64_CACHE_DIR="/var/cache/minecraft_box64"
 IPTABLES_FILE="/etc/iptables/rules.v4"                              # правила, которые Oracle загружает при старте
 SYSCTL_FILE="/etc/sysctl.d/99-minecraft-bedrock.conf"
+PANEL_DIR="/usr/local/lib/minecraft_bedrock/panel"                    # программа и страница веб-панели
+PANEL_CONF="/etc/minecraft_panel"                                   # порт, пользователи, сертификат веб-панели
+PANEL_USER="mcpanel"
+PANEL_SERVICE="minecraft-panel.service"
+PANEL_SUDOERS="/etc/sudoers.d/minecraft-panel"
 TUNING_FILE="$SERVERS_CONFIG_DIR/tuning.conf"                       # профиль Box64 и отметки об оптимизации
 HTTP_UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 LOW_PRIO=(nice -n 19 ionice -c 3)                                   # архивирование не должно мешать игре
@@ -299,13 +304,14 @@ refresh_self_copy() {
     tmp=$(mktemp) || return 1
     if curl -fsSL --compressed --max-time 60 -o "$tmp" "$SCRIPT_URL" && valid_self "$tmp"; then put_self_copy "$tmp"; fi
     rm -f "${tmp:?}"
+    panel_refresh
     [ -f "$SELF_LOCAL" ]
 }
 
 # При запуске меню: сохранить на диск ту версию, которую запустил владелец
 install_self_copy() {
     if [ -f "${BASH_SOURCE[0]}" ] && valid_self "${BASH_SOURCE[0]}"; then
-        cmp -s "${BASH_SOURCE[0]}" "$SELF_LOCAL" || put_self_copy "${BASH_SOURCE[0]}"
+        cmp -s "${BASH_SOURCE[0]}" "$SELF_LOCAL" || { put_self_copy "${BASH_SOURCE[0]}" && panel_refresh; }
     else
         refresh_self_copy
     fi
@@ -361,33 +367,47 @@ screen_target() {
     sudo -u "$SERVER_USER" screen -ls 2>/dev/null | awk '{print $1}' | grep -E "^[0-9]+\.${SERVICE_NAME%.service}$" | head -n 1 | grep .
 }
 
-# Отправить команду в консоль без ожидания ответа
-bds_send() {
+# Команда screen для консоли активного сервера. -U: кириллица в командах
+bds_screen() {
     local target
     target=$(screen_target) || return 1
-    sudo -u "$SERVER_USER" screen -S "$target" -p 0 -X stuff "$1"$'\r'
+    sudo -u "$SERVER_USER" screen -U -S "$target" -p 0 -X "$@"
+}
+
+# Отправить команду в консоль без ожидания ответа. Знаки \ ^ $ для screen особые, их экранируем
+bds_send() { bds_screen stuff "$(sed 's/[\\^$]/\\&/g' <<< "$1")"$'\r'; }
+
+# Включить запись консоли в файл в памяти (BDS_LOG). Повторный вызов ничего не меняет
+bds_log_on() {
+    BDS_LOG="$RUN_DIR/${SERVICE_NAME%.service}.log"
+    systemctl is-active --quiet "$SERVICE_NAME" || return 1
+    mkdir -p "$RUN_DIR" && chown "$SERVER_USER":"$SERVER_USER" "$RUN_DIR" && chmod 750 "$RUN_DIR"
+    [ -f "$BDS_LOG" ] || install -o "$SERVER_USER" -g "$SERVER_USER" -m 640 /dev/null "$BDS_LOG" || return 1
+    bds_screen logfile "$BDS_LOG" >/dev/null || return 1
+    bds_screen logfile flush 1 >/dev/null; bds_screen log on >/dev/null
+    # Журнал не растёт: оставляем последние 64 КБ
+    if [ "$(stat -c%s "$BDS_LOG")" -gt 524288 ]; then
+        local tail; tail=$(tail -c 65536 "$BDS_LOG"); printf '%s\n' "$tail" > "$BDS_LOG"
+    fi
+    return 0
 }
 
 # Отправить команду и напечатать ответ. $2 = что ждать (регулярное выражение), $3 = сколько секунд
 bds_query() {
-    local cmd="$1" re="$2" limit="${3:-6}" target log i found=1
-    systemctl is-active --quiet "$SERVICE_NAME" || return 1
-    target=$(screen_target) || return 1
-    mkdir -p "$RUN_DIR" && chown "$SERVER_USER":"$SERVER_USER" "$RUN_DIR" && chmod 750 "$RUN_DIR"
-    log=$(mktemp "$RUN_DIR/console.XXXXXX") || return 1
-    chown "$SERVER_USER":"$SERVER_USER" "$log"
-    local sc=(sudo -u "$SERVER_USER" screen -S "$target" -p 0 -X)
-    "${sc[@]}" logfile "$log"; "${sc[@]}" logfile flush 1; "${sc[@]}" log on
-    "${sc[@]}" stuff "$cmd"$'\r'
+    local cmd="$1" re="$2" limit="${3:-6}" from i found=1
+    bds_log_on || return 1
+    from=$(($(stat -c%s "$BDS_LOG") + 1))
+    bds_send "$cmd" || return 1
     for ((i = 0; i < limit * 2; i++)); do
         sleep 0.5
-        if tr -d '\r' < "$log" | grep -qiE "$re"; then found=0; sleep 1; break; fi
+        if tail -c "+$from" "$BDS_LOG" | tr -d '\r' | grep -qiE "$re"; then found=0; sleep 1; break; fi
     done
-    "${sc[@]}" log off
-    tr -d '\r' < "$log" | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g'
-    rm -f "${log:?}"
+    tail -c "+$from" "$BDS_LOG" | clean_console
     return $found
 }
+
+# Убрать управляющие знаки из вывода консоли
+clean_console() { tr -d '\r' | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g'; }
 
 # Количество игроков: число или unknown, если консоль не ответила
 get_player_count() {
@@ -1021,7 +1041,7 @@ Wants=network-online.target
 User=$SERVER_USER
 Group=$SERVER_USER
 WorkingDirectory=$dir
-${env}ExecStart=/usr/bin/screen -DmS $session bash -c 'LD_LIBRARY_PATH=. exec $run'
+${env}ExecStart=/usr/bin/screen -U -DmS $session bash -c 'LD_LIBRARY_PATH=. exec $run'
 ExecStop=$STOP_HELPER $session
 TimeoutStopSec=90
 Restart=always
@@ -1954,7 +1974,8 @@ sync_properties() {
     chown "$SERVER_USER":"$SERVER_USER" "$f"
 }
 
-setting_hint() {
+# Русская подсказка к параметру; если её нет, код 1
+setting_hint_ru() {
     case "$1" in
         gamemode) echo "Меняет режим для новых игроков. Чтобы сменить всем, включите «Всегда ставить режим сервера»." ;;
         level-name|level-seed|level-type) echo "Действует только при создании нового мира. Прежний мир останется в папке worlds." ;;
@@ -1966,9 +1987,11 @@ setting_hint() {
         default-player-permission-level) echo "Посетитель только смотрит, участник строит, оператор управляет сервером." ;;
         allow-cheats) echo "Нужно для команд операторов и командных блоков." ;;
         server-public-ip) echo "Нужен, если сервер за NAT, как у Oracle. Свой адрес скрипт потом не меняет, пустой заполняет сам." ;;
-        *) prop_block "$1" "$(props_template)" | sed -n '2,$s/^# \{0,1\}//p' | cut -c1-300 | head -n 9 ;;
+        *) return 1 ;;
     esac
 }
+# Русская подсказка, а если её нет, описание из файла игры
+setting_hint() { setting_hint_ru "$1" || prop_block "$1" "$(props_template)" | sed -n '2,$s/^# \{0,1\}//p' | cut -c1-300 | head -n 9; }
 
 save_prop() {
     if set_property "$1" "$2" "$DEFAULT_INSTALL_DIR/server.properties"; then PROPS_CHANGED=true
@@ -2030,22 +2053,36 @@ props_menu() {
 # Значение правила $1 из ответа сервера $2
 gamerule_from() { grep -oiE "(^|[ ,])$1 *= *[a-z0-9]+" <<< "$2" | tail -n 1 | sed 's/.*= *//' | tr '[:upper:]' '[:lower:]'; }
 
-gamerules_menu() {
-    local all spec key name type items choice cur val answer rules known
+# Все правила «ключ|название|тип»: сначала новые из ответа сервера $1, потом с переводом
+gamerules_list() {
+    local key cur type known
     known=$(printf '%s\n' "${GAMERULES[@]}" | cut -d'|' -f1)
+    while read -r key _ cur; do
+        [ -n "$key" ] || continue
+        if [[ "$cur" =~ ^(true|false)$ ]]; then type=bool; elif [[ "$cur" =~ ^[0-9]+$ ]]; then type="0,2147483647"; else type=""; fi
+        echo "${key,,}|🆕 $key|$type"
+    done < <(grep -oE '[A-Za-z]+ = [A-Za-z0-9_.-]+' <<< "$1" | awk -v k="$known" 'BEGIN {n=split(k,a,"\n"); for(i=1;i<=n;i++) s[a[i]]=1} !(tolower($1) in s) {s[tolower($1)]=1; print}')
+    printf '%s\n' "${GAMERULES[@]}"
+}
+
+# Поставить правило $1 = $2. Код 1: сервер отклонил (причина в RULE_ERROR), 2: не ответил
+set_gamerule() {
+    local answer
+    RULE_ERROR=""
+    answer=$(bds_query "gamerule $1 $2" 'game ?rule .*(updated|=)|error|unknown|cheats|permission' 5) || return 2
+    RULE_ERROR=$(grep -iE 'error|unknown|cheats|permission' <<< "$answer" | head -n 3)
+    [ -z "$RULE_ERROR" ]
+}
+
+gamerules_menu() {
+    local all spec key name type items choice cur val rules
     if ! systemctl is-active --quiet "$SERVICE_NAME"; then
         whiptail --msgbox "Игровые правила меняются только на работающем сервере.\n\nЗапустите его: «Управление активным сервером», пункт 1." 11 70; return 1
     fi
     while true; do
         echo "Читаю правила с сервера..."
         all=$(bds_query "gamerule" 'keepinventory *=' 5)
-        rules=("${GAMERULES[@]}")
-        # Правила, которые появились в новой версии игры
-        while read -r key _ cur; do
-            [ -n "$key" ] || continue
-            if [[ "$cur" =~ ^(true|false)$ ]]; then type=bool; elif [[ "$cur" =~ ^[0-9]+$ ]]; then type="0,2147483647"; else type=""; fi
-            rules=("${key,,}|🆕 $key|$type" "${rules[@]}")
-        done < <(grep -oE '[A-Za-z]+ = [A-Za-z0-9_.-]+' <<< "$all" | awk -v k="$known" 'BEGIN {n=split(k,a,"\n"); for(i=1;i<=n;i++) s[a[i]]=1} !(tolower($1) in s) {s[tolower($1)]=1; print}')
+        mapfile -t rules < <(gamerules_list "$all")
         items=()
         for spec in "${rules[@]}"; do
             IFS='|' read -r key name type <<< "$spec"
@@ -2061,13 +2098,11 @@ gamerules_menu() {
             if [ "$type" = "bool" ]; then val=$(choose_value "$name" "" "$cur" "true,false") || break
             else val=$(input_value "$name" "" "$cur" "$type") || break; fi
             [ -n "$val" ] || break
-            if answer=$(bds_query "gamerule $key $val" 'game ?rule .*(updated|=)|error|unknown|cheats|permission' 5); then
-                if grep -qiE 'error|unknown|cheats|permission' <<< "$answer"; then
-                    whiptail --msgbox "Сервер отклонил команду:\n\n$(grep -iE 'error|unknown|cheats|permission' <<< "$answer" | head -n 3)" 14 76
-                fi
-            else
-                whiptail --msgbox "Команда отправлена, но сервер не ответил. Проверьте значение в списке." 9 70
-            fi
+            set_gamerule "$key" "$val"
+            case $? in
+                1) whiptail --msgbox "Сервер отклонил команду:\n\n$RULE_ERROR" 14 76 ;;
+                2) whiptail --msgbox "Команда отправлена, но сервер не ответил. Проверьте значение в списке." 9 70 ;;
+            esac
             break
         done
     done
@@ -2587,11 +2622,31 @@ uninstall_bds() {
     return 0
 }
 
+# Установить и записать в список: $1 ID, $2 имя в игре, $3 порт, $4 локальный zip (необязательно). Активный сервер не меняется
+add_server() {
+    local id="$1" name="$2" port="$3" dir="$SERVERS_BASE_DIR/$1" service="bds_$1.service" prev="$ACTIVE_SERVER_ID"
+    if [ -d "$dir" ]; then error "Директория '$dir' уже существует."; return 1; fi
+    if ! install_bds "$dir" "$service" "$port" "$4" || [ ! -f "$dir/bedrock_server" ]; then
+        error "Не удалось завершить установку нового сервера."
+        # Чистим то, что могло быть создано частично
+        rm -rf "${dir:?}"
+        if [ -f "$UNIT_DIR/$service" ]; then rm -f "${UNIT_DIR:?}/$service"; systemctl daemon-reload; fi
+        return 1
+    fi
+    set_property "server-name" "$name" "$dir/server.properties" && msg "Имя сервера установлено: '$name'"
+    echo "$id:$id:$port:$dir:$service" >> "$SERVERS_CONFIG_FILE"
+    msg "Сервер '$name' (ID: $id) добавлен в $SERVERS_CONFIG_FILE."
+    # Настройки игры под это железо (архитектура, ядра, память)
+    if load_server_config "$id" >/dev/null && apply_tuning; then msg "✅ Настройки подобраны под этот сервер: $(hw_text)."; fi
+    if [ -n "$prev" ]; then load_server_config "$prev" >/dev/null; fi
+    return 0
+}
+
 # Создание нового сервера
 create_new_server() {
     msg "--- Создание нового сервера Minecraft Bedrock ---"
 
-    local server_id server_display_name server_port new_dir new_service
+    local server_id server_display_name server_port
     
     # 1. Запрос ID сервера
     while [ -z "$server_id" ]; do
@@ -2617,10 +2672,7 @@ create_new_server() {
         if [[ "$CONT" != "yes" ]]; then msg "Создание сервера отменено."; return 1; fi
     fi
 
-    # Определение путей
-    new_dir="$SERVERS_BASE_DIR/$server_id"
-    if [ -d "$new_dir" ]; then error "Директория '$new_dir' уже существует."; return 1; fi
-    new_service="bds_${server_id}.service"
+    if [ -d "$SERVERS_BASE_DIR/$server_id" ]; then error "Директория '$SERVERS_BASE_DIR/$server_id' уже существует."; return 1; fi
 
     # Выбор метода установки
     echo "Выберите метод установки:"
@@ -2639,36 +2691,8 @@ create_new_server() {
         fi
     fi
 
-    # Запускаем установку с новыми параметрами
     msg "Установка нового сервера '$server_display_name' (ID: $server_id)..."
-    # install_bds сама создаст директорию, сервис, откроет порт
-    if ! install_bds "$new_dir" "$new_service" "$server_port" "$local_zip"; then
-        # install_bds должна была вывести свою ошибку
-        error "Не удалось завершить установку нового сервера."
-        # Дополнительно чистим, если что-то было создано частично
-        rm -rf "${new_dir:?}"
-        if [ -f "/etc/systemd/system/$new_service" ]; then sudo rm "/etc/systemd/system/$new_service"; sudo systemctl daemon-reload; fi
-        return 1
-    fi
-
-    # Проверяем успешность установки еще раз (файл bedrock_server должен появиться)
-    if [ ! -f "$new_dir/bedrock_server" ]; then error "Установка вроде бы завершилась, но файл bedrock_server не найден в '$new_dir'."; return 1; fi
-
-    # Устанавливаем server-name в server.properties
-    local props_file="$new_dir/server.properties"
-    if [ -f "$props_file" ]; then
-        set_property "server-name" "$server_display_name" "$props_file"
-        msg "Имя сервера установлено: '$server_display_name'"
-    fi
-
-    # Добавляем запись в конфигурацию
-    echo "${server_id}:${server_id}:${server_port}:${new_dir}:${new_service}" | sudo tee -a "$SERVERS_CONFIG_FILE" > /dev/null
-    msg "Сервер '$server_display_name' (ID: $server_id) добавлен в $SERVERS_CONFIG_FILE."
-
-    # Настройки игры под это железо (архитектура, ядра, память)
-    local prev_active="$ACTIVE_SERVER_ID"
-    if load_server_config "$server_id" >/dev/null && apply_tuning; then msg "✅ Настройки подобраны под этот сервер: $(hw_text)."; fi
-    if [ -n "$prev_active" ]; then load_server_config "$prev_active" >/dev/null; fi
+    add_server "$server_id" "$server_display_name" "$server_port" "$local_zip" || return 1
 
     (SERVER_PORT="$server_port"; oracle_port_hint)
 
@@ -3398,6 +3422,7 @@ wipe_all_servers() {
     # 4. Сброс активных переменных
     ACTIVE_SERVER_ID=""; DEFAULT_INSTALL_DIR=""; SERVICE_NAME=""; SERVER_PORT=""; SERVICE_FILE=""
     msg "Переменные активного сервера сброшены."
+    [ -d "$PANEL_CONF" ] && panel_remove
     rm -f "${SELF_LOCAL:?}" "${STOP_HELPER:?}"; rmdir "$(dirname "$SELF_LOCAL")" 2>/dev/null
     rm -rf "${STATE_DIR:?}" "${BOX64_CACHE_DIR:?}"
     rm -f "${SYSCTL_FILE:?}"
@@ -3508,11 +3533,506 @@ troubleshoot_server() {
     if ask_yn "Запустить сервер сейчас?" Y; then start_server; fi
 }
 
+# --- Веб-панель ---
+# Страницу показывает программа panel.py от имени пользователя mcpanel. Сама она ничего не меняет: через sudo
+# вызывает этот скрипт с параметром --panel, поэтому панель и меню делают одно и то же.
+
+panel_installed() { [ -f "$UNIT_DIR/$PANEL_SERVICE" ] && [ -f "$PANEL_CONF/config.json" ]; }
+panel_get() { jq -r --arg k "$1" '.[$k] // empty' "$PANEL_CONF/config.json" 2>/dev/null; }
+panel_state() {
+    if ! panel_installed; then echo "не установлена"
+    elif systemctl is-active --quiet "$PANEL_SERVICE"; then echo "работает ✅"; else echo "остановлена 🔴"; fi
+}
+panel_url() {
+    local domain scheme=http; domain=$(panel_get domain)
+    [ -n "$domain" ] && scheme=https
+    detect_public_ip
+    echo "$scheme://${domain:-${PUBLIC_IP:-$(hostname -I | cut -d' ' -f1)}}:$(panel_get port)"
+}
+
+# Записать параметр панели: $1 ключ, $2 значение
+panel_set() {
+    local f="$PANEL_CONF/config.json" tmp
+    tmp=$(mktemp) || return 1
+    { cat "$f" 2>/dev/null || echo '{}'; } | jq --arg k "$1" --arg v "$2" '.[$k]=$v' > "$tmp" && install -m 644 "$tmp" "$f"
+    rm -f "${tmp:?}"
+}
+
+# Скачать программу и страницу панели. Код 0: файлы на месте; PANEL_CHANGED=true: они обновились
+panel_files() {
+    local tmp base="${SCRIPT_URL%/*}"
+    PANEL_CHANGED=false
+    tmp=$(mktemp -d) || return 1
+    if curl -fsSL --compressed --max-time 60 -o "$tmp/panel.py" "$base/minecraft_panel.py" \
+        && curl -fsSL --compressed --max-time 60 -o "$tmp/index.html" "$base/minecraft_panel.html" \
+        && python3 -I -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), "panel", "exec")' "$tmp/panel.py" 2>/dev/null \
+        && tail -n 1 "$tmp/index.html" | grep -q '</html>'; then
+        if ! cmp -s "$tmp/panel.py" "$PANEL_DIR/panel.py" || ! cmp -s "$tmp/index.html" "$PANEL_DIR/index.html"; then
+            install -d -m 755 "$PANEL_DIR"
+            install -m 644 "$tmp/panel.py" "$tmp/index.html" "$PANEL_DIR/" && PANEL_CHANGED=true
+        fi
+    fi
+    rm -rf "${tmp:?}"
+    [ -f "$PANEL_DIR/panel.py" ] && [ -f "$PANEL_DIR/index.html" ]
+}
+
+panel_refresh() {
+    panel_installed || return 0
+    panel_files && $PANEL_CHANGED && systemctl try-restart "$PANEL_SERVICE"
+    return 0
+}
+
+# Копия сертификата домена для панели: папка /root ей недоступна. Выполняется при каждом старте службы
+panel_cert() {
+    local domain src
+    domain=$(panel_get domain); src="/root/my_cert/$(panel_get cert_dir)"
+    if [ -n "$domain" ] && [ -s "$src/fullchain.pem" ] && [ -s "$src/private.key" ]; then
+        install -m 640 -g "$PANEL_USER" "$src/fullchain.pem" "$PANEL_CONF/cert.pem"
+        install -m 640 -g "$PANEL_USER" "$src/private.key" "$PANEL_CONF/key.pem"
+    elif [ -z "$domain" ]; then rm -f "$PANEL_CONF/cert.pem" "$PANEL_CONF/key.pem"; fi
+}
+
+# Порт панели в фаерволе: $1 = open или close, $2 = порт. Нужен только TCP
+panel_port() {
+    if [ "$1" = open ]; then ufw allow "$2/tcp" comment "Minecraft panel" >/dev/null 2>&1; else ufw delete allow "$2/tcp" >/dev/null 2>&1; fi
+    ipt_port "$1" "$2" tcp
+}
+
+# Спросить порт. Результат: PICKED
+panel_ask_port() {
+    local port
+    read -r -p "Порт панели [Enter = $1]: " port
+    port=${port:-$1}
+    if ! validate_number "$port" 1024 65535; then error "Нужно число от 1024 до 65535."; return 1; fi
+    if ss -tlnH "sport = :$port" 2>/dev/null | grep -q .; then error "Порт $port уже занят другой программой."; return 1; fi
+    if grep -v '^#' "$SERVERS_CONFIG_FILE" 2>/dev/null | grep -q ":$port:"; then error "Порт $port занят сервером Minecraft."; return 1; fi
+    PICKED="$port"
+}
+
+panel_port_hint() {
+    msg "В Oracle Cloud откройте порт и в консоли: Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules: Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range $1."
+}
+
+# Добавить пользователя или сменить пароль
+panel_user_add() {
+    local name pass pass2
+    read -r -p "Имя для входа (Enter = отмена): " name
+    [ -n "$name" ] || { msg "Отменено."; return 1; }
+    read -r -s -p "Пароль, не короче 8 знаков (при вводе не виден): " pass; echo
+    read -r -s -p "Ещё раз: " pass2; echo
+    if [ "$pass" != "$pass2" ]; then error "Пароли не совпали."; return 1; fi
+    printf '%s' "$pass" | PANEL_CONF="$PANEL_CONF" python3 -I "$PANEL_DIR/panel.py" --passwd "$name" || return 1
+    chown root:"$PANEL_USER" "$PANEL_CONF/users.json"
+    msg "✅ Пользователь '$name' сохранён. Права у всех одинаковые: полное управление."
+}
+
+panel_user_del() {
+    local users=()
+    mapfile -t users < <(jq -r 'keys[]' "$PANEL_CONF/users.json" 2>/dev/null)
+    if [ ${#users[@]} -lt 2 ]; then msg "Пользователь один: удалить его нельзя, иначе никто не войдёт. Добавьте другого."; return 0; fi
+    pick_from_list "Кого удалить:" "${users[@]}" || return 0
+    PANEL_CONF="$PANEL_CONF" python3 -I "$PANEL_DIR/panel.py" --deluser "$PICKED" && chown root:"$PANEL_USER" "$PANEL_CONF/users.json" && msg "✅ Пользователь '$PICKED' удалён, вход для него закрыт сразу."
+}
+
+panel_install() {
+    local port tmp
+    command -v python3 >/dev/null && command -v sudo >/dev/null || apt-get install -y python3 sudo >/dev/null || { error "Не удалось установить python3."; return 1; }
+    [ -f "$SELF_LOCAL" ] || refresh_self_copy || { error "Не удалось сохранить копию скрипта."; return 1; }
+    panel_files || { error "Не удалось скачать файлы панели. Проверьте интернет и попробуйте снова."; return 1; }
+    panel_ask_port 8088 || return 1
+    port="$PICKED"
+    id "$PANEL_USER" >/dev/null 2>&1 || useradd -r -M -d /nonexistent -s /usr/sbin/nologin "$PANEL_USER" || return 1
+    install -d -m 750 -g "$PANEL_USER" "$PANEL_CONF"
+    [ -s "$PANEL_CONF/secret" ] || (umask 077; head -c 32 /dev/urandom | base64 > "$PANEL_CONF/secret")
+    chown root:"$PANEL_USER" "$PANEL_CONF/secret"; chmod 640 "$PANEL_CONF/secret"
+    if [ ! -s "$PANEL_CONF/users.json" ]; then
+        msg "Придумайте имя и пароль для входа в панель."
+        for _ in 1 2 3; do panel_user_add && break; done
+        if [ ! -s "$PANEL_CONF/users.json" ]; then rm -rf "${PANEL_CONF:?}"; msg "Установка отменена: пользователь не создан."; return 1; fi
+    fi
+    panel_set script "$SELF_LOCAL"; panel_set port "$port"
+    # Панель может запускать только этот скрипт и только с параметром --panel
+    tmp=$(mktemp) || return 1
+    printf 'Defaults:%s !syslog, !pam_session, !requiretty\n%s ALL=(root) NOPASSWD: %s --panel *\n' "$PANEL_USER" "$PANEL_USER" "$SELF_LOCAL" > "$tmp"
+    if ! visudo -cqf "$tmp" || ! install -m 440 "$tmp" "$PANEL_SUDOERS"; then rm -f "${tmp:?}"; error "Не удалось настроить права панели."; return 1; fi
+    rm -f "${tmp:?}"
+    # RuntimeMaxSec: раз в неделю служба перезапускается и берёт продлённый сертификат. KillMode: не прерывать бэкап
+    cat > "$UNIT_DIR/$PANEL_SERVICE" << UNIT
+[Unit]
+Description=Minecraft Bedrock web panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$PANEL_USER
+Group=$PANEL_USER
+StateDirectory=minecraft_panel
+Environment=PANEL_CONF=$PANEL_CONF MALLOC_ARENA_MAX=1 MALLOC_TRIM_THRESHOLD_=65536
+ExecStartPre=+/bin/bash $SELF_LOCAL --panel-cert
+ExecStart=/usr/bin/python3 -I $PANEL_DIR/panel.py
+Restart=always
+RestartSec=5
+RuntimeMaxSec=7d
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload; systemctl enable "$PANEL_SERVICE" >/dev/null 2>&1
+    panel_port open "$port"
+    panel_restart || return 1
+    msg "✅ Веб-панель установлена. Откройте в браузере: $(panel_url)"
+    panel_port_hint "$port"
+    panel_http_note
+}
+
+panel_http_note() {
+    [ -n "$(panel_get domain)" ] || warning "Сейчас адрес http://, без шифрования: пароль может увидеть тот, кто контролирует сеть (например, чужой Wi-Fi). Не используйте здесь пароль от других сайтов. Включить HTTPS: главное меню, пункт 4, затем пункт 3."
+}
+
+panel_restart() {
+    local i
+    systemctl restart "$PANEL_SERVICE"
+    for i in 1 2 3 4 5 6; do
+        sleep 1
+        ss -tlnH "sport = :$(panel_get port)" 2>/dev/null | grep -q . && return 0
+    done
+    error "Панель не запустилась. Последние строки журнала:"; journalctl -u "$PANEL_SERVICE" -n 10 --no-pager
+    return 1
+}
+
+panel_https() {
+    local domains=() d
+    if [ -n "$(panel_get domain)" ]; then
+        msg "HTTPS включён, домен: $(panel_get domain)"
+        ask_yn "Выключить и вернуться на http?" N || return 0
+        panel_set domain ""; panel_restart && msg "✅ Адрес панели: $(panel_url)"; panel_http_note
+        return 0
+    fi
+    for d in /root/my_cert/*/; do [ -s "$d/fullchain.pem" ] && [ -s "$d/private.key" ] && domains+=("$(basename "$d")"); done
+    if [ ${#domains[@]} -eq 0 ]; then
+        msg "Для HTTPS нужен домен и сертификат, на сервере их пока нет."
+        msg "1) Направьте домен на адрес этого сервера."
+        msg "2) Выпустите бесплатный сертификат скриптом ssl.sh, пункт 1."
+        msg "3) Вернитесь сюда: сертификат найдётся сам."
+        return 0
+    fi
+    pick_from_list "Домен с готовым сертификатом:" "${domains[@]}" || return 0
+    d="$PICKED"
+    # Сертификат на все поддомены: нужно имя, по которому открывается панель
+    read -r -p "Адрес панели [Enter = $d]: " PICKED
+    PICKED=${PICKED:-$d}
+    if ! openssl x509 -in "/root/my_cert/$d/fullchain.pem" -noout -checkhost "$PICKED" 2>/dev/null | grep -q 'does match'; then error "Сертификат не подходит для адреса '$PICKED'."; return 1; fi
+    panel_set cert_dir "$d"; panel_set domain "$PICKED"
+    panel_restart && msg "✅ HTTPS включён: $(panel_url). Продлённый сертификат панель берёт сама."
+}
+
+panel_change_port() {
+    local old; old=$(panel_get port)
+    panel_ask_port "$old" || return 1
+    panel_set port "$PICKED"; panel_port close "$old"; panel_port open "$PICKED"
+    panel_restart && msg "✅ Адрес панели: $(panel_url)"
+    panel_port_hint "$PICKED"
+}
+
+panel_remove() {
+    systemctl disable --now "$PANEL_SERVICE" >/dev/null 2>&1
+    [ -n "$(panel_get port)" ] && panel_port close "$(panel_get port)"
+    rm -f "${UNIT_DIR:?}/$PANEL_SERVICE" "${PANEL_SUDOERS:?}"
+    rm -rf "${PANEL_DIR:?}" "${PANEL_CONF:?}" /var/lib/minecraft_panel
+    systemctl daemon-reload
+    id "$PANEL_USER" >/dev/null 2>&1 && userdel "$PANEL_USER" 2>/dev/null
+    msg "✅ Веб-панель удалена. Серверы и миры не тронуты."
+}
+
+panel_menu() {
+    local choice
+    while true; do
+        echo ""; echo "--- Веб-панель: $(panel_state) ---"
+        if ! panel_installed; then
+            msg "Страница для управления серверами из браузера: запуск, настройки, правила, игроки, копии, обновления."
+            echo "1. Установить"; echo "0. Назад"
+            read -r -p "Опция: " choice
+            case $choice in 1) panel_install; read -r -p "Нажмите Enter..." ;; 0) return 0 ;; *) msg "Неверно." ;; esac
+            continue
+        fi
+        echo "Адрес: $(panel_url)"
+        echo "Входят: $(jq -r 'keys | join(", ")' "$PANEL_CONF/users.json" 2>/dev/null)"
+        echo "1. Добавить пользователя или сменить пароль"
+        echo "2. Удалить пользователя"
+        echo "3. HTTPS: $([ -n "$(panel_get domain)" ] && echo "включён" || echo "выключен")"
+        echo "4. Сменить порт"
+        echo "5. Перезапустить и обновить панель"
+        echo "6. Журнал панели"
+        echo "7. Удалить панель"
+        echo "0. Назад"
+        read -r -p "Опция: " choice
+        case $choice in
+            1) panel_user_add ;; 2) panel_user_del ;; 3) panel_https ;; 4) panel_change_port ;;
+            5) panel_files; panel_restart && msg "✅ Панель работает: $(panel_url)" ;;
+            6) journalctl -u "$PANEL_SERVICE" -n 30 --no-pager ;;
+            7) if ask_yn "Удалить веб-панель?" N; then panel_remove; fi ;;
+            0) return 0 ;;
+            *) msg "Неверно." ;;
+        esac
+        read -r -p "Нажмите Enter..."
+    done
+}
+
+# --- Команды от веб-панели ---
+
+# Описания всех параметров: «раздел|ключ|название|тип|по умолчанию|варианты»
+panel_specs() {
+    local spec key name sec have
+    for spec in "${PROPS_COMMON[@]}"; do echo "common|$spec"; done
+    for spec in "${PROPS_PERF[@]}"; do echo "perf|$spec"; done
+    for spec in "${PROPS_NETWORK[@]}"; do echo "net|$spec"; done
+    echo "cheats|allow-cheats|Разрешить читы и команды|bool|false|"
+    have=$(prop_keys "$DEFAULT_INSTALL_DIR/server.properties")
+    while IFS='|' read -r key name sec; do
+        if grep -qxF -- "$key" <<< "$have"; then echo "$sec|$key|$name|$(prop_type "$key")"; fi
+    done <<< "$PROPS_RU"
+    while read -r key; do [ -n "$key" ] && echo "new|$key|$key|$(prop_type "$key")"; done < <(new_props)
+}
+
+panel_settings() {
+    local sec key name type def extra hint f="$DEFAULT_INSTALL_DIR/server.properties"
+    while IFS='|' read -r sec key name type def extra; do
+        if [ "$sec" = new ]; then hint=$(setting_hint "$key" | tr '\n' ' ')
+        elif [ "$key" = allow-list ]; then hint="Войдут только те, кого вы пустили в разделе «Игроки»."
+        else hint=$(setting_hint_ru "$key"); fi
+        printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$sec" "$key" "$name" "$type" "$extra" "$(get_property "$key" "$f" "$def")" "$hint"
+    done < <(panel_specs) | jq -cRn '[inputs | split("\u001f") | {sec:.[0],key:.[1],name:.[2],type:.[3],extra:.[4],value:.[5],hint:.[6]}]'
+}
+
+# Записать параметры: ключ значение ключ значение... Сначала проверяются все, потом записываются
+panel_set_props() {
+    local specs key val spec name type extra f="$DEFAULT_INSTALL_DIR/server.properties" pairs=("$@") i
+    specs=$(panel_specs)
+    for ((i = 0; i < ${#pairs[@]}; i += 2)); do
+        key="${pairs[i]}"; val="${pairs[i+1]}"
+        spec=$(awk -F'|' -v k="$key" '$2==k {print; exit}' <<< "$specs")
+        [ -n "$spec" ] || { error "Неизвестный параметр: $key"; return 1; }
+        IFS='|' read -r _ _ name type _ extra <<< "$spec"
+        case "$type" in
+            bool) [[ "$val" =~ ^(true|false)$ ]] ;;
+            select) [ -n "$val" ] && [[ ",$extra," == *",$val,"* && "$val" != *,* ]] ;;
+            num) validate_number "$val" "${extra%,*}" "${extra#*,}" ;;
+            text) [ -n "$val" ] || [ "$key" = level-seed ] ;;
+            *) true ;;
+        esac && [[ "$val" != *[[:cntrl:]]* && "$val" != *";"* && ${#val} -le 200 ]] || { error "«$name»: такое значение не подходит."; return 1; }
+        if [ "$key" = level-name ] && [[ "$val" == *[/\\\`?*\<\>\|\":]* || "$val" == .* ]]; then error "«$name»: в имени папки нельзя знаки / \\ ? * < > | : и точку в начале."; return 1; fi
+    done
+    for ((i = 0; i < ${#pairs[@]}; i += 2)); do
+        if [ "${pairs[i]}" = allow-list ]; then panel_allow_mode "${pairs[i+1]}" || return 1
+        else set_property "${pairs[i]}" "${pairs[i+1]}" "$f" || return 1; fi
+    done
+}
+
+panel_allow_mode() {
+    local f="$DEFAULT_INSTALL_DIR/server.properties" word=off
+    [ "$1" = true ] && word=on
+    sed -i '/^white-list=/d' "$f"
+    set_property allow-list "$([ "$word" = on ] && echo true || echo false)" "$f" || return 1
+    if systemctl is-active --quiet "$SERVICE_NAME"; then bds_send "allowlist $word"; fi
+    return 0
+}
+
+panel_rules() {
+    local all spec key name type
+    if ! systemctl is-active --quiet "$SERVICE_NAME"; then error "Правила хранятся в мире: их видно, когда сервер запущен."; return 1; fi
+    acquire_lock 8 || { error "Идёт бэкап или обновление. Попробуйте чуть позже."; return 1; }
+    all=$(bds_query "gamerule" 'keepinventory *=' 5); release_lock
+    [ -n "$(gamerule_from keepinventory "$all")" ] || { error "Сервер ещё запускается. Попробуйте через несколько секунд."; return 1; }
+    while IFS='|' read -r key name type; do
+        printf '%s\x1f%s\x1f%s\x1f%s\n' "$key" "$name" "$type" "$(gamerule_from "$key" "$all")"
+    done < <(gamerules_list "$all") | jq -cRn '[inputs | split("\u001f") | {key:.[0],name:.[1],type:.[2],value:.[3]} | select(.value != "")]'
+}
+
+# Все известные игроки: кто в игре, в белом списке, оператор. Имена операторов игра не хранит (только номера xuid),
+# поэтому запоминаем их из консоли при входе
+panel_players() {
+    local out="" online="[]" known=false f="$DEFAULT_INSTALL_DIR" names="$STATE_DIR/names_$ACTIVE_SERVER_ID" new
+    if ! systemctl is-active --quiet "$SERVICE_NAME"; then known=true
+    elif acquire_lock 0; then
+        if out=$(bds_query "list" 'There are [0-9]+/[0-9]+ players'); then
+            known=true
+            online=$(awk '/There are [0-9]+\/[0-9]+ players/ {on=1; next} on && (/^\[/ || /^[[:space:]]*$/) {exit} on {print}' <<< "$out" | tr -d '\n' | jq -cR 'split(", ") | map(select(. != ""))')
+            [ -n "$online" ] || online="[]"
+        fi
+        release_lock
+    fi
+    new=$( { cat "$names" 2>/dev/null; cat "$BDS_LOG" "$f"/Dedicated_Server*.txt 2>/dev/null | sed -nE 's/.*Player connected: (.+), xuid: ([0-9]+).*/\2\t\1/p'; } | awk -F'\t' 'NF==2 {n[$1]=$2} END {for (x in n) print x "\t" n[x]}' | sort)
+    [ "$new" = "$(cat "$names" 2>/dev/null)" ] || echo "$new" > "$names"
+    jq -cn --argjson online "$online" --argjson known "$known" --arg names "$new" \
+        --arg mode "$(get_property allow-list "$f/server.properties" false)" \
+        --argjson allow "$(jq -c 'if type=="array" then . else [] end' "$f/allowlist.json" 2>/dev/null || echo '[]')" \
+        --argjson perm "$(jq -c 'if type=="array" then . else [] end' "$f/permissions.json" 2>/dev/null || echo '[]')" '
+        ($names | split("\n") | map(split("\t") | select(length==2) | {xuid:.[0], name:.[1]})) as $n
+        | ($allow | map({name, xuid:(.xuid // "")} | select(.name))) as $a
+        | [$perm[] | select(.permission=="operator") | .xuid] as $ops
+        | (($n + $a | map({key:(.name|ascii_downcase), value:.xuid}) | map(select(.value != "")) | from_entries)) as $x
+        | {known:$known, allowOn:($mode=="true"), online:$online, people:([$online[], $a[].name, $n[].name] | unique_by(ascii_downcase) | map(. as $p | ($p|ascii_downcase) as $l
+            | {name:$p, online:any($online[]; ascii_downcase==$l), allow:any($a[]; (.name|ascii_downcase)==$l), xuid:($x[$l] // ""), op:(($x[$l] // "-") as $i | any($ops[]; .==$i))})
+            | sort_by([(.online|not), (.name|ascii_downcase)]))}'
+}
+
+valid_player() { [[ "$1" =~ ^[[:alnum:]\ _\(\)-]{1,32}$ ]] || { error "Такого имени Xbox Live быть не может."; return 1; }; }
+
+# Пустить игрока или убрать из белого списка: $1 add или del, $2 имя
+panel_allow() {
+    local file="$DEFAULT_INSTALL_DIR/allowlist.json"
+    valid_player "$2" || return 1
+    jq -e 'type=="array"' "$file" >/dev/null 2>&1 || { echo "[]" > "$file"; chown "$SERVER_USER":"$SERVER_USER" "$file"; }
+    if [ "$1" = add ]; then allowlist_edit --arg n "$2" 'if any(.[]; (.name // "" | ascii_downcase) == ($n | ascii_downcase)) then . else . += [{"ignoresPlayerLimit": false, "name": $n}] end'
+    else allowlist_edit --arg n "$2" 'map(select((.name // "" | ascii_downcase) != ($n | ascii_downcase)))'; fi
+}
+
+# Права оператора: $1 имя, $2 true или false. Игроку в игре командой op, остальным через permissions.json
+panel_op() {
+    local p online xuid file="$DEFAULT_INSTALL_DIR/permissions.json" tmp cmd=deop
+    valid_player "$1" || return 1
+    p=$(panel_players | jq -c --arg n "$1" '.people[] | select((.name|ascii_downcase)==($n|ascii_downcase))' | head -n 1)
+    online=$(jq -r .online <<< "$p"); xuid=$(jq -r .xuid <<< "$p")
+    [ "$2" = true ] && cmd=op
+    if [ "$online" = true ]; then
+        bds_query "$cmd \"$1\"" 'opped|could not|error|no targets|unknown' 5 | grep -qi 'opped' && return 0
+        error "Сервер не выполнил команду."; return 1
+    fi
+    [[ "$xuid" =~ ^[0-9]+$ ]] || { error "Игрок ещё не заходил на сервер. Назначить можно, когда он зайдёт."; return 1; }
+    tmp=$(mktemp) || return 1
+    if { cat "$file" 2>/dev/null || echo '[]'; } | jq --arg x "$xuid" --arg on "$2" 'map(select(.xuid != $x)) + (if $on=="true" then [{permission:"operator", xuid:$x}] else [] end)' > "$tmp" && [ -s "$tmp" ]; then
+        cat "$tmp" > "$file"; chown "$SERVER_USER":"$SERVER_USER" "$file"; rm -f "${tmp:?}"
+    else rm -f "${tmp:?}"; error "Не удалось изменить $file."; return 1; fi
+    if systemctl is-active --quiet "$SERVICE_NAME"; then bds_send "permission reload"; fi
+    return 0
+}
+
+# Копии и расписания
+panel_backups() {
+    local files cron unit="$UNIT_DIR/minecraft-backup-timer@$ACTIVE_SERVER_ID" id="$ACTIVE_SERVER_ID" gd=false
+    is_gdrive_configured >/dev/null 2>&1 && gd=true
+    files=$(find "$BACKUP_DIR" -maxdepth 1 -type f -printf '%f\t%s\n' 2>/dev/null | grep -E "^backup_${id}_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}\.(zip|tar\.gz)"$'\t' | sort -r)
+    cron=$(crontab -l 2>/dev/null)
+    # Время из crontab и хранилище: «0 4 * * *» и local или both
+    job() { awk -v m="# $1" 'substr($0,length($0)-length(m)+1)==m {print $1,$2,$3,$4,$5; exit}' <<< "$cron"; }
+    store() { awk -v m="# $1" 'substr($0,length($0)-length(m)+1)==m {print ($0 ~ / both >/) ? "both" : "local"; exit}' <<< "$cron"; }
+    jq -cn --arg files "$files" --argjson gdrive $gd --arg policy "$(backup_policy_text)" \
+        --arg b "$(job "minecraft_autobackup_$id")" --arg bs "$(store "minecraft_autobackup_$id")" --arg all "$(job minecraft_autobackup_all)" --arg u "$(job "minecraft_autoupdate_$id")" \
+        --argjson empty "$([ -f "$unit.timer" ] && echo true || echo false)" --arg v "$(cat "$DEFAULT_INSTALL_DIR/version" 2>/dev/null)" \
+        '{files:($files|split("\n")|map(split("\t")|select(length==2)|{file:.[0],size:(.[1]|tonumber)})), gdrive:$gdrive, policy:$policy, backup:$b, storage:$bs, all:$all, update:$u, empty:$empty, version:$v}'
+}
+
+# $1 backup, update или empty; $2 cron-выражение, off или on; $3 local или both
+panel_schedule() {
+    local id="$ACTIVE_SERVER_ID" kind="$1" when="$2" storage="${3:-local}" marker args log
+    [[ "$storage" =~ ^(local|both)$ ]] || return 1
+    if [ "$kind" = empty ]; then
+        if [ "$when" = off ]; then remove_backup_timer "$id"; return 0; fi
+        install_backup_timer "$id" 2 "$storage" && systemctl enable --now "minecraft-backup-timer@$id.timer" >/dev/null 2>&1
+        return
+    fi
+    case "$kind" in
+        backup) marker="minecraft_autobackup_$id"; args="--auto-backup-server $id $storage"; log="/var/log/minecraft_backup_$id.log" ;;
+        update) marker="minecraft_autoupdate_$id"; args="--auto-update $id"; log="/var/log/minecraft_update_$id.log" ;;
+        *) return 1 ;;
+    esac
+    if [ "$when" = off ]; then cron_remove "$marker"; return; fi
+    [[ "$when" =~ ^[0-9]{1,2}\ (\*|[0-9]{1,2}(,[0-9]{1,2})?)\ \*\ \*\ [0-6*]$ ]] || { error "Неверное расписание."; return 1; }
+    cron_set "$marker" "$(cron_line "$when" "$args" "$log" "$marker")"
+}
+
+panel_console() {
+    bds_log_on || return 0
+    # Служебные запросы панели «list» не показываем
+    tail -c 40000 "$BDS_LOG" | clean_console | awk '/^list$/ {next} /There are [0-9]+\/[0-9]+ players online:/ {skip=1; next} skip {skip=0; if ($0 !~ /^\[/) next} NF' | tail -n 200
+}
+
+panel_command() {
+    local text="${1//[[:cntrl:]]/}" out
+    text="${text#/}"
+    [ -n "$text" ] && [ ${#text} -le 400 ] || { error "Пустая или слишком длинная команда."; return 1; }
+    if [ "$text" = stop ]; then error "Для остановки есть кнопка «Остановить»: после команды stop сервер сразу запустится снова."; return 1; fi
+    systemctl is-active --quiet "$SERVICE_NAME" || { error "Сервер остановлен."; return 1; }
+    acquire_lock 8 || { error "Идёт бэкап или обновление. Попробуйте чуть позже."; return 1; }
+    out=$(bds_query "$text" '^\[[0-9]{4}-' 3); release_lock
+    sed 1d <<< "$out"
+}
+
+# Новый мир из панели: $1 имя, $2 режим, $3 сложность, $4 тип
+panel_create() {
+    local n=1 id=main port=19132 dir
+    [[ -n "$1" && ${#1} -le 60 && "$1" != *[[:cntrl:]\;]* ]] || { error "Имя пустое, слишком длинное или с точкой с запятой."; return 1; }
+    [[ "$2" =~ ^(survival|creative|adventure)$ && "$3" =~ ^(peaceful|easy|normal|hard)$ && "$4" =~ ^(DEFAULT|FLAT)$ ]] || { error "Неверные параметры мира."; return 1; }
+    while server_ids | grep -qxF "$id" || [ -e "$SERVERS_BASE_DIR/$id" ]; do n=$((n + 1)); id="world$n"; done
+    while grep -v '^#' "$SERVERS_CONFIG_FILE" | cut -d: -f3 | grep -qxE "$port|$((port + 1))" || ss -tulnH "sport = :$port" 2>/dev/null | grep -q .; do port=$((port + 2)); done
+    add_server "$id" "$1" "$port" && load_server_config "$id" >/dev/null || return 1
+    dir="$DEFAULT_INSTALL_DIR/server.properties"
+    set_property gamemode "$2" "$dir"; set_property difficulty "$3" "$dir"; set_property level-type "$4" "$dir"
+    start_server
+}
+
+panel_list() {
+    local id port dir service run
+    while IFS=: read -r id _ port dir service; do
+        [[ -z "$id" || "$id" == \#* || -z "$service" ]] && continue
+        run=false; systemctl is-active --quiet "$service" && run=true
+        printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$id" "$port" "$run" "$(get_property server-name "$dir/server.properties" "$id")" "$(get_property max-players "$dir/server.properties" 10)" "$(cat "$dir/version" 2>/dev/null)"
+    done < "$SERVERS_CONFIG_FILE" | jq -cRn '[inputs | split("\u001f") | {id:.[0],port:.[1],on:(.[2]=="true"),name:.[3],max:.[4],version:.[5]}]'
+}
+
+# $1 команда, $2 ID сервера, дальше значения. Вопросы не задаются: stdin закрыт, на них действует ответ по умолчанию
+panel_api() {
+    local cmd="$1" id="$2" url; shift; shift
+    exec < /dev/null
+    detect_hw; mkdir -p "$STATE_DIR"
+    [ -f "$SERVERS_CONFIG_FILE" ] || { error "Сначала запустите minecraft_bedrock.sh на сервере."; return 1; }
+    case "$cmd" in
+        list) panel_list; return ;;
+        create) panel_create "$@"; return ;;
+    esac
+    [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] && load_server_config "$id" >/dev/null || { error "Такого мира нет."; return 1; }
+    BDS_LOG="$RUN_DIR/${SERVICE_NAME%.service}.log"
+    case "$cmd" in
+        settings) panel_settings ;;
+        set) [ $# -gt 0 ] && [ $(($# % 2)) -eq 0 ] && panel_set_props "$@" ;;
+        rules) panel_rules ;;
+        rule)
+            [[ "$1" =~ ^[a-z]+$ && "$2" =~ ^[A-Za-z0-9_]+$ ]] || { error "Неверное значение."; return 1; }
+            acquire_lock 8 || { error "Идёт бэкап или обновление. Попробуйте чуть позже."; return 1; }
+            set_gamerule "$1" "$2"
+            case $? in 1) error "Сервер отклонил: $(head -n 1 <<< "$RULE_ERROR")"; return 1 ;; 2) error "Сервер не ответил."; return 1 ;; esac ;;
+        players) panel_players ;;
+        allow) panel_allow "$1" "$2" ;;
+        allowmode) panel_allow_mode "$1" ;;
+        op) panel_op "$1" "$2" ;;
+        kick) valid_player "$1" && bds_send "kick \"$1\"" ;;
+        backups) panel_backups ;;
+        schedule) panel_schedule "$@" ;;
+        check)
+            url=$(get_latest_bedrock_version_info) || { error "Сайт Minecraft не ответил. Попробуйте позже."; return 1; }
+            url=$(basename "$url" .zip); jq -cn --arg l "${url#bedrock-server-}" --arg c "$(cat "$DEFAULT_INSTALL_DIR/version" 2>/dev/null)" '{latest:$l,current:$c}' ;;
+        console) panel_console ;;
+        cmd) panel_command "$1" ;;
+        start) start_server ;; stop) stop_server ;; restart) restart_server ;;
+        backup) [[ "$1" =~ ^(local|both)$ ]] && AUTO_MODE=true && run_backup "$1" ;;
+        update) auto_update_server ;;
+        restore)
+            [[ "$1" =~ ^backup_${id}_[0-9_-]+\.(zip|tar\.gz)$ && -f "$BACKUP_DIR/$1" ]] || { error "Такой копии нет."; return 1; }
+            restore_from_archive "$BACKUP_DIR/$1" ;;
+        *) error "Неизвестная команда: $cmd"; return 2 ;;
+    esac
+}
+
 # --- Обработка аргументов командной строки (для автобэкапа) ---
 # Запуск из cron и systemd. Вопросов не задаёт, после выполнения всегда завершает скрипт
 handle_command_args() {
     local cmd="$1" id="$2" storage rc=0 state prev cur
     check_root
+    case "$cmd" in
+        --panel) shift; panel_api "$@"; exit ;;
+        --panel-cert) panel_cert; exit 0 ;;
+    esac
     AUTO_MODE=true
     exec < /dev/null
     detect_hw
@@ -3737,6 +4257,7 @@ while true; do
     echo " 1. Управление серверами (Создание / Удаление / Выбор)"
     echo " 2. Управление активным сервером (Старт, Настройки, Бэкап, Обновление)"
     echo " 3. Системные инструменты (Миграция, Диагностика, Сброс)"
+    echo " 4. Веб-панель (управление из браузера): $(panel_state)"
     echo " 0. Выход"
     echo "======================================================================"
 
@@ -3749,13 +4270,14 @@ while true; do
         1) server_selection_menu ;;
         2) active_server_menu ;;
         3) system_tools_menu ;;
+        4) panel_menu ;;
         0) msg "Выход."; exit 0 ;;
         *) msg "Неверная опция. Попробуйте снова." ;;
     esac
 
-    # Пауза только для неверных вариантов (не 1, 2, 3, 0)
+    # Пауза только для неверных вариантов (не 1-4, 0)
      if [[ "$choice" != "0" ]]; then
-        if ! [[ "$choice" =~ ^[1-3]$ ]]; then
+        if ! [[ "$choice" =~ ^[1-4]$ ]]; then
             read -p "Нажмите Enter для продолжения..." DUMMY_VAR
          fi
      fi

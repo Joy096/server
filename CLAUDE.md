@@ -19,7 +19,7 @@
 | `adguard_home.sh` | `adguard_home.md` | AdGuard Home (snap), копия настроек на Google Drive |
 | `server_setup.sh` | `server_setup.md` | базовая настройка нового сервера, автообновление |
 | `claude_access.sh` | `claude_access.md` | доступ Claude Code к серверу по SSH только для просмотра (пользователь `claude-view`, одна команда `claude-view`) |
-| `minecraft_bedrock.sh` | `minecraft_bedrock.md` | серверы Minecraft Bedrock: установка, настройки, копии (и на Google Диск), обновление, автоматическая оптимизация под Micro и Ampere |
+| `minecraft_bedrock.sh` | `minecraft_bedrock.md` | серверы Minecraft Bedrock: установка, настройки, копии (и на Google Диск), обновление, автоматическая оптимизация под Micro и Ampere, веб-панель (`minecraft_panel.py`, `minecraft_panel.html`) |
 | `main.sh` | `main.md` | общее меню, запускает любой скрипт репозитория по номеру (свежая версия с GitHub) |
 
 Прочие файлы в корне (`hysteria.sh`, `x-ui.sh`, `outline_vpn.sh`, `aapanel_update.sh`, `tg_monitoring_group_bot.sh`, `usb_chromeos_*.sh`, `de_liku_bot/`, `tabletki.txt`) без описаний; без просьбы Vitalii их не трогать.
