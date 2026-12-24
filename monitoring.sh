@@ -62,7 +62,7 @@ port_busy() { ss -tlnH "sport = :$1" 2>/dev/null | grep -q .; }
 firewall() {
     local rule=(INPUT -p tcp --dport "$2" -j ACCEPT) line="-A INPUT -p tcp -m tcp --dport $2 -j ACCEPT" n tmp
     if command -v ufw >/dev/null; then
-        if [[ "$1" == open ]]; then ufw allow "$2/tcp" comment "Monitoring" >/dev/null 2>&1; else ufw delete allow "$2/tcp" >/dev/null 2>&1; fi
+        if [[ "$1" == open ]]; then ufw allow "$2/tcp" comment "Web сервер" >/dev/null 2>&1; else ufw delete allow "$2/tcp" >/dev/null 2>&1; fi
     fi
     command -v iptables >/dev/null || return 0
     if [[ "$1" == open ]]; then
