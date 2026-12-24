@@ -16,7 +16,7 @@ wget -O main.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/
 |---|--------|-------|------|
 | 1 | Подготовка сервера | Базовая настройка нового сервера | `server_setup.sh` |
 | 2 | Подготовка сервера | SSL-сертификаты и HTTPS | `ssl.sh` |
-| 3 | Подготовка сервера | Мониторинг: состояние сервера в браузере | `monitoring.sh` |
+| 3 | Подготовка сервера | Установка веб-сервера: состояние сервера в браузере | `monitoring.sh` |
 | 4 | Oracle Cloud | Oracle: поиск, создание, редактирование серверов | `oracle.sh` |
 | 5 | Oracle Cloud | Keepalive: защита от отключения за простой | `keepalive.sh` |
 | 6 | Торренты и кино | TorrServer + VPN | `torrserver.sh` |
@@ -47,6 +47,7 @@ wget -O main.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/
 
 ## История
 
+- 25.12.2026: пункт 3 переименован из «Мониторинг» в «Установка веб-сервера» (просьба Vitalii), файл прежний.
 - 25.12.2026: добавлен пункт 3 `monitoring.sh`, остальные сдвинулись на один (Oracle теперь 4, Keepalive 5 и так далее до 16). Ссылки «main.sh, пункт N» в `server_setup.sh` обновлены.
 - 22.12.2026: добавлен пункт 13 `claude_access.sh`, AdGuard Home и Minecraft сдвинулись на 14 и 15.
 - 27.11.2026: `updater.sh` и `lampa_update.sh` удалены из репозитория (их заменили скрипты на сервере, см. `server_setup.md` и `lampa.md`); из списка «не включены» убраны.

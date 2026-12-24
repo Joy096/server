@@ -464,12 +464,12 @@ def main():
         c = dict(x.split("=", 1) for x in read(os.path.join(CONF, "config")).split())
         port, domain = int(c["PORT"]), c.get("DOMAIN", "")
     except (OSError, ValueError, KeyError):
-        sys.exit("Нет настроек: установите мониторинг скриптом monitoring.sh")
+        sys.exit("Нет настроек: установите веб-сервер скриптом monitoring.sh")
     conf = {"port": port, "domain": domain, "origin": f"https://{domain}" + ("" if port == 443 else f":{port}")}
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     server = Server(conf)
     threading.Thread(target=server.monitor.run, daemon=True).start()
-    print(f"Мониторинг: порт {port}, {'https' if domain else 'http'}", flush=True)
+    print(f"Веб-сервер: порт {port}, {'https' if domain else 'http'}", flush=True)
     server.serve_forever()
 
 

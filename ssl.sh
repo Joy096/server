@@ -721,14 +721,14 @@ fi
 # Мониторинг сервера: сертификат ставит и проверяет сам monitoring.sh (его копия на сервере)
 MON_SCRIPT="/usr/local/lib/monitoring/monitoring.sh"
 if [[ -f /etc/systemd/system/server-monitoring.service && -f "${MON_SCRIPT}" ]]; then
-    log "9. Обнаружен мониторинг сервера. Устанавливаем сертификат и включаем HTTPS..."
+    log "9. Обнаружен веб-сервер (состояние сервера). Устанавливаем сертификат и включаем HTTPS..."
     if bash "${MON_SCRIPT}" --https "${DOMAIN}"; then
-        log "Мониторинг: HTTPS включён, сертификат обновлён."
+        log "Веб-сервер: HTTPS включён, сертификат обновлён."
     else
-        log "Мониторинг: HTTPS не включён. Смотрите: journalctl -u server-monitoring -n 30"
+        log "Веб-сервер: HTTPS не включён. Смотрите: journalctl -u server-monitoring -n 30"
     fi
 else
-    log "9. Мониторинг сервера не найден, пропускаем."
+    log "9. Веб-сервер (состояние сервера) не найден, пропускаем."
 fi
 
 log "====== Развертывание для ${DOMAIN} завершено. ======"; echo "" >> "${LOG_FILE}"
@@ -1205,7 +1205,7 @@ remove_minecraft_https() {
 remove_monitoring_https() {
     local mon_script="/usr/local/lib/monitoring/monitoring.sh"
     [[ -f /etc/systemd/system/server-monitoring.service && -f "${mon_script}" ]] || return 0
-    LOGD "Отключаем HTTPS в мониторинге сервера..."
+    LOGD "Отключаем HTTPS в веб-сервере (состояние сервера)..."
     bash "${mon_script}" --https off
 }
 

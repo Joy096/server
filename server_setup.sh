@@ -6,7 +6,23 @@ SCRIPT_PATH=$(realpath "$0")
 # Удаляем скрипт после завершения
 trap 'rm -f "$SCRIPT_PATH"' EXIT
 
-# Выбор часового пояса (спрашиваем сразу, чтобы дальше скрипт шёл без остановок; применяется ниже, в блоке «Настройка часового пояса»)
+# ВСЕ ВОПРОСЫ ЗАДАЮТСЯ ЗДЕСЬ, В НАЧАЛЕ. Дальше скрипт идёт без остановок и сам подставляет ответы.
+echo ""
+echo "Сейчас будет несколько вопросов. Потом скрипт всё сделает сам и перезагрузит сервер."
+
+ask_yes() {  # ask_yes "Вопрос": 0 = да, 1 = нет; без терминала = нет
+    local a
+    while true; do
+        read -rp "$1 [Y/n, Enter = Y (да)]: " a || { echo ""; return 1; }
+        case "$a" in
+            ""|y|Y|д|Д) return 0 ;;
+            n|N|н|Н)    return 1 ;;
+            *) echo "Введите y (да) или n (нет). Enter = y." ;;
+        esac
+    done
+}
+
+# 1. Часовой пояс (применяется ниже, в блоке «Настройка часового пояса»)
 echo ""
 echo "=== Часовой пояс сервера ==="
 echo "По нему работают задания cron (например, ночное автообновление в 4:00) и время в журналах."
@@ -20,7 +36,86 @@ while true; do
         *) echo "Введите 1 или 2. Enter = 1." ;;
     esac
 done
-echo "Выбран часовой пояс: ${TIMEZONE}"
+
+# 2. Защита от отключения за простой (ставится ниже скриптом keepalive.sh, ответ передаётся ему)
+KA_INSTALL=0
+echo ""
+echo "=== Защита от отключения за простой (keepalive) ==="
+echo "Oracle может отключить бесплатный сервер Always Free, если 7 дней подряд он почти ничего не делает."
+echo "Скрипт keepalive.sh это предотвращает (на Ampere занимает часть памяти, на Micro делает короткие всплески ЦП)."
+echo "Нужна только для бесплатных серверов Oracle Cloud; если сервер другой, ответьте n."
+if ask_yes "Установить защиту от отключения?"; then
+    KA_INSTALL=1
+    # Вопрос, границы и значения по умолчанию те же, что в keepalive.sh (do_install)
+    case "$(uname -m)" in
+        aarch64|arm64) KA_Q="Целевая занятость памяти, %"; KA_DEF=30; KA_MIN=25; KA_MAX=60 ;;
+        *)             KA_Q="Сколько % времени держать ЦП выше 20%?"; KA_DEF=10; KA_MIN=7; KA_MAX=30 ;;
+    esac
+    while true; do
+        read -rp "${KA_Q} [от ${KA_MIN} до ${KA_MAX}, Enter = ${KA_DEF}]: " KA_PCT || { KA_PCT=""; echo ""; }
+        KA_PCT="${KA_PCT:-$KA_DEF}"
+        [[ "$KA_PCT" =~ ^[0-9]{1,2}$ ]] && (( 10#$KA_PCT >= KA_MIN && 10#$KA_PCT <= KA_MAX )) && { KA_PCT=$((10#$KA_PCT)); break; }
+        echo "Нужно число от ${KA_MIN} до ${KA_MAX}."
+    done
+fi
+
+# 3. Веб-сервер с состоянием сервера (ставится ниже скриптом monitoring.sh).
+# Пароль хранится только в памяти скрипта: в файлы, журнал и список процессов он не попадает.
+WEB_INSTALL=0; WEB_LOGIN=""; WEB_PASS=""; WEB_ADDR=""
+echo ""
+echo "=== Установка веб-сервера: состояние сервера в браузере ==="
+echo "Страница показывает процессор, память, диск, сеть и программы. Управлять сервером через неё нельзя."
+WEB_IP=$(curl -4 -s --max-time 5 https://api.ipify.org 2>/dev/null || wget -4 -q -T 5 -t 1 -O - https://api.ipify.org 2>/dev/null)
+[[ "$WEB_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || WEB_IP=$(hostname -I | cut -d' ' -f1)
+WEB_IP="${WEB_IP:-IP_ВАШЕГО_СЕРВЕРА}"
+if [ -f /etc/systemd/system/server-monitoring.service ]; then
+    WEB_INSTALL=1
+    echo "Веб-сервер уже установлен: обновлю его, логин, пароль и адрес останутся прежними."
+elif ask_yes "Установить веб-сервер?"; then
+    echo "Придумайте логин и пароль для входа на страницу. Пока адрес http://, не берите пароль от других сайтов."
+    while true; do
+        read -rp "Логин [Enter = admin]: " WEB_LOGIN || break
+        WEB_LOGIN="${WEB_LOGIN:-admin}"
+        if ! (LC_ALL=C.UTF-8; [[ "$WEB_LOGIN" =~ ^[[:alnum:]_.-]{1,32}$ ]]); then echo "В логине можно буквы, цифры, точку, _ и -, до 32 знаков, без пробелов."; continue; fi
+        IFS= read -rsp "Пароль, не короче 8 знаков (при вводе не виден): " WEB_PASS || break; echo ""
+        if [ "$(LC_ALL=C.UTF-8; echo "${#WEB_PASS}")" -lt 8 ]; then echo "Пароль короче 8 знаков, попробуйте ещё раз."; continue; fi
+        IFS= read -rsp "Пароль ещё раз: " WEB_PASS2 || break; echo ""
+        if [ "$WEB_PASS" = "$WEB_PASS2" ]; then WEB_INSTALL=1; break; fi
+        echo "Пароли не совпали, попробуйте ещё раз."
+    done
+    unset WEB_PASS2
+    if [ "$WEB_INSTALL" = "1" ]; then
+        # Порт выбирается так же, как в monitoring.sh: 8095, а если занят, следующий свободный
+        WEB_PORT=8095
+        while ss -tlnH "sport = :$WEB_PORT" 2>/dev/null | grep -q .; do WEB_PORT=$((WEB_PORT + 1)); done
+        WEB_ADDR="http://${WEB_IP}:${WEB_PORT}"
+    else
+        echo ""; echo "Логин и пароль не заданы, веб-сервер не ставлю."
+    fi
+fi
+
+RESULT_FILE="/var/log/server_setup.log"
+echo ""
+echo "=================================================="
+echo "Вопросов больше не будет. Ваши ответы:"
+echo "  Часовой пояс: ${TIMEZONE}"
+[ "$KA_INSTALL" = "1" ] && echo "  Keepalive:    установить, ${KA_PCT}%" || echo "  Keepalive:    не ставить"
+if [ -n "$WEB_ADDR" ]; then
+    echo "  Веб-сервер:   установить, логин ${WEB_LOGIN}"
+    echo ""
+    echo "Запишите адрес страницы (заработает в конце настройки): ${WEB_ADDR}"
+    echo "Пока идёт настройка, откройте порт ${WEB_PORT} в консоли Oracle:"
+    echo "  Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules:"
+    echo "  Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range ${WEB_PORT}"
+elif [ "$WEB_INSTALL" = "1" ]; then
+    echo "  Веб-сервер:   обновить"
+else
+    echo "  Веб-сервер:   не ставить"
+fi
+echo ""
+echo "Не закрывайте это окно: в конце сервер перезагрузится сам и связь оборвётся."
+echo "Итог после перезагрузки: cat ${RESULT_FILE}"
+echo "=================================================="
 echo ""
 
 # Настройка SSH-ключей: копируем ключи того, кто запустил скрипт (в том числе через sudo), в root.
@@ -164,62 +259,54 @@ fi
 # Обновление пакетов с помощью aptitude
 sudo "${APT_ENV[@]}" aptitude upgrade -y
 
-# Защита Always Free сервера Oracle от отключения за простой (скрипт keepalive.sh).
-# Нужна только на бесплатных серверах Oracle Cloud; на других серверах ответьте n.
-# Если скачать keepalive.sh не получилось, настройка не прерывается: его можно поставить позже (меню main.sh, пункт 5).
-KEEPALIVE_URL="https://raw.githubusercontent.com/Joy096/server/refs/heads/main/keepalive.sh"
-echo ""
-echo "=== Защита от отключения за простой (keepalive) ==="
-echo "Oracle может отключить бесплатный сервер Always Free, если 7 дней подряд он почти ничего не делает."
-echo "Скрипт keepalive.sh это предотвращает (на Ampere занимает часть памяти, на Micro делает короткие всплески ЦП)."
-echo "Нужна только для бесплатных серверов Oracle Cloud; если сервер другой, ответьте n."
-while true; do
-    read -rp "Установить защиту от отключения? [Y/n, Enter = Y (да)]: " KA_ANSWER || { KA_ANSWER="n"; echo ""; }
-    case "$KA_ANSWER" in
-        ""|y|Y|д|Д) KA_INSTALL=1; break ;;
-        n|N|н|Н)    KA_INSTALL=0; break ;;
-        *) echo "Введите y (да) или n (нет). Enter = y." ;;
-    esac
-done
-if [ "$KA_INSTALL" = "1" ]; then
-    KA_TMP=$(mktemp /tmp/keepalive.XXXXXX.sh)
-    if { curl -fsSL --max-time 30 "$KEEPALIVE_URL" -o "$KA_TMP" 2>/dev/null || wget -q -T 30 -O "$KA_TMP" "$KEEPALIVE_URL" 2>/dev/null; } \
-        && [ -s "$KA_TMP" ] && head -n 1 "$KA_TMP" | grep -q '^#!.*bash'; then
-        sudo bash "$KA_TMP" --install || echo "Установка защиты не завершилась. Её можно повторить позже: main.sh, пункт 5 (Keepalive)."
+# Скачивает скрипт из репозитория и запускает его с --install; ответы из начала получает на вход.
+# Если не получилось, настройка не прерывается: программу можно поставить позже из меню main.sh.
+install_from_repo() {  # install_from_repo файл.sh < ответы
+    local tmp rc=1 url="https://raw.githubusercontent.com/Joy096/server/refs/heads/main/$1"
+    tmp=$(mktemp "/tmp/${1%.sh}.XXXXXX.sh")
+    if { curl -fsSL --max-time 30 "$url" -o "$tmp" 2>/dev/null </dev/null || wget -q -T 30 -O "$tmp" "$url" 2>/dev/null </dev/null; } \
+        && [ -s "$tmp" ] && head -n 1 "$tmp" | grep -q '^#!.*bash'; then
+        sudo bash "$tmp" --install; rc=$?
     else
-        echo "Не удалось скачать keepalive.sh (нет интернета или файла нет в репозитории). Установить защиту можно позже: main.sh, пункт 5 (Keepalive)."
+        echo "Не удалось скачать $1 (нет интернета или файла нет в репозитории)."
     fi
-    rm -f "$KA_TMP"
+    rm -f "$tmp"
+    return $rc
+}
+
+# Защита Always Free сервера Oracle от отключения за простой (ответ получен в начале)
+KA_RESULT="не ставилась"
+if [ "$KA_INSTALL" = "1" ]; then
+    if printf '%s\n' "$KA_PCT" | install_from_repo keepalive.sh && systemctl is-active --quiet keepalive; then
+        KA_RESULT="установлена"
+    else
+        KA_RESULT="НЕ УСТАНОВЛЕНА, повторите: main.sh, пункт 5 (Keepalive)"
+    fi
 fi
 
-# Состояние сервера в браузере (скрипт monitoring.sh). Логин и пароль задаются здесь же, адрес выводится в конце.
-# Если скачать не получилось, настройка не прерывается: мониторинг можно поставить позже (меню main.sh, пункт 3).
-MONITORING_URL="https://raw.githubusercontent.com/Joy096/server/refs/heads/main/monitoring.sh"
-echo ""
-echo "=== Мониторинг: состояние сервера в браузере ==="
-echo "Страница показывает процессор, память, диск, сеть и программы. Управлять сервером через неё нельзя."
-while true; do
-    read -rp "Установить мониторинг? [Y/n, Enter = Y (да)]: " MON_ANSWER || { MON_ANSWER="n"; echo ""; }
-    case "$MON_ANSWER" in
-        ""|y|Y|д|Д) MON_INSTALL=1; break ;;
-        n|N|н|Н)    MON_INSTALL=0; break ;;
-        *) echo "Введите y (да) или n (нет). Enter = y." ;;
-    esac
-done
-if [ "$MON_INSTALL" = "1" ]; then
-    MON_TMP=$(mktemp /tmp/monitoring.XXXXXX.sh)
-    if { curl -fsSL --max-time 30 "$MONITORING_URL" -o "$MON_TMP" 2>/dev/null || wget -q -T 30 -O "$MON_TMP" "$MONITORING_URL" 2>/dev/null; } \
-        && [ -s "$MON_TMP" ] && head -n 1 "$MON_TMP" | grep -q '^#!.*bash'; then
-        sudo bash "$MON_TMP" --install && MON_DONE=1 || echo "Установка мониторинга не завершилась. Её можно повторить позже: main.sh, пункт 3 (Мониторинг)."
+# Веб-сервер: состояние сервера в браузере (логин и пароль получены в начале)
+WEB_RESULT="не ставился"
+if [ "$WEB_INSTALL" = "1" ]; then
+    if printf '%s\n%s\n%s\n' "$WEB_LOGIN" "$WEB_PASS" "$WEB_PASS" | install_from_repo monitoring.sh; then
+        # Настоящий адрес берём из настроек: порт мог измениться, а при обновлении там может быть домен
+        WEB_PORT=$(sudo grep '^PORT=' /etc/monitoring/config | cut -d= -f2)
+        WEB_DOMAIN=$(sudo grep '^DOMAIN=' /etc/monitoring/config | cut -d= -f2)
+        if [ -n "$WEB_DOMAIN" ]; then WEB_ADDR="https://${WEB_DOMAIN}:${WEB_PORT}"
+        else WEB_ADDR="http://${WEB_IP}:${WEB_PORT}"; fi
+        WEB_RESULT="работает, ${WEB_ADDR}"
     else
-        echo "Не удалось скачать monitoring.sh (нет интернета или файла нет в репозитории). Установить мониторинг можно позже: main.sh, пункт 3 (Мониторинг)."
+        WEB_RESULT="НЕ УСТАНОВЛЕН, повторите: main.sh, пункт 3 (Установка веб-сервера)"
     fi
-    rm -f "$MON_TMP"
-    echo ""
-    # Пауза, чтобы успеть записать адрес страницы
-    [ "$MON_DONE" = "1" ] && echo "Запишите адрес страницы (он выше). После перезагрузки она запустится сама."
-    read -rp "Нажмите Enter, чтобы закончить настройку и перезагрузить сервер: " _ || echo ""
 fi
+unset WEB_PASS
+
+# Итог: на экран и в файл, чтобы посмотреть его после перезагрузки (пароля там нет)
+{
+    echo "Настройка сервера закончена: $(TZ="$TIMEZONE" date '+%d.%m.%Y %H:%M')"
+    echo "Часовой пояс: ${TIMEZONE}"
+    echo "Защита от отключения (keepalive): ${KA_RESULT}"
+    echo "Веб-сервер: ${WEB_RESULT}"
+} | sudo tee "$RESULT_FILE"
 
 # Перезагрузка
 sudo reboot

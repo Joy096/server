@@ -126,8 +126,8 @@ ask_login() {
     for i in 1 2 3 4 5; do
         read -rp "Логин [Enter = admin]: " name || return 1
         name="${name:-admin}"
-        read -rsp "Пароль, не короче 8 знаков (при вводе не виден): " pass || return 1; echo
-        read -rsp "Пароль ещё раз: " pass2 || return 1; echo
+        IFS= read -rsp "Пароль, не короче 8 знаков (при вводе не виден): " pass || return 1; echo
+        IFS= read -rsp "Пароль ещё раз: " pass2 || return 1; echo
         if [[ "$pass" != "$pass2" ]]; then err "Пароли не совпали. Попробуйте ещё раз."; continue; fi
         if printf '%s' "$pass" | MONITORING_CONF="$CONF" python3 -I "$DIR/monitoring.py" --passwd "$name"; then
             chown root:"$RUN_USER" "$CONF/user.json"
@@ -178,14 +178,14 @@ show_address() {
     port_hint "$(get PORT)"
     if [[ -z "$(get DOMAIN)" ]]; then
         echo "Сейчас адрес http://, без шифрования: не используйте здесь пароль от других сайтов."
-        echo "HTTPS и вход по отпечатку включаются позже: main.sh, пункт 3 (Мониторинг), затем пункт 2."
+        echo "HTTPS и вход по отпечатку включаются позже: main.sh, пункт 3 (Установка веб-сервера), затем пункт 2."
     fi
 }
 
 install_all() {
     local port need=()
     if installed; then
-        echo "Мониторинг уже установлен, обновляю. Логин и пароль прежние."
+        echo "Веб-сервер уже установлен, обновляю. Логин и пароль прежние."
         save_self; get_files; write_unit; firewall open "$(get PORT)"
         restart || return 1
         show_address; return 0
@@ -193,7 +193,7 @@ install_all() {
     for port in python3 openssl curl; do command -v "$port" >/dev/null || need+=("$port"); done
     if (( ${#need[@]} )); then
         echo "Ставлю: ${need[*]}..."
-        apt-get update -qq >/dev/null 2>&1; apt-get install -y "${need[@]}" >/dev/null 2>&1 || { err "Не удалось установить: ${need[*]}."; return 1; }
+        apt-get update -qq </dev/null >/dev/null 2>&1; apt-get install -y "${need[@]}" </dev/null >/dev/null 2>&1 || { err "Не удалось установить: ${need[*]}."; return 1; }
     fi
     save_self || { err "Не удалось сохранить копию скрипта в $DIR."; return 1; }
     get_files || { err "Не удалось скачать файлы страницы. Проверьте интернет и попробуйте снова."; return 1; }
@@ -203,18 +203,18 @@ install_all() {
     install -d -m 750 -g "$RUN_USER" "$CONF"
     (umask 077; head -c 32 /dev/urandom | base64 > "$CONF/secret")
     chown root:"$RUN_USER" "$CONF/secret"; chmod 640 "$CONF/secret"
-    echo ""
-    echo "Придумайте логин и пароль для входа на страницу."
+    # Из server_setup.sh логин и пароль приходят готовыми, подсказка не нужна
+    [ -t 0 ] && echo -e "\nПридумайте логин и пароль для входа на страницу."
     if ! ask_login; then
         remove_all quiet
-        note "Мониторинг не установлен: логин и пароль не заданы. Установить позже: main.sh, пункт 3 (Мониторинг)."
+        note "Веб-сервер не установлен: логин и пароль не заданы. Установить позже: main.sh, пункт 3 (Установка веб-сервера)."
         return 1
     fi
     put "$port" "" ""
     write_unit
     firewall open "$port"
     restart || return 1
-    ok "Мониторинг установлен."
+    ok "Веб-сервер установлен."
     show_address
 }
 
@@ -236,20 +236,20 @@ set_https() {
     if [[ "$d" == off ]]; then
         [[ -n "$old_domain" ]] || return 0
         put "$port" "" ""
-        restart && ok "Мониторинг: HTTPS выключен, адрес $(url)"
+        restart && ok "Веб-сервер: HTTPS выключен, адрес $(url)"
         return
     fi
-    if ! [[ "$d" =~ ^[A-Za-z0-9.-]+$ && -s "$CERTS/$d/fullchain.pem" && -s "$CERTS/$d/private.key" ]]; then err "Мониторинг: нет сертификата для домена '$d'."; return 1; fi
+    if ! [[ "$d" =~ ^[A-Za-z0-9.-]+$ && -s "$CERTS/$d/fullchain.pem" && -s "$CERTS/$d/private.key" ]]; then err "Веб-сервер: нет сертификата для домена '$d'."; return 1; fi
     # Прежний адрес остаётся, если новый сертификат подходит и для него (отпечатки привязаны к адресу)
     domain="$d"
     if [[ -n "$old_domain" ]] && openssl x509 -in "$CERTS/$d/fullchain.pem" -noout -checkhost "$old_domain" 2>/dev/null | grep -q 'does match'; then domain="$old_domain"; fi
     put "$port" "$domain" "$d"
     if restart && curl -sk -o /dev/null --max-time 10 "https://127.0.0.1:${port}/"; then
-        ok "Мониторинг: HTTPS включён, адрес $(url)"
+        ok "Веб-сервер: HTTPS включён, адрес $(url)"
         return 0
     fi
     put "$port" "$old_domain" "$old_dir"; restart
-    err "Мониторинг не ответил по HTTPS, прежние настройки возвращены."
+    err "Веб-сервер не ответил по HTTPS, прежние настройки возвращены."
     return 1
 }
 
@@ -260,7 +260,7 @@ run_ssl() {
     if curl -fsSL --max-time 30 -o "$tmp" "$BASE_URL/ssl.sh" && head -n 1 "$tmp" | grep -q '^#!.*bash'; then
         bash "$tmp"
         echo ""
-        echo "Вы вернулись в меню мониторинга. Адрес: $(url)"
+        echo "Вы вернулись в меню веб-сервера. Адрес: $(url)"
         [[ -n "$(get DOMAIN)" ]] && echo "Чтобы входить по отпечатку: откройте этот адрес, войдите по паролю, нажмите значок настроек справа вверху и «Добавить это устройство»."
     else err "Не удалось скачать ssl.sh. Проверьте интернет и попробуйте снова."; fi
     rm -f "$tmp"
@@ -285,7 +285,7 @@ remove_all() {
     rm -f "$UNIT"; systemctl daemon-reload
     rm -rf "${DIR:?}" "${CONF:?}" "${STATE:?}"
     id "$RUN_USER" >/dev/null 2>&1 && userdel "$RUN_USER" 2>/dev/null
-    [[ "$1" == quiet ]] || ok "Мониторинг удалён. Другие программы не тронуты."
+    [[ "$1" == quiet ]] || ok "Веб-сервер удалён. Другие программы не тронуты."
 }
 
 case "$1" in
@@ -301,7 +301,7 @@ if installed; then
 fi
 
 while true; do
-    echo -e "\n${YELLOW}=== Мониторинг сервера: $(state) ===${NC}"
+    echo -e "\n${YELLOW}=== Веб-сервер (состояние сервера в браузере): $(state) ===${NC}"
     if ! installed; then
         echo "Страница в браузере: процессор, память, диск, сеть и программы. Только просмотр."
         echo "1. Установить"
@@ -320,7 +320,7 @@ while true; do
     echo "3. Сменить порт"
     echo "4. Перезапустить"
     echo "5. Журнал (входы и ошибки)"
-    echo "6. Удалить мониторинг"
+    echo "6. Удалить веб-сервер"
     echo "0. Выход"
     read -rp "Выберите пункт [0-6]: " choice || exit 0
     case "$choice" in
@@ -330,7 +330,7 @@ while true; do
         3) change_port ;;
         4) restart && ok "Работает: $(url)" ;;
         5) journalctl -u "$SVC" -n 40 --no-pager ;;
-        6) read -rp "Удалить мониторинг? [y/N, Enter = N (нет)]: " a
+        6) read -rp "Удалить веб-сервер? [y/N, Enter = N (нет)]: " a
            [[ "$a" == [yYдД] ]] && remove_all ;;
         0) exit 0 ;;
         *) err "Введите число от 0 до 6." ;;

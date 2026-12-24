@@ -17,7 +17,7 @@ BASE_URL="${SERVER_BASE_URL:-https://raw.githubusercontent.com/Joy096/server/ref
 ITEMS=(
     "Подготовка сервера|Базовая настройка нового сервера|server_setup.sh"
     "Подготовка сервера|SSL-сертификаты и HTTPS|ssl.sh"
-    "Подготовка сервера|Мониторинг: состояние сервера в браузере|monitoring.sh"
+    "Подготовка сервера|Установка веб-сервера: состояние сервера в браузере|monitoring.sh"
     "Oracle Cloud|Oracle: поиск, создание, редактирование серверов|oracle.sh"
     "Oracle Cloud|Keepalive: защита от отключения за простой|keepalive.sh"
     "Торренты и кино|TorrServer + VPN|torrserver.sh"
