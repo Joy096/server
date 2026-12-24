@@ -13,7 +13,7 @@
 | `torrserver.sh` | `torrserver.md` | TorrServer + WireGuard VPN с kill-switch (через VPN идёт только трафик пользователя `torrserver`), профили weak/strong |
 | `qbittorrent.sh` | `qbittorrent.md` | qBittorrent-nox + тот же WireGuard-туннель (можно общий с TorrServer) + kill-switch, создание торрентов и раздача |
 | `jackett.sh` | `jackett.md` | Jackett, пароль и API key, Indexers, FlareSolverr или Byparr в Docker, автосоздание swap |
-| `ssl.sh` | `ssl.md` | сертификаты (acme.sh) и HTTPS для qBittorrent, TorrServer, Jackett, Nextcloud, AdGuard, 3X-UI |
+| `ssl.sh` | `ssl.md` | сертификаты (acme.sh) и HTTPS для qBittorrent, TorrServer, Jackett, Nextcloud, AdGuard, 3X-UI, веб-панели Minecraft |
 | `rustdesk.sh` | `rustdesk.md` | свой сервер RustDesk (hbbs/hbbr) для Oracle Micro и Ampere |
 | `lampa.sh` | `lampa.md` | Lampa на сервере (сайт через nginx), уведомления Lampa в Telegram |
 | `adguard_home.sh` | `adguard_home.md` | AdGuard Home (snap), копия настроек на Google Drive |

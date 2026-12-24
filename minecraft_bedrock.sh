@@ -3656,7 +3656,7 @@ panel_install() {
     printf 'Defaults:%s !syslog, !pam_session, !requiretty\n%s ALL=(root) NOPASSWD: %s --panel *\n' "$PANEL_USER" "$PANEL_USER" "$SELF_LOCAL" > "$tmp"
     if ! visudo -cqf "$tmp" || ! install -m 440 "$tmp" "$PANEL_SUDOERS"; then rm -f "${tmp:?}"; error "Не удалось настроить права панели."; return 1; fi
     rm -f "${tmp:?}"
-    # RuntimeMaxSec: раз в неделю служба перезапускается и берёт продлённый сертификат. KillMode: не прерывать бэкап
+    # RuntimeMaxSec: перезапуск раз в неделю (продлённый сертификат ставит ssl.sh, это запасной вариант). KillMode: не прерывать бэкап
     cat > "$UNIT_DIR/$PANEL_SERVICE" << UNIT
 [Unit]
 Description=Minecraft Bedrock web panel
@@ -3687,7 +3687,7 @@ UNIT
 }
 
 panel_http_note() {
-    [ -n "$(panel_get domain)" ] || warning "Сейчас адрес http://, без шифрования: пароль может увидеть тот, кто контролирует сеть (например, чужой Wi-Fi). Не используйте здесь пароль от других сайтов. Включить HTTPS: главное меню, пункт 4, затем пункт 3."
+    [ -n "$(panel_get domain)" ] || warning "Сейчас адрес http://, без шифрования: пароль может увидеть тот, кто контролирует сеть (например, чужой Wi-Fi). Не используйте здесь пароль от других сайтов. Включить HTTPS: главное меню, пункт 4, затем пункт 3 (откроет ssl.sh)."
 }
 
 panel_restart() {
@@ -3701,30 +3701,41 @@ panel_restart() {
     return 1
 }
 
+# Включить HTTPS с сертификатом домена $1 (папка /root/my_cert/$1) или выключить ($1 = off).
+# Вызывает ssl.sh: при выпуске, синхронизации, каждом продлении и удалении сертификатов (--panel-https)
 panel_https() {
-    local domains=() d
-    if [ -n "$(panel_get domain)" ]; then
-        msg "HTTPS включён, домен: $(panel_get domain)"
-        ask_yn "Выключить и вернуться на http?" N || return 0
-        panel_set domain ""; panel_restart && msg "✅ Адрес панели: $(panel_url)"; panel_http_note
+    local d="$1" old_domain old_dir
+    panel_installed || return 0
+    old_domain=$(panel_get domain); old_dir=$(panel_get cert_dir)
+    if [ "$d" = off ]; then
+        [ -n "$old_domain" ] || return 0
+        panel_set domain ""; panel_restart && msg "✅ Панель Minecraft: HTTPS выключен, адрес $(panel_url)"
+        return
+    fi
+    if ! [[ "$d" =~ ^[A-Za-z0-9.-]+$ && -s "/root/my_cert/$d/fullchain.pem" && -s "/root/my_cert/$d/private.key" ]]; then error "Нет сертификата для домена '$d'."; return 1; fi
+    # Прежний адрес (например, mc.домен) остаётся, если сертификат подходит и для него
+    if [ -z "$old_domain" ] || ! openssl x509 -in "/root/my_cert/$d/fullchain.pem" -noout -checkhost "$old_domain" 2>/dev/null | grep -q 'does match'; then panel_set domain "$d"; fi
+    panel_set cert_dir "$d"
+    if panel_restart && curl -sk -o /dev/null --max-time 10 "https://127.0.0.1:$(panel_get port)/"; then
+        msg "✅ Панель Minecraft: HTTPS включён, адрес $(panel_url)"
         return 0
     fi
-    for d in /root/my_cert/*/; do [ -s "$d/fullchain.pem" ] && [ -s "$d/private.key" ] && domains+=("$(basename "$d")"); done
-    if [ ${#domains[@]} -eq 0 ]; then
-        msg "Для HTTPS нужен домен и сертификат, на сервере их пока нет."
-        msg "1) Направьте домен на адрес этого сервера."
-        msg "2) Выпустите бесплатный сертификат скриптом ssl.sh, пункт 1."
-        msg "3) Вернитесь сюда: сертификат найдётся сам."
-        return 0
-    fi
-    pick_from_list "Домен с готовым сертификатом:" "${domains[@]}" || return 0
-    d="$PICKED"
-    # Сертификат на все поддомены: нужно имя, по которому открывается панель
-    read -r -p "Адрес панели [Enter = $d]: " PICKED
-    PICKED=${PICKED:-$d}
-    if ! openssl x509 -in "/root/my_cert/$d/fullchain.pem" -noout -checkhost "$PICKED" 2>/dev/null | grep -q 'does match'; then error "Сертификат не подходит для адреса '$PICKED'."; return 1; fi
-    panel_set cert_dir "$d"; panel_set domain "$PICKED"
-    panel_restart && msg "✅ HTTPS включён: $(panel_url). Продлённый сертификат панель берёт сама."
+    panel_set domain "$old_domain"; panel_set cert_dir "$old_dir"; panel_restart
+    error "Панель Minecraft не ответила по HTTPS, прежние настройки возвращены."
+    return 1
+}
+
+# Скачать и открыть ssl.sh: там выпускается и ставится сертификат. После выхода из него вернёмся в меню панели
+run_ssl_script() {
+    local tmp
+    msg "Сейчас откроется ssl.sh. Пункт 1 выпускает сертификат, пункт 2 ставит в панель уже выпущенный. Выход (пункт 0) вернёт сюда."
+    refresh_self_copy
+    tmp=$(mktemp) || return 1
+    if curl -fsSL --max-time 30 -o "$tmp" "${SCRIPT_URL%/*}/ssl.sh" && head -n 1 "$tmp" | grep -q '^#!.*bash'; then
+        bash "$tmp"
+        msg "Вы вернулись в меню панели. Адрес: $(panel_url)"
+    else error "Не удалось скачать ssl.sh. Проверьте интернет и попробуйте снова."; fi
+    rm -f "${tmp:?}"
 }
 
 panel_change_port() {
@@ -3760,7 +3771,7 @@ panel_menu() {
         echo "Входят: $(jq -r 'keys | join(", ")' "$PANEL_CONF/users.json" 2>/dev/null)"
         echo "1. Добавить пользователя или сменить пароль"
         echo "2. Удалить пользователя"
-        echo "3. HTTPS: $([ -n "$(panel_get domain)" ] && echo "включён" || echo "выключен")"
+        echo "3. HTTPS: $([ -n "$(panel_get domain)" ] && echo "включён" || echo "выключен") (откроет ssl.sh)"
         echo "4. Сменить порт"
         echo "5. Перезапустить и обновить панель"
         echo "6. Журнал панели"
@@ -3768,7 +3779,7 @@ panel_menu() {
         echo "0. Назад"
         read -r -p "Опция: " choice
         case $choice in
-            1) panel_user_add ;; 2) panel_user_del ;; 3) panel_https ;; 4) panel_change_port ;;
+            1) panel_user_add ;; 2) panel_user_del ;; 3) run_ssl_script ;; 4) panel_change_port ;;
             5) panel_files; panel_restart && msg "✅ Панель работает: $(panel_url)" ;;
             6) journalctl -u "$PANEL_SERVICE" -n 30 --no-pager ;;
             7) if ask_yn "Удалить веб-панель?" N; then panel_remove; fi ;;
@@ -4032,6 +4043,7 @@ handle_command_args() {
     case "$cmd" in
         --panel) shift; panel_api "$@"; exit ;;
         --panel-cert) panel_cert; exit 0 ;;
+        --panel-https) panel_https "$id"; exit ;;
     esac
     AUTO_MODE=true
     exec < /dev/null

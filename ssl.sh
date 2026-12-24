@@ -702,6 +702,22 @@ else
     log "7. Jackett не найден, пропускаем."
 fi
 
+# Веб-панель Minecraft: сертификат ставит и проверяет сам minecraft_bedrock.sh (его копия на сервере)
+MC_SCRIPT="/usr/local/lib/minecraft_bedrock/minecraft_bedrock.sh"
+if systemctl cat minecraft-panel.service >/dev/null 2>&1; then
+    log "8. Обнаружена веб-панель Minecraft. Устанавливаем сертификат и включаем HTTPS..."
+    if ! grep -q -- '--panel-https)' "${MC_SCRIPT}" 2>/dev/null; then
+        log "Minecraft: копия скрипта старая, HTTPS не включаю."
+        echo -e "\033[1;33m⚠️ Панель Minecraft: на сервере старая версия скрипта. Запустите minecraft_bedrock.sh, затем повторите это действие.\033[0m"
+    elif bash "${MC_SCRIPT}" --panel-https "${DOMAIN}"; then
+        log "Minecraft: HTTPS панели включён, сертификат обновлён."
+    else
+        log "Minecraft: HTTPS панели не включён. Смотрите: journalctl -u minecraft-panel -n 30"
+    fi
+else
+    log "8. Веб-панель Minecraft не найдена, пропускаем."
+fi
+
 log "====== Развертывание для ${DOMAIN} завершено. ======"; echo "" >> "${LOG_FILE}"
 EOF
     chmod +x "${HOOK_SCRIPT_PATH}"
@@ -1163,12 +1179,22 @@ remove_jackett_https() {
     rm -rf "${cert_dir}"
 }
 
+# Возвращает веб-панель Minecraft на http:// и удаляет её копию сертификата
+remove_minecraft_https() {
+    local mc_script="/usr/local/lib/minecraft_bedrock/minecraft_bedrock.sh"
+    systemctl cat minecraft-panel.service >/dev/null 2>&1 || return 0
+    grep -q -- '--panel-https)' "${mc_script}" 2>/dev/null || return 0
+    LOGD "Отключаем HTTPS в веб-панели Minecraft..."
+    bash "${mc_script}" --panel-https off
+}
+
 remove_acme() {
     LOGI "Начинаем удаление acme.sh..."
     remove_qbittorrent_https
     remove_adguard_https
     remove_torrserver_https
     remove_jackett_https
+    remove_minecraft_https
     if [ -f "$HOME/.acme.sh/acme.sh" ]; then
         ~/.acme.sh/acme.sh --uninstall
         LOGI "acme.sh и задача cron успешно удалены."
@@ -1200,7 +1226,7 @@ show_cert_path() {
 }
 
 # --- СТАТУС ПРОГРАММ И HTTPS ---
-APPS_LIST=("Nextcloud" "AdGuard Home" "3X-UI" "qBittorrent" "TorrServer" "Jackett")
+APPS_LIST=("Nextcloud" "AdGuard Home" "3X-UI" "qBittorrent" "TorrServer" "Jackett" "Minecraft")
 
 # Отвечает ли порт по HTTPS (проверка с самого сервера, имя в сертификате не проверяем)
 https_answers() {
@@ -1273,6 +1299,15 @@ app_https_state() {
                 APP_STATE="on"
                 APP_PORT=$(awk '$1=="listen"{print $2; exit}' /etc/jackett-cert/nginx.conf 2>/dev/null)
                 APP_PORT="${APP_PORT:-9118}"
+            fi
+            ;;
+        "Minecraft")
+            systemctl cat minecraft-panel.service >/dev/null 2>&1 || return 0
+            APP_STATE="off"
+            f="/etc/minecraft_panel/config.json"
+            if [[ -n "$(jq -r '.domain // empty' "${f}" 2>/dev/null)" ]]; then
+                APP_STATE="on"
+                APP_PORT=$(jq -r '.port // empty' "${f}" 2>/dev/null)
             fi
             ;;
     esac
