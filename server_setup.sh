@@ -79,11 +79,8 @@ elif ask_yes "Установить веб-сервер?"; then
         if ! (LC_ALL=C.UTF-8; [[ "$WEB_LOGIN" =~ ^[[:alnum:]_.-]{1,32}$ ]]); then echo "В логине можно буквы, цифры, точку, _ и -, до 32 знаков, без пробелов."; continue; fi
         IFS= read -rp "Пароль, не короче 8 знаков: " WEB_PASS || break
         if [ "$(LC_ALL=C.UTF-8; echo "${#WEB_PASS}")" -lt 8 ]; then echo "Пароль короче 8 знаков, попробуйте ещё раз."; continue; fi
-        IFS= read -rp "Пароль ещё раз: " WEB_PASS2 || break
-        if [ "$WEB_PASS" = "$WEB_PASS2" ]; then WEB_INSTALL=1; break; fi
-        echo "Пароли не совпали, попробуйте ещё раз."
+        WEB_INSTALL=1; break
     done
-    unset WEB_PASS2
     if [ "$WEB_INSTALL" = "1" ]; then
         # Порт выбирается так же, как в monitoring.sh: 8095, а если занят, следующий свободный
         WEB_PORT=8095
@@ -287,7 +284,7 @@ fi
 # Веб-сервер: состояние сервера в браузере (логин и пароль получены в начале)
 WEB_RESULT="не ставился"
 if [ "$WEB_INSTALL" = "1" ]; then
-    if printf '%s\n%s\n%s\n' "$WEB_LOGIN" "$WEB_PASS" "$WEB_PASS" | install_from_repo monitoring.sh; then
+    if printf '%s\n%s\n' "$WEB_LOGIN" "$WEB_PASS" | install_from_repo monitoring.sh; then
         # Настоящий адрес берём из настроек: порт мог измениться, а при обновлении там может быть домен
         WEB_PORT=$(sudo grep '^PORT=' /etc/monitoring/config | cut -d= -f2)
         WEB_DOMAIN=$(sudo grep '^DOMAIN=' /etc/monitoring/config | cut -d= -f2)
