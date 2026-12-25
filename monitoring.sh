@@ -50,6 +50,7 @@ url() {
     if [[ -z "$PUBLIC_IP" ]]; then
         PUBLIC_IP=$(curl -4 -s --max-time 5 https://api.ipify.org)
         [[ "$PUBLIC_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || PUBLIC_IP=$(hostname -I | cut -d' ' -f1)
+        [ -n "$PUBLIC_IP" ] || PUBLIC_IP="IP_ВАШЕГО_СЕРВЕРА"
     fi
     echo "http://${PUBLIC_IP}:${port}"
 }
