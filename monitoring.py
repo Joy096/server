@@ -384,28 +384,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def logged(self):
         try:
-            c = http.cookies.SimpleCookie(self.headers.get("Cookie", "")).get("mon")
+            c = http.cookies.SimpleCookie(self.headers.get("Cookie", "")).get(self.cookie_name)
         except http.cookies.CookieError:
             return False
         return bool(c) and self.server.auth.valid(c.value)
 
     def enter(self):
-        self.json({"ok": True}, Set_Cookie=f"mon={self.server.auth.token()}; Max-Age={SESSION}" + self.cookie)
+        self.json({"ok": True}, Set_Cookie=f"{self.cookie_name}={self.server.auth.token()}; Max-Age={SESSION}" + self.cookie)
+
+    @property
+    def cookie_name(self):
+        # Имена разные: браузер не даёт http:// заменить cookie, полученную по https:// на том же адресе
+        return "mon" if self.secure else "mon-http"
 
     @property
     def cookie(self):
         return "; Path=/; HttpOnly; SameSite=Strict" + ("; Secure" if self.secure else "")
 
-    def to_https(self):
-        if not self.server.tls or self.secure:
-            return False
-        self.close_connection = True
-        self.send(302, Location=self.server.conf["origin"] + "/", Connection="close")
-        return True
-
     def do_GET(self):
-        if self.to_https():
-            return
         path, auth, conf = self.path.partition("?")[0], self.server.auth, self.server.conf
         if path == "/":
             zipped = "gzip" in self.headers.get("Accept-Encoding", "")
@@ -428,8 +424,6 @@ class Handler(BaseHTTPRequestHandler):
         self.error("Нет такой страницы", 404)
 
     def do_POST(self):
-        if self.to_https():
-            return
         # Заголовок X-Panel чужая страница поставить не может: защита от поддельных запросов
         size = self.headers.get("Content-Length", "")
         if self.headers.get("X-Panel") != "1" or not size.isdecimal() or int(size) > 16384:
@@ -449,7 +443,7 @@ class Handler(BaseHTTPRequestHandler):
             print(f"Неверный пароль: {ip}", flush=True)
             return self.error(f"Слишком много попыток. Подождите {max(1, round(wait / 60))} мин." if wait else "Логин или пароль не подходят", 403)
         if self.path == "/api/logout":
-            return self.json({"ok": True}, Set_Cookie="mon=; Max-Age=0" + self.cookie)
+            return self.json({"ok": True}, Set_Cookie=f"{self.cookie_name}=; Max-Age=0" + self.cookie)
         if self.path not in ("/api/key/login", "/api/key/add", "/api/key/del"):
             return self.error("Нет такой страницы", 404)
         if self.path != "/api/key/login" and not self.logged():
@@ -487,7 +481,13 @@ class Server(ThreadingHTTPServer):
         self.tls, self.slots = None, threading.BoundedSemaphore(60)
         if conf["domain"]:
             self.tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-            self.tls.load_cert_chain(os.path.join(CONF, "cert.pem"), os.path.join(CONF, "key.pem"))
+            try:
+                self.tls.load_cert_chain(os.path.join(CONF, "cert.pem"), os.path.join(CONF, "key.pem"))
+            except OSError as e:
+                if not conf["http"]:
+                    sys.exit(f"HTTPS не работает, сертификат не читается: {e}. Включите http:// в monitoring.sh, пункт 3")
+                self.tls = None
+                print(f"HTTPS не работает, сертификат не читается: {e}", flush=True)
         super().__init__(("0.0.0.0", conf["port"]), Handler)
 
     def process_request(self, request, addr):
@@ -499,8 +499,11 @@ class Server(ThreadingHTTPServer):
         # Шифрование включается здесь, а не при приёме: медленный клиент не задержит остальных
         try:
             request.settimeout(20)
-            if self.tls and request.recv(1, socket.MSG_PEEK) == b"\x16":
-                request = self.tls.wrap_socket(request, server_side=True)
+            if self.tls:
+                if request.recv(1, socket.MSG_PEEK) == b"\x16":
+                    request = self.tls.wrap_socket(request, server_side=True)
+                elif not self.conf["http"]:
+                    return  # HTTPS включён: на http:// не отвечаем совсем
             self.finish_request(request, addr)
         except OSError:
             pass
@@ -518,11 +521,11 @@ def main():
         port, domain = int(c["PORT"]), c.get("DOMAIN", "")
     except (OSError, ValueError, KeyError):
         sys.exit("Нет настроек: установите веб-сервер скриптом monitoring.sh")
-    conf = {"port": port, "domain": domain, "origin": f"https://{domain}" + ("" if port == 443 else f":{port}")}
+    conf = {"port": port, "domain": domain, "http": c.get("HTTP") == "on", "origin": f"https://{domain}" + ("" if port == 443 else f":{port}")}
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     server = Server(conf)
     threading.Thread(target=server.monitor.run, daemon=True).start()
-    print(f"Веб-сервер: порт {port}, {'https' if domain else 'http'}", flush=True)
+    print(f"Веб-сервер: порт {port}, {('https и http' if conf['http'] else 'https') if domain else 'http'}", flush=True)
     server.serve_forever()
 
 

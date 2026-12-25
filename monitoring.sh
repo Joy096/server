@@ -36,23 +36,34 @@ note() { echo -e "${YELLOW}$*${NC}"; }
 
 installed() { [[ -f "$UNIT" && -f "$CONF/config" ]]; }
 get() { sed -n "s/^$1=//p" "$CONF/config" 2>/dev/null | head -n 1; }
-# Записать настройки целиком: порт, домен, папка сертификата
-put() { printf 'PORT=%s\nDOMAIN=%s\nCERT_DIR=%s\n' "$1" "$2" "$3" > "$CONF/config.new" && chmod 644 "$CONF/config.new" && mv "$CONF/config.new" "$CONF/config"; }
+# Записать настройки целиком: порт, домен, папка сертификата, on = http:// открыт и при включённом HTTPS
+put() { printf 'PORT=%s\nDOMAIN=%s\nCERT_DIR=%s\nHTTP=%s\n' "$1" "$2" "$3" "$4" > "$CONF/config.new" && chmod 644 "$CONF/config.new" && mv "$CONF/config.new" "$CONF/config"; }
 
 state() {
     if ! installed; then echo "не установлен"
     elif systemctl is-active --quiet "$SVC"; then echo "работает ✅"; else echo "остановлен 🔴"; fi
 }
 
+http_open() { [[ "$(get HTTP)" == on ]]; }
+# HTTPS отвечает, и срок сертификата не вышел
+https_ok() {
+    openssl x509 -in "$CONF/cert.pem" -noout -checkend 0 >/dev/null 2>&1 \
+        && curl -sk -o /dev/null --max-time 10 "https://127.0.0.1:$(get PORT)/"
+}
+
 url() {
-    local domain port; domain=$(get DOMAIN); port=$(get PORT)
-    if [[ -n "$domain" ]]; then echo "https://${domain}:${port}"; return; fi
+    local domain; domain=$(get DOMAIN)
+    if [[ -n "$domain" ]]; then echo "https://${domain}:$(get PORT)"; else http_url; fi
+}
+
+# Адрес http:// всегда с IP: работает, даже если сломался домен
+http_url() {
     if [[ -z "$PUBLIC_IP" ]]; then
         PUBLIC_IP=$(curl -4 -s --max-time 5 https://api.ipify.org)
         [[ "$PUBLIC_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || PUBLIC_IP=$(hostname -I | cut -d' ' -f1)
         [ -n "$PUBLIC_IP" ] || PUBLIC_IP="IP_ВАШЕГО_СЕРВЕРА"
     fi
-    echo "http://${PUBLIC_IP}:${port}"
+    echo "http://${PUBLIC_IP}:$(get PORT)"
 }
 
 port_busy() { ss -tlnH "sport = :$1" 2>/dev/null | grep -q .; }
@@ -110,6 +121,7 @@ save_self() {
 
 restart() {
     local i
+    systemctl reset-failed "$SVC" 2>/dev/null   # иначе после нескольких перезапусков подряд systemd откажет
     systemctl restart "$SVC"
     for i in 1 2 3 4 5 6 7 8; do
         sleep 1
@@ -228,9 +240,9 @@ copy_cert() {
 
 # Вызывает ssl.sh при выпуске, каждом продлении, синхронизации и удалении сертификатов
 set_https() {
-    local d="$1" port old_domain old_dir domain
+    local d="$1" port old_domain old_dir old_http domain
     installed || return 0
-    port=$(get PORT); old_domain=$(get DOMAIN); old_dir=$(get CERT_DIR)
+    port=$(get PORT); old_domain=$(get DOMAIN); old_dir=$(get CERT_DIR); old_http=$(get HTTP)
     if [[ "$d" == off ]]; then
         [[ -n "$old_domain" ]] || return 0
         put "$port" "" ""
@@ -241,12 +253,14 @@ set_https() {
     # Прежний адрес остаётся, если новый сертификат подходит и для него (отпечатки привязаны к адресу)
     domain="$d"
     if [[ -n "$old_domain" ]] && openssl x509 -in "$CERTS/$d/fullchain.pem" -noout -checkhost "$old_domain" 2>/dev/null | grep -q 'does match'; then domain="$old_domain"; fi
-    put "$port" "$domain" "$d"
+    put "$port" "$domain" "$d" "$old_http"
     if restart && curl -sk -o /dev/null --max-time 10 "https://127.0.0.1:${port}/"; then
         ok "Веб-сервер: HTTPS включён, адрес $(url)"
+        # HTTPS снова в порядке: http:// больше не нужен
+        if http_open && https_ok; then put "$port" "$domain" "$d"; restart && echo "Вход по http:// закрыт."; fi
         return 0
     fi
-    put "$port" "$old_domain" "$old_dir"; restart
+    put "$port" "$old_domain" "$old_dir" "$old_http"; restart
     err "Веб-сервер не ответил по HTTPS, прежние настройки возвращены."
     return 1
 }
@@ -264,13 +278,37 @@ run_ssl() {
     rm -f "$tmp"
 }
 
+# Вход по http:// при включённом HTTPS: запасной, на случай если HTTPS сломался
+toggle_http() {
+    if [[ -z "$(get DOMAIN)" ]]; then
+        echo "HTTPS выключен, поэтому страница и так открывается по http://. После включения HTTPS (пункт 2) http:// закроется сам."
+        return 0
+    fi
+    if http_open; then
+        if ! https_ok; then
+            err "HTTPS сейчас не работает, поэтому http:// оставлен: иначе страница не откроется совсем."
+            echo "Почините HTTPS: пункт 2, откроется ssl.sh. После этого http:// закроется сам."
+            return 1
+        fi
+        put "$(get PORT)" "$(get DOMAIN)" "$(get CERT_DIR)"
+        restart && ok "Вход по http:// закрыт. Адрес: $(url)"
+        return
+    fi
+    put "$(get PORT)" "$(get DOMAIN)" "$(get CERT_DIR)" on
+    restart || return 1
+    ok "Вход по http:// открыт: $(http_url)"
+    echo "Вход там по логину и паролю, отпечаток по http:// не работает."
+    note "По http:// пароль идёт без шифрования. Когда почините HTTPS, закройте http:// этим же пунктом 3."
+    echo "При выпуске или продлении сертификата через ssl.sh http:// закроется сам."
+}
+
 change_port() {
     local old new; old=$(get PORT)
     read -rp "Новый порт, от 1024 до 65535 [Enter = оставить $old]: " new
     [[ -z "$new" || "$new" == "$old" ]] && { echo "Порт прежний."; return 0; }
     if ! [[ "$new" =~ ^[1-9][0-9]{3,4}$ ]] || (( new < 1024 || new > 65535 )); then err "Нужно число от 1024 до 65535."; return 1; fi
     if port_busy "$new"; then err "Порт $new уже занят другой программой."; return 1; fi
-    put "$new" "$(get DOMAIN)" "$(get CERT_DIR)"
+    put "$new" "$(get DOMAIN)" "$(get CERT_DIR)" "$(get HTTP)"
     firewall close "$old"; firewall open "$new"
     restart && ok "Новый адрес: $(url)"
     port_hint "$new"
@@ -313,24 +351,29 @@ while true; do
         continue
     fi
     echo "Адрес: $(url)"
+    http_open && echo "Запасной адрес: $(http_url)"
     echo "1. Сменить логин и пароль"
     echo "2. HTTPS и вход по отпечатку: $([[ -n "$(get DOMAIN)" ]] && echo "HTTPS включён" || echo "HTTPS выключен") (откроет ssl.sh)"
-    echo "3. Сменить порт"
-    echo "4. Перезапустить"
-    echo "5. Журнал (входы и ошибки)"
-    echo "6. Удалить веб-сервер"
+    if [[ -z "$(get DOMAIN)" ]]; then echo "3. Вход по http://: открыт (закроется сам, когда включите HTTPS)"
+    elif http_open; then echo "3. Вход по http://: открыт 🔴 (закрыть)"
+    else echo "3. Вход по http://: закрыт (открыть, если HTTPS сломался)"; fi
+    echo "4. Сменить порт"
+    echo "5. Перезапустить"
+    echo "6. Журнал (входы и ошибки)"
+    echo "7. Удалить веб-сервер"
     echo "0. Выход"
-    read -rp "Выберите пункт [0-6]: " choice || exit 0
+    read -rp "Выберите пункт [0-7]: " choice || exit 0
     case "$choice" in
         1) echo "Все устройства выйдут, отпечатки удалятся: их нужно будет добавить заново."
            ask_login && restart && ok "Логин и пароль сохранены." ;;
         2) run_ssl ;;
-        3) change_port ;;
-        4) restart && ok "Работает: $(url)" ;;
-        5) journalctl -u "$SVC" -n 40 --no-pager ;;
-        6) read -rp "Удалить веб-сервер? [y/N, Enter = N (нет)]: " a
+        3) toggle_http ;;
+        4) change_port ;;
+        5) restart && ok "Работает: $(url)" ;;
+        6) journalctl -u "$SVC" -n 40 --no-pager ;;
+        7) read -rp "Удалить веб-сервер? [y/N, Enter = N (нет)]: " a
            [[ "$a" == [yYдД] ]] && remove_all ;;
         0) exit 0 ;;
-        *) err "Введите число от 0 до 6." ;;
+        *) err "Введите число от 0 до 7." ;;
     esac
 done
