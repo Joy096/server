@@ -375,7 +375,8 @@ apparmor_allow_vpn_script() {
 apparmor_remove_vpn_script() {
     local rule="${VPN_SCRIPT} Ux,"
     grep -qxF "$rule" "$AA_LOCAL" 2>/dev/null || return 0
-    grep -vxF "$rule" "$AA_LOCAL" > "${AA_LOCAL}.tmp" && cat "${AA_LOCAL}.tmp" > "$AA_LOCAL"
+    grep -vxF "$rule" "$AA_LOCAL" > "${AA_LOCAL}.tmp"   # код 1 здесь не ошибка: наша строка была последней
+    [[ -f "${AA_LOCAL}.tmp" ]] && cat "${AA_LOCAL}.tmp" > "$AA_LOCAL"
     rm -f "${AA_LOCAL}.tmp"
     [[ -f "$AA_PROFILE" ]] && command -v apparmor_parser &>/dev/null && apparmor_parser -r "$AA_PROFILE" 2>/dev/null
     return 0
