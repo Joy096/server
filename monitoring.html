@@ -37,7 +37,7 @@ h2{font-size:20px;line-height:1.25;margin-bottom:12px}
 .empty{color:var(--dim);display:grid;place-content:center;text-align:center;padding:0 20px}
 .tip{position:absolute;top:0;pointer-events:none;background:var(--ink);color:var(--bg);border-radius:8px;padding:5px 10px;font-size:14px;white-space:nowrap}
 .prog{display:grid;grid-template-columns:minmax(0,1fr) 64px 84px;gap:0 12px;padding:11px 0;border-top:1px solid var(--line);align-items:baseline}
-.prog span+span,.prog b~span{text-align:right}.prog b{font-weight:500;overflow-wrap:anywhere}.prog:first-child{border:0;color:var(--dim)}.prog.rest{display:block;padding-top:22px;color:var(--dim)}.prog .off{grid-column:2/4;color:var(--dim)}
+.prog span+span,.prog b~span{text-align:right}.prog b{font-weight:500;overflow-wrap:anywhere}.prog.head{border:0;padding:0;align-items:center;color:var(--dim)}.head button{padding:0;text-align:right;white-space:nowrap}.head button:hover{color:var(--ink)}.head [aria-pressed=true]{color:var(--ink);font-weight:600}.head [aria-pressed=true]::after{content:"▼";font-size:.62em;margin-left:4px;vertical-align:.15em}.prog.rest{display:block;padding-top:22px;color:var(--dim)}.prog .off{grid-column:2/4;color:var(--dim)}
 .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:18px 24px}
 .facts dt{color:var(--dim)}.facts dd{font-size:20px;font-weight:600}
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:48px}
@@ -124,7 +124,7 @@ const api=async(path,body)=>{const c=new AbortController(),t=setTimeout(()=>c.ab
 const said=e=>e.code?e.message:'Нет связи с сервером. Попробуйте ещё раз.';
 
 // ---- данные. H: строки [время, цп, память, диск, загрузка, отдача]
-let S=null,H=[],view=mem.get('view'),pick='cpu',timer=0,hello=null;
+let S=null,H=[],view=mem.get('view'),sort=mem.get('sort')==='cpu'?'cpu':'ram',pick='cpu',timer=0,hello=null;
 const VIEWS={calm:'Сводка',gauges:'Приборы',day:'Сутки'};if(!VIEWS[view])view='calm';
 const M={cpu:['Процессор',r=>r[1]],ram:['Память',r=>r[2]],disk:['Диск',r=>r[3]],net:['Сеть',r=>r[4]+r[5]]};
 const now=k=>k==='net'?S.down+S.up:S[k],val=(k,n)=>k==='net'?rate(n)+' Мбит/с':f(n)+'%';
@@ -145,7 +145,8 @@ const V={state:()=>(trouble()||['Сервер в порядке'])[0],lead,cpu:(
   return (pick==='net'?`Сеть сейчас, Мбит/с: загрузка ${rate(S.down)}, отдача ${rate(S.up)}.`:pick==='cpu'?'Процессор сейчас.':`${M[pick][0]} сейчас: ${V[pick+'d']()}.`)+(r.length>2&&pick!=='disk'?` Максимум за сутки ${val(pick,g(m))} в ${hm(m[0])}.`:'')}};
 const v=k=>`<span data-v="${k}"></span>`;
 // ---- виды
-const progs='<h2>Программы</h2><div data-progs></div>',facts=a=>`<dl class="facts">${a.map(([t,k])=>`<div><dt>${t}</dt><dd>${v(k)}</dd></div>`).join('')}</dl>`;
+// Заголовок отдельно от строк: строки перерисовываются каждые 2 секунды, и нажатие могло бы потеряться
+const progs='<h2>Программы</h2><div class="prog head"><span>Название</span><button data-sort="cpu" title="Сначала те, кто больше грузит процессор">ЦП</button><button data-sort="ram" title="Сначала те, кто занимает больше памяти">Память</button></div><div data-progs></div>',facts=a=>`<dl class="facts">${a.map(([t,k])=>`<div><dt>${t}</dt><dd>${v(k)}</dd></div>`).join('')}</dl>`;
 const NET=[['Загрузка','down'],['Отдача','up'],['Работает','uptime'],['Средняя нагрузка','load']];
 const ch=h=>`<div class="chart" data-h="${h}"></div>`;
 const dial=(k,t,d,big)=>`<div class="dial ${big?'big':''}"><svg viewBox="0 0 200 200" aria-hidden="true" data-dial="${k}">${Array.from({length:55},(_,i)=>{const a=(135+i*5)*Math.PI/180,r=i%9?82:78,p=(q,g)=>(100+q*g(a)).toFixed(1);return `<line ${i>=44?'class="z"':''} x1="${p(r,Math.cos)}" y1="${p(r,Math.sin)}" x2="${p(94,Math.cos)}" y2="${p(94,Math.sin)}"/>`}).join('')}</svg><div class="in"><strong>${v(k)}</strong><span>${t}</span></div><p>${v(d)}</p></div>`;
@@ -171,12 +172,16 @@ const draw=el=>{const W=el.clientWidth,h=+el.dataset.h;if(!W||!S)return;const fu
  el.onpointermove=el.onpointerdown=e=>{const t=t0+(e.clientX-el.getBoundingClientRect().left-L)/pw*86400,p=r.reduce((a,b)=>Math.abs(b[0]-t)<Math.abs(a[0]-t)?b:a),x=X(p[0]);
   c.removeAttribute('hidden');c.setAttribute('x1',x);c.setAttribute('x2',x);tip.hidden=false;tip.textContent=hm(p[0])+'  '+(pc?f(g(p))+'%':`загрузка ${rate(p[4])}, отдача ${rate(p[5])} Мбит/с`);tip.style.left=Math.max(0,Math.min(W-tip.offsetWidth,x-tip.offsetWidth/2))+'px'};
  el.onpointerleave=()=>{c.setAttribute('hidden','');tip.hidden=true}};
+// Программы из main.sh всегда выше остальных, внутри каждой части порядок по выбранному столбцу, остановленные внизу
+const order=()=>{const c=p=>p[2]===null?-1:Math.round((p[1]||0)*10),m=p=>p[2]??-1,by=sort==='cpu'?(a,b)=>c(b)-c(a)||m(b)-m(a):(a,b)=>m(b)-m(a),a=[...S.programs].sort(by);
+ return [...a.filter(p=>p[3]),...a.filter(p=>!p[3]).filter((p,i)=>i<5||p[1]>=1)]};
 const paint=()=>{if(!S)return;$('#host').textContent=S.host;$('#os').textContent=S.os+', '+hm(S.time);
  for(const e of $$('[data-v]')){const t=V[e.dataset.v]();if(e.textContent!==t)e.textContent=t}
  for(const e of $$('[data-w]')){const n=S[e.dataset.w];e.style.width=n+'%';e.parentNode.classList.toggle('hot',n>=90)}
  for(const e of $$('[data-dial]')){const n=Math.round(S[e.dataset.dial]/100*54);[...e.children].forEach((l,i)=>{l.classList.toggle('on',i<=n);l.classList.toggle('end',i===n)})}
  for(const e of $$('[data-pick]'))e.setAttribute('aria-pressed',e.dataset.pick===pick);
- for(const e of $$('[data-progs]'))e.innerHTML='<div class="prog"><span>Название</span><span>ЦП</span><span>Память</span></div>'+S.programs.map((p,i,a)=>(i&&a[i-1][3]&&!p[3]?'<div class="prog rest">Остальное в системе</div>':'')+`<div class="prog"><b>${esc(p[0])}</b>${p[2]===null?'<span class="off">не запущена</span>':`<span>${p[1]===null?'…':f(p[1],1)+'%'}</span><span>${size(p[2])}</span>`}</div>`).join('');
+ for(const e of $$('[data-sort]'))e.setAttribute('aria-pressed',e.dataset.sort===sort);
+ for(const e of $$('[data-progs]'))e.innerHTML=order().map((p,i,a)=>(i&&a[i-1][3]&&!p[3]?'<div class="prog rest">Остальное в системе</div>':'')+`<div class="prog"><b>${esc(p[0])}</b>${p[2]===null?'<span class="off">не запущена</span>':`<span>${p[1]===null?'…':f(p[1],1)+'%'}</span><span>${size(p[2])}</span>`}</div>`).join('');
  $$('.chart').forEach(draw)};
 const ro=new ResizeObserver(()=>$$('.chart').forEach(draw));
 const render=()=>{document.body.className=view;ro.disconnect();$('#app').innerHTML=T[view]();$('#seg').innerHTML=Object.keys(VIEWS).map(k=>`<button data-view="${k}" aria-pressed="${k===view}">${VIEWS[k]}</button>`).join('');paint();$$('.chart').forEach(e=>ro.observe(e))};
@@ -221,6 +226,6 @@ $('#add').onclick=safe(async()=>{K=await api('keys');const c=await navigator.cre
  await api('key/add',{id:c.id,client:b64(r.clientDataJSON),auth:b64(r.getAuthenticatorData()),key:b64(r.getPublicKey()),alg:r.getPublicKeyAlgorithm(),name:device()});keep(c);await settings()});
 $('#exit').onclick=safe(async()=>{await api('logout',{});boot(false)});
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
- if(d.view){view=d.view;mem.set('view',view);render()}else if(d.pick){pick=d.pick;paint()}else if(d.del)safe(async()=>{await api('key/del',{id:d.del});await settings()})()});
+ if(d.view){view=d.view;mem.set('view',view);render()}else if(d.sort){sort=d.sort;mem.set('sort',sort);paint()}else if(d.pick){pick=d.pick;paint()}else if(d.del)safe(async()=>{await api('key/del',{id:d.del});await settings()})()});
 boot();
 }</script></body></html>

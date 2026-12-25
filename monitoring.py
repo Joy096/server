@@ -193,7 +193,7 @@ class Monitor:
             rows.sort(key=lambda r: (-(r[2] or 0), r[0]))
             other = [r for r in rows if not r[3]]
             top = [r for r in rows if r[3]] + other[:5]
-            top += [r for r in sorted(other, key=lambda r: -(r[1] or 0))[:3] if (r[1] or 0) >= 1 and r not in top]
+            top += [r for r in sorted(other, key=lambda r: -(r[1] or 0))[:5] if r not in top]
             self.procs = now, cur, top
             return top
 
