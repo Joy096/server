@@ -3719,7 +3719,7 @@ move_wait() {
 }
 
 move_items() {
-    local m="$STATE_DIR/move_${ACTIVE_SERVER_ID:?}" out rc
+    local m="$STATE_DIR/move_${ACTIVE_SERVER_ID:?}" out rc list mode
     sleep 2
     bds_send "kick \"$1\" Переносим твои вещи. Зайди снова через минуту"
     acquire_lock 1800 || return 1
@@ -3736,7 +3736,10 @@ move_items() {
     move_allowlist
     if [ $rc -eq 0 ] && ! start_and_check; then
         rc=1; out="❌ Сервер не запустился после переноса, мир возвращён из копии. Вещи не перенесены."
+        # В копии белый список ещё временный («только владелец»): оставляем настоящий
+        list=$(cat "$DEFAULT_INSTALL_DIR/allowlist.json"); mode=$(get_property allow-list "$DEFAULT_INSTALL_DIR/server.properties" false)
         restore_from_archive "$LAST_BACKUP_FILE"
+        echo "$list" > "$DEFAULT_INSTALL_DIR/allowlist.json"; panel_allow add "$1"; panel_allow_mode "$mode"
     elif [ $rc -ne 0 ]; then start_server; fi
     mkdir -p "$m"; echo "$1" > "$m/nick"
     if [ $rc -eq 0 ]; then echo done > "$m/state"; msg "✅ Вещи игрока '$1' перенесены."
