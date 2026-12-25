@@ -186,16 +186,21 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!timer&&!
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,''),un=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt());
 const canKey=()=>!!(hello&&hello.domain&&location.protocol==='https:'&&location.hostname===hello.domain&&window.PublicKeyCredential);
 const form=byKey=>{$('#byfinger').hidden=!byKey;$('#bypass').hidden=byKey;if(!byKey)$('#user').focus()};
-const boot=async()=>{run++;clearTimeout(timer);timer=0;S=null;$('#panel').hidden=true;document.body.className='';if($('#set').open)$('#set').close();
+const boot=async(auto=true)=>{run++;clearTimeout(timer);timer=0;S=null;$('#panel').hidden=true;document.body.className='';if($('#set').open)$('#set').close();
  try{hello=await api('hello')}catch{$('#login').hidden=false;$('#lerr').textContent='Нет связи с сервером. Пробую снова.';setTimeout(boot,5000);return}
- $('#lerr').textContent='';if(hello.logged)return start();$('#login').hidden=false;form(hello.keys&&canKey())};
+ $('#lerr').textContent='';if(hello.logged)return start();$('#login').hidden=false;form(hello.keys&&canKey());if(auto&&hello.keys&&canKey())ask()};
+// Окно отпечатка само при открытии. Браузер показывает его только на активной вкладке, поэтому ждём её
+const ask=()=>{if(document.hidden||!document.hasFocus())return addEventListener('focus',ask,{once:true});if(!$('#login').hidden&&!$('#byfinger').hidden)$('#finger').click()};
+// Каким ключом вошли на этом устройстве: в следующий раз просим сразу его, без выбора
+const keep=c=>mem.set('key',c.authenticatorAttachment==='platform'?c.id:'');
 $('#topass').onclick=()=>form(false);
 $('#bypass').onsubmit=async e=>{e.preventDefault();const b=$('.main',e.target);b.disabled=true;$('#lerr').textContent='';
  try{await api('login',{user:$('#user').value,pass:$('#pass').value});$('#pass').value='';hello=await api('hello');start()}catch(x){$('#lerr').textContent=said(x)}b.disabled=false};
 $('#finger').onclick=async()=>{const b=$('#finger');b.disabled=true;$('#lerr').textContent='';
- try{hello=await api('hello');const c=await navigator.credentials.get({publicKey:{challenge:un(hello.challenge),rpId:hello.domain,userVerification:'required',timeout:6e4}}),r=c.response;
-  await api('key/login',{id:c.id,client:b64(r.clientDataJSON),auth:b64(r.authenticatorData),sig:b64(r.signature)});start()}
- catch(x){$('#lerr').textContent=x.name==='NotAllowedError'?'Вход отменён. Нажмите ещё раз или войдите по паролю.':said(x)}b.disabled=false};
+ try{hello=await api('hello');const c=await navigator.credentials.get({publicKey:{challenge:un(hello.challenge),rpId:hello.domain,userVerification:'required',timeout:6e4,hints:['client-device'],
+   allowCredentials:mem.get('key')?[{type:'public-key',id:un(mem.get('key')),transports:['internal']}]:[]}}),r=c.response;
+  await api('key/login',{id:c.id,client:b64(r.clientDataJSON),auth:b64(r.authenticatorData),sig:b64(r.signature)});keep(c);start()}
+ catch(x){if(x.name==='NotAllowedError'||x.code)mem.set('key','');$('#lerr').textContent=x.name==='NotAllowedError'?'Вход отменён. Нажмите ещё раз или войдите по паролю.':said(x)}b.disabled=false};
 // ---- настройки
 const device=()=>{const u=navigator.userAgent;return (/iPhone|iPad/.test(u)?'iPhone или iPad':/Android/.test(u)?'Android':/Windows/.test(u)?'Windows':/CrOS/.test(u)?'Chromebook':/Mac/.test(u)?'Mac':'Компьютер')};
 let K=null;
@@ -207,8 +212,8 @@ const safe=fn=>async()=>{try{await fn()}catch(x){if(x.code===401)return boot();$
 $('#gear').onclick=safe(settings);$('#close').onclick=()=>$('#set').close();
 $('#add').onclick=safe(async()=>{K=await api('keys');const c=await navigator.credentials.create({publicKey:{challenge:un(K.challenge),rp:{id:hello.domain,name:'Состояние сервера'},user:{id:un(K.uid),name:K.user,displayName:K.user},
   pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{residentKey:'required',requireResidentKey:true,userVerification:'required'},attestation:'none',timeout:6e4,excludeCredentials:K.keys.map(k=>({type:'public-key',id:un(k.id)}))}}),r=c.response;
- await api('key/add',{id:c.id,client:b64(r.clientDataJSON),auth:b64(r.getAuthenticatorData()),key:b64(r.getPublicKey()),alg:r.getPublicKeyAlgorithm(),name:device()});await settings()});
-$('#exit').onclick=safe(async()=>{await api('logout',{});boot()});
+ await api('key/add',{id:c.id,client:b64(r.clientDataJSON),auth:b64(r.getAuthenticatorData()),key:b64(r.getPublicKey()),alg:r.getPublicKeyAlgorithm(),name:device()});keep(c);await settings()});
+$('#exit').onclick=safe(async()=>{await api('logout',{});boot(false)});
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
  if(d.view){view=d.view;mem.set('view',view);render()}else if(d.pick){pick=d.pick;paint()}else if(d.del)safe(async()=>{await api('key/del',{id:d.del});await settings()})()});
 boot();
