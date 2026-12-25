@@ -37,7 +37,7 @@ h2{font-size:20px;line-height:1.25;margin-bottom:12px}
 .empty{color:var(--dim);display:grid;place-content:center;text-align:center;padding:0 20px}
 .tip{position:absolute;top:0;pointer-events:none;background:var(--ink);color:var(--bg);border-radius:8px;padding:5px 10px;font-size:14px;white-space:nowrap}
 .prog{display:grid;grid-template-columns:minmax(0,1fr) 64px 84px;gap:0 12px;padding:11px 0;border-top:1px solid var(--line);align-items:baseline}
-.prog span+span,.prog b~span{text-align:right}.prog b{font-weight:500;overflow-wrap:anywhere}.prog:first-child{border:0;color:var(--dim)}
+.prog span+span,.prog b~span{text-align:right}.prog b{font-weight:500;overflow-wrap:anywhere}.prog:first-child{border:0;color:var(--dim)}.prog.rest{display:block;padding-top:22px;color:var(--dim)}.prog .off{grid-column:2/4;color:var(--dim)}
 .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:18px 24px}
 .facts dt{color:var(--dim)}.facts dd{font-size:20px;font-weight:600}
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:48px}
@@ -170,7 +170,7 @@ const paint=()=>{if(!S)return;$('#host').textContent=S.host;$('#os').textContent
  for(const e of $$('[data-w]')){const n=S[e.dataset.w];e.style.width=n+'%';e.parentNode.classList.toggle('hot',n>=90)}
  for(const e of $$('[data-dial]')){const n=Math.round(S[e.dataset.dial]/100*54);[...e.children].forEach((l,i)=>{l.classList.toggle('on',i<=n);l.classList.toggle('end',i===n)})}
  for(const e of $$('[data-pick]'))e.setAttribute('aria-pressed',e.dataset.pick===pick);
- for(const e of $$('[data-progs]'))e.innerHTML='<div class="prog"><span>Название</span><span>ЦП</span><span>Память</span></div>'+S.programs.map(p=>`<div class="prog"><b>${esc(p[0])}</b><span>${p[1]===null?'…':f(p[1],1)+'%'}</span><span>${size(p[2])}</span></div>`).join('');
+ for(const e of $$('[data-progs]'))e.innerHTML='<div class="prog"><span>Название</span><span>ЦП</span><span>Память</span></div>'+S.programs.map((p,i,a)=>(i&&a[i-1][3]&&!p[3]?'<div class="prog rest">Остальное в системе</div>':'')+`<div class="prog"><b>${esc(p[0])}</b>${p[2]===null?'<span class="off">не запущена</span>':`<span>${p[1]===null?'…':f(p[1],1)+'%'}</span><span>${size(p[2])}</span>`}</div>`).join('');
  $$('.chart').forEach(draw)};
 const ro=new ResizeObserver(()=>$$('.chart').forEach(draw));
 const render=()=>{document.body.className=view;ro.disconnect();$('#app').innerHTML=T[view]();$('#seg').innerHTML=Object.keys(VIEWS).map(k=>`<button data-view="${k}" aria-pressed="${k===view}">${VIEWS[k]}</button>`).join('');paint();$$('.chart').forEach(e=>ro.observe(e))};

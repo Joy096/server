@@ -4,7 +4,7 @@
 Ставится и настраивается скриптом monitoring.sh. Работает от отдельного пользователя без прав,
 ничего на сервере не меняет. Нужен только стандартный Python (подпись отпечатка проверяет openssl).
 """
-import base64, gzip, hashlib, hmac, http.cookies, json, os, re, secrets, signal, socket, ssl, subprocess, sys, tempfile, threading, time
+import base64, glob, gzip, hashlib, hmac, http.cookies, json, os, re, secrets, signal, socket, ssl, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = os.environ.get("MONITORING_CONF", "/etc/monitoring")
@@ -39,6 +39,29 @@ def b64(data):
 
 def unb64(text):
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+# --- Программы из общего меню main.sh: на странице они всегда первые ---
+# Название, какие службы к ней относятся, по каким файлам видно, что она установлена.
+# Новая программа в main.sh со своей службой: добавить строку сюда.
+UNITS = "/etc/systemd/system/"
+LAMPA_SITE = "/etc/nginx/sites-enabled/lampa"
+APPS = [(name, re.compile(units), [x if x.startswith("/") else UNITS + x + ".service" for x in marks]) for name, units, *marks in (
+    ("Web сервер", "server-monitoring", "server-monitoring"),
+    ("Oracle: поиск сервера", "oracle-arm-retry", "oracle-arm-retry"),
+    ("Keepalive", "keepalive", "keepalive"),
+    ("TorrServer", "torrserver.*", "torrserver"),
+    ("qBittorrent", "qbittorrent.*", "qbittorrent"),
+    ("Jackett", "jackett.*", "jackett"),
+    ("Lampa (с nginx)", "lampa.*", LAMPA_SITE),
+    ("3X-UI", "x-ui", "x-ui"),
+    ("Hysteria 2", "hysteria-server", "hysteria-server"),
+    ("RustDesk", "rustdesk.*", "rustdesk-hbbs"),
+    ("AdGuard Home", "(?i:adguard-?home)", "snap.adguard-home.adguard-home", "AdGuardHome"),
+    ("Minecraft", "bds|bds_.*|minecraft-.*", "minecraft-panel", "bds", "bds_*"),
+)]
+# Контейнеры Docker узнаются по команде запуска: имя контейнера без прав root не прочитать
+CONTAINERS = (("FlareSolverr", "flaresolverr.py"), ("Byparr", "/app/.venv/bin/python main.py"), ("Outline VPN", "outline-ss-server"), ("Outline VPN", "app/main.js"))
 
 
 # --- Состояние сервера ---
@@ -77,6 +100,7 @@ class Monitor:
         self.history = [p for p in load(self.file, []) if isinstance(p, list) and len(p) == 6 and now - DAY - 600 < p[0] <= now]
         self.host, self.os, self.cores_n = socket.gethostname(), os_name(), os.cpu_count() or 1
         self.seen, self.now, self.sums, self.procs = 0, {}, None, (0, {}, [])
+        self.boxes = {}
         self.lock, self.wake = threading.Lock(), threading.Event()
         self.prev = (time.monotonic(), cpu_times(), net_bytes())
         time.sleep(0.3)
@@ -129,13 +153,17 @@ class Monitor:
                 print(f"Замер не удался: {e}", flush=True)
 
     def programs(self):
-        """Кто занимает процессор и память. Процессы одной службы складываются. Считается, только когда страница открыта."""
+        """Кто занимает процессор и память: [название, ЦП, память (None = не запущена), из main.sh ли она].
+
+        Процессы одной программы складываются. Считается, только когда страница открыта."""
         with self.lock:
             at0, old, result = self.procs
             now = time.monotonic()
             if result and now - at0 < 1.8:
                 return result
             tick, page, cur, sums = os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE"), {}, {}
+            lampa = os.path.lexists(LAMPA_SITE)
+            own = {name for name, _, marks in APPS if any(map(glob.glob, marks))}
             for pid in filter(str.isdigit, os.listdir("/proc")):
                 try:
                     stat = read(f"/proc/{pid}/stat")
@@ -149,16 +177,41 @@ class Monitor:
                     continue
                 key, used = (pid, f[19]), int(f[11]) + int(f[12])
                 cur[key] = used
-                name = self.unit(group) or stat[stat.index("(") + 1:stat.rindex(")")]
+                unit = self.unit(group)
+                name = "Lampa (с nginx)" if unit == "nginx" and lampa else next((n for n, units, _ in APPS if unit and units.fullmatch(unit)), unit)
+                if not unit and (box := self.container(group, pid)):
+                    name = box
+                if name != unit:
+                    own.add(name)
+                name = name or stat[stat.index("(") + 1:stat.rindex(")")]
                 s = sums.setdefault(name, [0, 0])
                 s[0] += max(0, used - old.get(key, used))
                 s[1] += mem
             span = max(0.5, now - at0) * tick * self.cores_n / 100
-            rows = [[n, round(min(100, c / span), 1) if old else None, mem] for n, (c, mem) in sums.items()]
-            top = sorted(rows, key=lambda r: -r[2])[:6]
-            top += [r for r in sorted(rows, key=lambda r: -(r[1] or 0))[:3] if (r[1] or 0) >= 1 and r not in top]
+            rows = [[n, round(min(100, c / span), 1) if old else None, mem, n in own] for n, (c, mem) in sums.items()]
+            rows += [[n, None, None, True] for n in own if n not in sums]
+            rows.sort(key=lambda r: (-(r[2] or 0), r[0]))
+            other = [r for r in rows if not r[3]]
+            top = [r for r in rows if r[3]] + other[:5]
+            top += [r for r in sorted(other, key=lambda r: -(r[1] or 0))[:3] if (r[1] or 0) >= 1 and r not in top]
             self.procs = now, cur, top
             return top
+
+    def container(self, group, pid):
+        """Название программы, если процесс работает в её контейнере Docker."""
+        m = re.search(r"docker[-/]([0-9a-f]{64})", group)
+        if not m:
+            return None
+        if m[1] not in self.boxes:
+            try:
+                cmd = read(f"/proc/{pid}/cmdline").replace("\0", " ")
+            except OSError:
+                return None
+            name = next((n for n, mark in CONTAINERS if mark in cmd), None)
+            if not name:
+                return None
+            self.boxes[m[1]] = name
+        return self.boxes[m[1]]
 
     @staticmethod
     def unit(group):
