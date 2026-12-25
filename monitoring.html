@@ -83,6 +83,12 @@ dialog::backdrop{background:#0008}
 .key{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:0 8px;border-top:1px solid var(--line);padding:6px 0}.key span{color:var(--dim)}
 .acts{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-top:18px}.acts button{border:1px solid var(--line)}
 dialog p{margin-bottom:14px}dialog .main{margin-top:14px}
+/* Приборы: шкалы подстраиваются под высоту окна, чтобы ряд «Загрузка... Подкачка» был виден без прокрутки */
+@media(min-width:761px){
+ .dials{width:min(100%,max(600px,40px + (100vh - 240px)*2.76));margin:0 auto 22px}
+ .dial{container-type:inline-size}.dial .in{inset:0 0 auto;aspect-ratio:1}.dial p{margin-top:-14cqw}
+ .dial strong{font-size:15cqw}.dial.big strong{font-size:20.5cqw}.dial .in>span{font-size:max(15px,5.4cqw)}.dial.big .in>span{font-size:max(16px,3.9cqw)}
+}
 @media(max-width:760px){
  .two{grid-template-columns:minmax(0,1fr);gap:32px}.w{padding:16px 16px 36px}
  #top{grid-template-columns:minmax(0,1fr) auto;padding:10px 16px 0}#seg{grid-column:1/-1;grid-row:2}
