@@ -552,6 +552,8 @@ clean() {
 # Второй замок: файрвол nftables. Не зависит от правил маршрутизации: даже если они пропадут, пользователь qbittorrent
 # может выходить только в сам сервер (lo), в туннель VPN и отвечать с портов веб-интерфейса.
 # Имя туннеля: аргумент $1, а если его нет, из файла состояния. Нет имени - закрыто всё.
+# Метка 0x5650: зашифрованные пакеты самого WireGuard. Ядро считает их пакетами того же пользователя, без этой строки
+# замок отрезал бы и VPN. Метку ставит туннель (wg set ... fwmark), обычная программа поставить её не может.
 firewall() {
     local ifc="${1:-$(grep -oP '^VPN_NAME=\K[a-zA-Z0-9_-]+' "/etc/qbittorrent-vpn.state" 2>/dev/null)}"
     nft -f - <<NFTEOF
@@ -565,6 +567,7 @@ table inet qbittorrent_ks {
     chain lock {
         oifname "lo" accept
         ${ifc:+oifname "$ifc" accept}
+        meta mark 0x5650 meta l4proto udp accept
         tcp sport { $PORT } accept
         counter reject with icmpx type admin-prohibited
     }
@@ -595,6 +598,7 @@ U=$(id -u qbittorrent) || exit 1
 TABLE=__TABLE__
 case "$1" in
     up)
+        wg set "$2" fwmark 0x5650
         /usr/local/sbin/qbittorrent-ks.sh fw "$2"
         ip route replace default dev "$2" table "$TABLE" || exit 1
         while ip -4 rule del priority __PROUTE__ 2>/dev/null; do :; done
