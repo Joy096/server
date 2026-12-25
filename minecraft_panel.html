@@ -103,7 +103,7 @@ dialog .b{--r:10px;--btn:#e8eaed;--btnink:#16181b}
 .login{position:absolute;inset:0;display:grid;grid-template-columns:1.25fr 1fr;align-items:center}
 .login .pic{position:relative;inset:auto;height:86%}.login form{display:grid;gap:14px;width:min(380px,100%);margin:0}
 .login h1{font-size:44px;font-weight:800;margin-bottom:8px}.login label{display:grid;gap:6px;color:var(--dim)}.login .b{min-height:56px;font-size:18px;margin-top:6px}
-.sec[hidden]{display:none}#dz{position:sticky;bottom:0;z-index:1}#dz .dirty{position:static}#app.open~#toast,#app.open~#job{left:calc(50% - 270px)}#job:not([hidden])~#toast{top:86px}.sec .row{grid-template-columns:minmax(0,1fr) auto}.sec .row .f{width:210px}.sec .row input[type=range]{width:160px}.sec .log{height:max(260px,calc(100vh - 310px))}.b.sm{min-height:44px;padding:0 16px}.two{display:flex;gap:8px;flex:none;flex-wrap:wrap}
+.sec[hidden]{display:none}#dz{position:sticky;bottom:0;z-index:1}#dz .dirty{position:static}#app.open~#toast,#app.open~#job{left:calc(50% - 270px)}#job:not([hidden])~#toast{top:86px}.sec .row{grid-template-columns:minmax(0,1fr) auto}.sec .row .f{width:210px}.sec .row input[type=range]{width:160px}.sec .log{height:max(260px,calc(100vh - 310px))}.b.sm{min-height:44px;padding:0 16px}.sq{width:44px;padding:0;justify-content:center;transform:none}a.sq .i{transform:none}a.b{text-decoration:none}.mv{display:grid;gap:6px;justify-items:start;max-width:360px;margin-top:18px;padding:16px 18px;border-radius:14px;background:#1d0506e6;line-height:1.4}.mv span{color:var(--dim)}.mv .b{margin-top:6px}.open .mv{display:none}dialog input[type=file]{padding:9px;width:100%;min-width:0}@media(pointer:coarse){.pc{display:none!important}}.two{display:flex;gap:8px;flex:none;flex-wrap:wrap}
 .log i{color:#8f979f}.log u{color:#ff9b8a}.st .ver{font-size:22px}
 #job{position:fixed;z-index:29;left:50%;top:22px;transform:translateX(-50%);margin:0;padding:14px 22px;border-radius:14px;background:#16181b;color:#fff;box-shadow:0 10px 30px #0006;display:flex;gap:12px;align-items:center;max-width:calc(100vw - 32px)}#job[hidden]{display:none}
 .spin{width:18px;height:18px;flex:none;background:#ff8a1f;border-radius:3px;animation:sp 1.2s steps(4) infinite}@keyframes sp{to{transform:rotate(180deg)}}
@@ -251,7 +251,7 @@ const V={
  who(d){return row('Белый список',sw(d.allowOn,'data-mode="1"','Белый список'),d.allowOn?'Войдут только те, у кого включено «Пускать»':'Сейчас войти может любой, кто знает адрес')+
   (d.people.length?d.people.map(p=>`<div class="li ${p.online?'':'off'}">${hd(p.name)}<div><b>${esc(p.name)}</b><span class="dim">${p.online?'в игре':'не в игре'}${p.op?', оператор':''}</span></div><button class="b sm" data-p="${esc(p.name)}">Права</button></div>`).join(''):'<p class="dim" style="padding:14px 0">Пока никого. Добавьте ник: так игрок попадёт в белый список.</p>')+
   `<form id="addp"><input class="f" id="f-nick" aria-label="Ник игрока" placeholder="Ник в Xbox Live" maxlength="32" autocomplete="off" required><button class="b go">Добавить</button></form>`},
- back(d){return`<div class="acts" style="margin:0 0 6px"><button class="b go" data-do="backup"${busy()?' disabled':''}>Создать копию</button></div>`+(d.files.length?d.files.map(f=>{const[a,b]=when(f.file);return`<div class="li"><span class="box">${I('chest')}</span><div><b>${a}, ${b}</b><span class="dim">${Math.max(1,Math.round(f.size/1048576))} МБ</span></div><button class="b sm" data-back="${esc(f.file)}"${busy()?' disabled':''}>Вернуть</button></div>`}).join(''):'<p class="dim" style="padding:14px 0">Копий ещё нет.</p>')+
+ back(d){return`<div class="acts" style="margin:0 0 6px"><button class="b go" data-do="backup"${busy()?' disabled':''}>Создать копию</button><button class="b" data-do="upload"${busy()||st.up?' disabled':''}>Загрузить мир</button></div><p class="dim">Мир с планшета, телефона или ПК встанет на место этого, вместе с вещами владельца.</p>`+(d.files.length?d.files.map(f=>{const[a,b]=when(f.file);return`<div class="li"><span class="box">${I('chest')}</span><div><b>${a}, ${b}</b><span class="dim">${Math.max(1,Math.round(f.size/1048576))} МБ</span></div><span class="two">${/\.zip$/.test(f.file)?`<a class="b sm sq" href="/api/download?id=${st.s.id}&file=${esc(f.file)}" download data-dl="1" aria-label="Скачать копию файлом .mcworld" title="Скачать файлом .mcworld">${I('up')}</a>`:''}<button class="b sm" data-back="${esc(f.file)}"${busy()?' disabled':''}>Вернуть</button></span></div>`}).join(''):'<p class="dim" style="padding:14px 0">Копий ещё нет.</p>')+
   plan('backup',d.backup,'Не делать',FREQ)+row('Копия, когда все вышли',sw(d.empty,'data-empty="1"','Копия, когда все вышли'),'Когда из игры выходит последний игрок')+
   (d.gdrive?row('Где хранить',sel('store','Где хранить',[['local','На сервере'],['both','И на Google Диске']],st.store||d.storage||'both')):'')+
   `<p class="dim" style="margin-top:12px">Хранятся: ${esc(d.policy)}.${d.all?' Есть и общее расписание для всех миров, оно настроено в меню скрипта.':''}</p>`},
@@ -260,6 +260,10 @@ const V={
  con(d){return`<div class="log" id="log" tabindex="0" aria-label="Журнал сервера">${logs(d)}</div><form id="cmd"><input class="f" id="f-cmd" aria-label="Команда" placeholder="Команда, например list" autocomplete="off" maxlength="400" required><button class="b go"${on()?'':' disabled'}>Отправить</button></form>
   <div class="sub" style="margin:12px 0 0">${['list','time set day','weather clear','say Обед!'].map(c=>`<button data-c="${c}"${on()?'':' disabled'}>${c}</button>`).join('')}</div>`}};
 const logs=d=>{const t=[...d.trim().split('\n').filter(Boolean),...st.said].slice(-220);return t.length?t.map(l=>{const m=l.match(/^\[\S+ (\d\d:\d\d:\d\d)\S* (\w+)\] ?(.*)/);return m?`<i>${m[1]}</i> ${m[2]=='ERROR'?'<u>'+esc(m[3])+'</u>':esc(m[3])}`:esc(l)}).join('<br>'):on()?'Пока пусто. Записи появятся, когда сервер что-нибудь сообщит.':'Сервер остановлен.'};
+
+/* перенос вещей с планшета: ждём первого входа владельца мира */
+const move=w=>{if(!w.move)return'';const n=esc(w.nick),[b,x,y]={wait:[`Ждём ${n}`,on()?'Пусть зайдёт на сервер. Его отключит, вещи перенесутся сами, и через минуту можно зайти снова. Остальные пока войти не смогут.':'Запустите сервер, чтобы он смог зайти.','Отменить'],run:[`Переносим вещи ${n}`,'Это займёт около минуты.'],done:[`Вещи ${n} на месте`,'Можно заходить и играть дальше.','Понятно'],fail:['Вещи не перенеслись',esc(w.why)+' Загрузите мир ещё раз.','Понятно']}[w.move]||[];
+ return b?`<div class="mv" role="status"><b>${b}</b><span>${x}</span>${y?`<button class="b sm" data-do="moveoff">${y}</button>`:''}</div>`:''};
 
 /* ---------- отрисовка: меняется только то, что изменилось ---------- */
 const put=(e,h)=>{if(e._h!==h){e._h=h;e.innerHTML=h;return true}};
@@ -273,7 +277,7 @@ function draw(){
  scene();if(mode!='main')return;
  const o=names(),kn=st.s.players?.known,dis=busy()?' disabled':'';
  put($('.hi'),`<div class="wn"><h1>${esc(w.name)}</h1><button class="x" data-m="1" aria-expanded="${st.menu}" aria-label="Выбрать мир" title="Выбрать мир">${I('down')}</button>${st.menu?`<div class="wm">${st.s.worlds.map(x=>`<button data-w="${x.id}"><span class="dot ${x.on?'on':''}"></span><span><b>${esc(x.name)}</b><span class="dim">${x.on?'работает':'остановлен'}</span></span></button>`).join('')}<button data-w="+">${I('plus')}<b>Создать новый мир</b></button><button data-w="-">${I('exit')}<b>Выйти (${esc(st.s.user)})</b></button></div>`:''}</div>
- <p>${st.off?'Нет связи с сервером':on()?(kn?`Сервер работает, в игре: ${o.length} из ${esc(w.max)}`:'Сервер работает'):'Сервер остановлен'}</p><button class="adr" data-cp="1" title="Скопировать адрес">${esc(location.hostname)} : ${esc(w.port)}${I('copy')}</button><div class="acts"><button class="b ${on()?'bad':'go'}" data-do="power"${dis}>${I('pow')}${on()?'Остановить':'Запустить'}</button><button class="b" data-do="restart"${on()?dis:' disabled'}>${I('re')}Перезапуск</button></div>`);
+ <p>${st.off?'Нет связи с сервером':on()?(kn?`Сервер работает, в игре: ${o.length} из ${esc(w.max)}`:'Сервер работает'):'Сервер остановлен'}</p><button class="adr" data-cp="1" title="Скопировать адрес">${esc(location.hostname)} : ${esc(w.port)}${I('copy')}</button><div class="acts"><button class="b ${on()?'bad':'go'}" data-do="power"${dis}>${I('pow')}${on()?'Остановить':'Запустить'}</button><button class="b" data-do="restart"${on()?dis:' disabled'}>${I('re')}Перезапуск</button></div>${move(w)}`);
  const y=st.s.sys;put($('.st'),[['процессор',y.cpu],['память',y.ram],['диск',y.disk]].map(([l,n])=>`<div><b>${n}%</b><span class="dim">${l}</span><div class="bar"><i style="width:${n}%"></i></div></div>`).join('')+`<div><b class="ver">${esc((w.version||'?').split('.').slice(0,3).join('.'))}</b><span class="dim">версия игры</span></div>`);
  put($('.dock'),NAV.map(([k,l,i])=>`<button data-t="${k}"${st.tab==k?' aria-current="page"':''}>${I(i)}<span>${l}</span></button>`).join(''));
  const s=$('.sec');s.hidden=h;if(h){s._h='';s.innerHTML='';return}
@@ -294,8 +298,8 @@ async function poll(){clearTimeout(timer);if(polling)return;polling=true;
  catch{}polling=false;draw();timer=setTimeout(poll,busy()?1500:st.tab=='con'?3000:5000)}
 async function loadTab(soft){const t=st.tab,id=st.s?.id;if(!NEED[t]||!id)return;if(!soft){st.data[t]=null;st.err[t]='';draw()}
  try{const d=await api(NEED[t]+'?id='+id);if(st.s?.id!=id)return;st.data[t]=d;st.err[t]=''}catch(e){if(!soft&&e.message){st.data[t]=null;st.err[t]=e.message}}if(st.tab==t)draw()}
-const JOB={start:['Запускаю сервер','Сервер запущен','Можно заходить в игру'],stop:['Останавливаю, мир сохраняется','Сервер остановлен','Мир сохранён'],restart:['Перезапускаю сервер','Сервер перезапущен','Мир сохранён'],backup:['Создаю копию мира','Копия готова','Игру не прерывали'],restore:['Возвращаю мир из копии','Мир восстановлен','Прежний мир хранится на сервере ещё неделю'],update:['Обновляю игру, это займёт пару минут','Обновление установлено',''],create:['Создаю мир: скачиваю игру, это займёт пару минут','Новый мир готов','Добавьте игроков в белый список, иначе он никого не пустит']};
-function job(j,first){const e=$('#job');if(!j){e.hidden=true;return}
+const JOB={start:['Запускаю сервер','Сервер запущен','Можно заходить в игру'],stop:['Останавливаю, мир сохраняется','Сервер остановлен','Мир сохранён'],restart:['Перезапускаю сервер','Сервер перезапущен','Мир сохранён'],backup:['Создаю копию мира','Копия готова','Игру не прерывали'],restore:['Возвращаю мир из копии','Мир восстановлен','Прежний мир хранится на сервере ещё неделю'],update:['Обновляю игру, это займёт пару минут','Обновление установлено',''],import:['Переношу мир, это займёт пару минут','Мир перенесён','Прежний мир хранится в копиях'],create:['Создаю мир: скачиваю игру, это займёт пару минут','Новый мир готов','Добавьте игроков в белый список, иначе он никого не пустит']};
+function job(j,first){const e=$('#job');if(st.up)return;if(!j){e.hidden=true;return}
  e.hidden=!j.running;if(j.running){st.job=j.n;put(e,`<span class="spin"></span>${JOB[j.act][0]}…`);return}
  if(first||st.done==j.n){st.done=j.n;return}st.done=j.n;st.check=null;
  if(j.ok){const t=JOB[j.act];toast(j.latest?'Обновлений нет':t[1],j.latest?'Стоит последняя версия':t[2]);if(j.act=='create')newest()}else ask('Не получилось',j.msg,'Понятно',null,j.log);
@@ -314,9 +318,20 @@ const stored=()=>$('#store')?.value||(st.data.back?.gdrive?st.store||st.data.bac
 async function save(re){if([...document.querySelectorAll('.sec input[data-k]')].some(i=>!i.reportValidity()))return;
  const e=Object.entries(st.edit).flat();if(!e.length)return;if(!await quick(re?null:['Настройки сохранены',on()?'Подействуют после перезапуска':''],'set',...e))return;
  for(const p of st.data.set||[])if(p.key in st.edit)p.value=String(st.edit[p.key]);st.edit={};draw();if(re)run('restart')}
+/* папка мира → архив tar: файлы не читаются в память */
+function tar(files){const parts=[],enc=new TextEncoder(),add=(name,size,type)=>{const h=new Uint8Array(512),w=(o,x)=>h.set(typeof x=='string'?enc.encode(x):x,o);w(0,name.slice(0,100));w(100,'0000644\0');w(108,'0000000\0');w(116,'0000000\0');w(124,size.toString(8).padStart(11,'0')+'\0');w(136,'00000000000\0');w(148,'        ');w(156,type);w(257,'ustar  \0');w(148,h.reduce((a,b)=>a+b,0).toString(8).padStart(6,'0')+'\0 ');parts.push(h)},pad=n=>parts.push(new Uint8Array((512-n%512)%512));
+ for(const f of files){const n=enc.encode(f.webkitRelativePath||f.name);if(n.length>100){add(enc.encode('././@LongLink'),n.length+1,'L');parts.push(n,new Uint8Array(1));pad(n.length+1)}add(n,f.size,'0');parts.push(f);pad(f.size)}
+ parts.push(new Uint8Array(1024));return new Blob(parts)}
+const send=(blob,step)=>new Promise((ok,no)=>{const x=new XMLHttpRequest();x.open('POST','/api/upload');x.setRequestHeader('X-Panel','1');x.upload.onprogress=e=>step(Math.floor(100*e.loaded/e.total));x.onerror=()=>no(Error('Связь прервалась. Попробуйте ещё раз.'));x.onload=()=>{let d={};try{d=JSON.parse(x.responseText)}catch{}x.status==200?ok():no(Error(d.error||'Сервер не принял файл'))};x.send(blob)});
+async function upload(){const f=[...$('#u-file').files],dir=[...$('#u-dir').files],nick=$('#u-nick').value.trim(),e=$('#job');if(!f.length&&!dir.length)return toast('Файл не выбран','',1);
+ if(!f.length&&!dir.some(x=>/(^|\/)level\.dat$/.test(x.webkitRelativePath)))return toast('Это не папка мира.','В ней должен лежать файл level.dat',1);
+ const show=n=>{e.hidden=false;put(e,`<span class="spin"></span>${n<100?`Загружаю мир: ${n}%. Не закрывайте страницу`:'Проверяю файл…'}`)};st.up=true;show(0);draw();
+ try{await send(f[0]||tar(dir),show);st.up=false;await run('import',nick)}catch(x){st.up=false;e.hidden=true;toast('Не получилось.',x.message,1)}draw()}
 const DO={power(){on()?names().length?ask('Остановить сервер?',inside()+'Мир сохранится.','Остановить',()=>run('stop')):run('stop'):run('start')},
  restart(){ask('Перезапустить сервер?',inside()+'Мир сохранится, это займёт около 20 секунд.','Перезапустить',()=>run('restart'))},
- backup(){run('backup',stored())},save(){save()},saveRe(){names().length?ask('Сохранить и перезапустить?',inside()+'Мир сохранится.','Перезапустить',()=>save(1)):save(1)},again(){loadTab()},
+ backup(){run('backup',stored())},
+ upload(){form('Загрузить мир',`<label>Файл мира (.mcworld)<input class="f" type="file" id="u-file"></label><label class="pc">Или папка мира целиком, если игра не даёт экспорт<input class="f" type="file" id="u-dir" webkitdirectory></label><label>Чей это мир: ник Xbox Live<input class="f" id="u-nick" maxlength="32" autocomplete="off" list="u-who"></label><datalist id="u-who">${(st.s.players?.people||[]).map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><p>По нику сервер перенесёт вещи, уровень и место в мире. Без ника перенесётся только мир.</p><p>${inside()}Мир «${esc(W().name)}» заменится, но останется в копиях.</p>`,'Перенести',upload)},
+ moveoff(){const go=()=>quick(null,'moveoff').then(()=>{delete W().move;draw();polling=false;poll()});W().move=='wait'?ask('Не ждать игрока?','Мир останется, но вещи владельца не перенесутся. Чтобы вернуться к этому, загрузите мир ещё раз.','Не ждать',go):go()},save(){save()},saveRe(){names().length?ask('Сохранить и перезапустить?',inside()+'Мир сохранится.','Перезапустить',()=>save(1)):save(1)},again(){loadTab()},
  async check(){st.check=1;draw();try{st.check=await api('check?id='+st.s.id)}catch(e){st.check=null;toast('Не получилось.',e.message,1)}draw()},
  update(){ask('Обновить игру?',inside()+'Сервер сделает копию мира, поставит новую версию и запустится снова.','Обновить',()=>run('update'))}};
 function person(n){const p=st.data.who.people.find(p=>p.name==n);if(!p)return;const d=$('#dlg');d._fn=null;d._p=n;
@@ -331,6 +346,7 @@ function copy(t){const ok=()=>toast('Адрес скопирован',t),old=()=
 /* ---------- события ---------- */
 const edit=(k,v)=>{const p=st.data.set.find(p=>p.key==k);if(String(v)==p.value)delete st.edit[k];else st.edit[k]=String(v);$('#dz').innerHTML=dz()};
 document.addEventListener('click',async e=>{if(st.menu&&!e.target.closest('.wn')){st.menu=false;draw()}
+ if(e.target.closest('[data-dl]'))toast('Готовлю файл.','Скачивание начнётся через несколько секунд');
  const b=e.target.closest('button');if(!b||b.disabled)return;const d=b.dataset,D=$('#dlg'),v=b.className=='sw'&&b.getAttribute('aria-checked')!='true',flip=()=>b.setAttribute('aria-checked',v);
  if(b.closest('dialog')){
   if(d.x)D.close();else if(d.y){const f=D._fn;D.close();f?.()}
@@ -362,7 +378,7 @@ document.addEventListener('submit',async e=>{e.preventDefault();const f=e.target
  else if(f.id=='cmd'){const i=$('#f-cmd'),c=i.value.trim();if(!c)return;i.value='';command(c)}});
 addEventListener('keydown',e=>{if(e.key!='Escape'||$('#dlg').open)return;if(st.menu)st.menu=false;else if(st.tab!='home')st.tab='home';else return;draw()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
-addEventListener('beforeunload',e=>{if(Object.keys(st.edit).length)e.preventDefault()});
+addEventListener('beforeunload',e=>{if(st.up||Object.keys(st.edit).length)e.preventDefault()});
 draw();poll();
 }
 </script>

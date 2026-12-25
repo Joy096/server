@@ -5,7 +5,7 @@
 «sudo minecraft_bedrock.sh --panel ...» (разрешено в /etc/sudoers.d/minecraft-panel).
 Ставится и настраивается из меню скрипта, пункт 4. Нужен только стандартный Python.
 """
-import base64, gzip, hashlib, hmac, http.cookies, json, os, re, secrets, socket, ssl, subprocess, sys, threading, time
+import base64, gzip, hashlib, hmac, http.cookies, json, os, re, secrets, shutil, socket, ssl, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = os.environ.get("PANEL_CONF", "/etc/minecraft_panel")
@@ -13,8 +13,8 @@ STATE = os.environ.get("STATE_DIRECTORY", "/var/lib/minecraft_panel")
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
 SESSION = 30 * 86400
 READ = {"settings", "rules", "players", "backups", "console", "check"}
-QUICK = {"set", "rule", "allow", "allowmode", "op", "kick", "schedule", "cmd"}
-JOBS = {"start", "stop", "restart", "backup", "restore", "update", "create"}
+QUICK = {"set", "rule", "allow", "allowmode", "op", "kick", "schedule", "cmd", "moveoff"}
+JOBS = {"start", "stop", "restart", "backup", "restore", "update", "create", "import"}
 
 
 def load(name, default=None):
@@ -109,7 +109,8 @@ class Script:
         self.cmd = ["sudo", "-n", path, "--panel"]
         self.slots, self.locks, self.cache = threading.BoundedSemaphore(4), {}, {}
         self.job, self.job_lock = None, threading.Lock()
-        self.log = os.path.join(STATE, "job.log")
+        self.log, self.upload = os.path.join(STATE, "job.log"), os.path.join(STATE, "upload")
+        self.uploading, self.packing = threading.Lock(), threading.Lock()
 
     def run(self, *args, timeout=60):
         if not self.slots.acquire(timeout=20):
@@ -253,6 +254,8 @@ class Handler(BaseHTTPRequestHandler):
         user = self.user()
         if not user:
             return self.error("Нужно войти", 401)
+        if path == "/api/download":
+            return self.download(dict(urllib.parse.parse_qsl(query)))
         world, s = query.removeprefix("id="), self.server.script
         if world and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", world):
             return self.error("Такого мира нет")
@@ -271,12 +274,67 @@ class Handler(BaseHTTPRequestHandler):
         except (Failed, ValueError) as e:
             self.error(str(e) if isinstance(e, Failed) else "Скрипт ответил непонятно. Обновите панель.", 409)
 
+    def download(self, q):
+        """Копия мира файлом .mcworld: его собирает скрипт, отсюда он только передаётся."""
+        world, name, s = q.get("id", ""), q.get("file", ""), self.server.script
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", world) or not re.fullmatch(r"backup_[A-Za-z0-9_-]{1,100}\.zip", name):
+            return self.error("Такой копии нет")
+        if not s.packing.acquire(blocking=False):
+            return self.error("Уже скачивается другая копия. Попробуйте чуть позже.", 409)
+        try:
+            p = subprocess.Popen([*s.cmd, "download", world, name], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            with p.stdout:
+                data = p.stdout.read(2 ** 16)
+                if not data:
+                    return self.error("Не получилось собрать файл мира.", 409)
+                self.close_connection = True
+                self.send_response(200)
+                for k, v in {"Content-Type": "application/octet-stream", "Content-Disposition": f'attachment; filename="{name[7:-4]}.mcworld"',
+                             "Cache-Control": "no-store", "Connection": "close"}.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                while data:
+                    self.wfile.write(data)
+                    data = p.stdout.read(2 ** 16)
+            p.wait()
+        finally:
+            s.packing.release()
+
+    def receive(self):
+        """Файл мира пишется на диск по частям, память не занимает."""
+        size, s = int(self.headers["Content-Length"]), self.server.script
+        if s.job and s.job["running"] or not s.uploading.acquire(blocking=False):
+            return self.error("Подождите: ещё выполняется предыдущее действие.", 409)
+        try:
+            # Место нужно дважды: под файл и под распакованный мир
+            if size * 3 > shutil.disk_usage(STATE).free - 2 ** 30:
+                return self.error("На сервере не хватит места для этого мира.", 409)
+            left = size
+            try:
+                with open(s.upload + ".new", "wb") as f:
+                    while left and (data := self.rfile.read1(min(left, 2 ** 18))):
+                        f.write(data)
+                        left -= len(data)
+                if left:
+                    return self.error("Загрузка прервалась. Попробуйте ещё раз.")
+                os.replace(s.upload + ".new", s.upload)
+            finally:
+                if left:
+                    os.unlink(s.upload + ".new")
+            self.json({"ok": True})
+        finally:
+            s.uploading.release()
+
     def do_POST(self):
         if self.to_https():
             return
         # Заголовок X-Panel чужая страница поставить не может: защита от поддельных запросов
         size = self.headers.get("Content-Length", "")
-        if self.headers.get("X-Panel") != "1" or not size.isdecimal() or int(size) > 65536:
+        if self.headers.get("X-Panel") != "1" or not size.isdecimal():
+            return self.error("Неверный запрос")
+        if self.path == "/api/upload":
+            return self.receive() if self.user() else self.error("Нужно войти", 401)
+        if int(size) > 65536:
             return self.error("Неверный запрос")
         try:
             d = json.loads(self.rfile.read(int(size)))

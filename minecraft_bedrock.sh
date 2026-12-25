@@ -46,9 +46,11 @@ PROPS_TEMPLATE="server.properties.default"                           # файл 
 BOX64_CACHE_DIR="/var/cache/minecraft_box64"
 IPTABLES_FILE="/etc/iptables/rules.v4"                              # правила, которые Oracle загружает при старте
 SYSCTL_FILE="/etc/sysctl.d/99-minecraft-bedrock.conf"
+WORLD_TOOL="/usr/local/lib/minecraft_bedrock/world.py"                # перенос миров с планшета
 PANEL_DIR="/usr/local/lib/minecraft_bedrock/panel"                    # программа и страница веб-панели
 PANEL_CONF="/etc/minecraft_panel"                                   # порт, пользователи, сертификат веб-панели
 PANEL_USER="mcpanel"
+PANEL_STATE="/var/lib/minecraft_panel"                              # загруженный файл мира, вывод заданий
 PANEL_SERVICE="minecraft-panel.service"
 PANEL_SUDOERS="/etc/sudoers.d/minecraft-panel"
 TUNING_FILE="$SERVERS_CONFIG_DIR/tuning.conf"                       # профиль Box64 и отметки об оптимизации
@@ -304,14 +306,14 @@ refresh_self_copy() {
     tmp=$(mktemp) || return 1
     if curl -fsSL --compressed --max-time 60 -o "$tmp" "$SCRIPT_URL" && valid_self "$tmp"; then put_self_copy "$tmp"; fi
     rm -f "${tmp:?}"
-    panel_refresh
+    world_tool refresh; panel_refresh
     [ -f "$SELF_LOCAL" ]
 }
 
 # При запуске меню: сохранить на диск ту версию, которую запустил владелец
 install_self_copy() {
     if [ -f "${BASH_SOURCE[0]}" ] && valid_self "${BASH_SOURCE[0]}"; then
-        cmp -s "${BASH_SOURCE[0]}" "$SELF_LOCAL" || { put_self_copy "${BASH_SOURCE[0]}" && panel_refresh; }
+        cmp -s "${BASH_SOURCE[0]}" "$SELF_LOCAL" || { put_self_copy "${BASH_SOURCE[0]}" && { world_tool refresh; panel_refresh; }; }
     else
         refresh_self_copy
     fi
@@ -357,6 +359,7 @@ remove_server_jobs() {
     cron_remove "minecraft_autobackup_$1"
     cron_remove "minecraft_emptybackup_$1"
     remove_backup_timer "$1"
+    if [ -d "$STATE_DIR/move_$1" ]; then rm -rf "${STATE_DIR:?}/move_$1"; systemctl disable --now "minecraft-move@$1.service" >/dev/null 2>&1; fi
     tune_set "SERVER_$1" ""
 }
 
@@ -1627,6 +1630,7 @@ _restore_from_archive() {
     msg "Версия игры в копии: ${ver:-неизвестна}, установлена: $(cat "$DEFAULT_INSTALL_DIR/version" 2>/dev/null || echo неизвестна)."
 
     if ! stop_server; then rm -rf "${tmp:?}"; error "Не удалось остановить сервер. Восстановление прервано."; return 1; fi
+    move_cancel
 
     # Текущие данные не удаляем, а откладываем: их можно вернуть
     safety="$base/.before_restore_${ACTIVE_SERVER_ID:?}"
@@ -1702,10 +1706,16 @@ restore_from_gdrive() {
 }
 
 restore_backup_from_file() {
-    local path
-    read -r -p "Введите полный путь к файлу резервной копии: " path
+    local path nick
+    read -r -p "Введите полный путь к файлу (резервная копия или мир .mcworld): " path
     path=$(sed "s/^['\"]//; s/['\"]$//" <<< "$path")
     if [ ! -f "$path" ]; then error "Файл не найден: $path"; return 1; fi
+    if is_world_file "$path"; then
+        msg "Это мир с планшета, телефона или ПК. Он заменит мир сервера '$ACTIVE_SERVER_ID', прежний сохранится в копиях."
+        read -r -p "Ник Xbox Live того, чей это мир (чтобы перенести его вещи; Enter = только мир): " nick
+        ask_yn "Продолжить? Сервер на это время остановится" N && import_world "$path" "$nick"
+        return
+    fi
     confirm_restore "$(basename "$path")" && restore_from_archive "$path"
 }
 
@@ -3423,7 +3433,7 @@ wipe_all_servers() {
     ACTIVE_SERVER_ID=""; DEFAULT_INSTALL_DIR=""; SERVICE_NAME=""; SERVER_PORT=""; SERVICE_FILE=""
     msg "Переменные активного сервера сброшены."
     [ -d "$PANEL_CONF" ] && panel_remove
-    rm -f "${SELF_LOCAL:?}" "${STOP_HELPER:?}"; rmdir "$(dirname "$SELF_LOCAL")" 2>/dev/null
+    rm -f "${SELF_LOCAL:?}" "${STOP_HELPER:?}" "${WORLD_TOOL:?}" "${UNIT_DIR:?}/minecraft-move@.service"; rmdir "$(dirname "$SELF_LOCAL")" 2>/dev/null
     rm -rf "${STATE_DIR:?}" "${BOX64_CACHE_DIR:?}"
     rm -f "${SYSCTL_FILE:?}"
 
@@ -3531,6 +3541,207 @@ troubleshoot_server() {
     else warning "Игра не дошла до «Server started» (код $rc). Причина обычно в последних строках выше."; fi
 
     if ask_yn "Запустить сервер сейчас?" Y; then start_server; fi
+}
+
+# --- Перенос мира с планшета, телефона или ПК ---
+# Файл .mcworld (или папка мира в .zip/.tar) ставится на место мира активного сервера. Вещи владельца игра хранит без его
+# учётной записи, поэтому сервер ждёт его первого входа (служба minecraft-move@ID) и отдаёт ему прежнюю запись (world.py bind).
+# Пока ждём, белый список пускает только его: иначе не понять, чья новая запись.
+
+# Программа для работы с файлами мира. $1 = refresh: взять свежую версию, если программа уже стоит
+world_tool() {
+    local tmp
+    if [ "$1" = refresh ]; then [ -f "$WORLD_TOOL" ] || return 0; elif [ -f "$WORLD_TOOL" ]; then return 0; fi
+    tmp=$(mktemp) || return 1
+    if curl -fsSL --compressed --max-time 60 -o "$tmp" "${SCRIPT_URL%/*}/minecraft_world.py" \
+        && python3 -I -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), "world", "exec")' "$tmp" 2>/dev/null; then
+        mkdir -p "$(dirname "$WORLD_TOOL")"; install -m 644 "$tmp" "$WORLD_TOOL"
+    fi
+    rm -f "${tmp:?}"
+    [ -f "$WORLD_TOOL" ] || { error "Не удалось скачать программу переноса миров. Проверьте интернет."; return 1; }
+}
+
+# Это мир игры, а не копия скрипта?
+is_world_file() {
+    case "$1" in *.mcworld|*.tar) return 0 ;; *.zip) ;; *) return 1 ;; esac
+    local list; list=$(unzip -Z1 "$1" 2>/dev/null) || return 1
+    grep -qE '(^|/)level\.dat$' <<< "$list" && ! grep -qE '(^|/)worlds/' <<< "$list"
+}
+
+world_path() { echo "$DEFAULT_INSTALL_DIR/worlds/$(get_property level-name "$DEFAULT_INSTALL_DIR/server.properties" "Bedrock level")"; }
+
+# Запустить сервер и дождаться, пока игра ответит в консоли
+start_and_check() {
+    start_server || return 1
+    local i
+    for i in {1..12}; do
+        systemctl is-active --quiet "$SERVICE_NAME" || return 1
+        [ "$(get_player_count)" = unknown ] || return 0
+        sleep 3
+    done
+    return 1
+}
+
+# $1 файл мира, $2 ник владельца вещей (можно не указывать)
+import_world() {
+    if ! is_server_installed; then error "Сервер (ID: $ACTIVE_SERVER_ID) не установлен."; return 1; fi
+    [ -z "$2" ] || valid_player "$2" || return 1
+    world_tool || return 1
+    if ! acquire_lock 1800; then error "Сейчас выполняется другая операция (бэкап, обновление или восстановление)."; return 1; fi
+    local rc AUTO_MODE=true
+    _import_world "$1" "$2"; rc=$?
+    release_lock
+    return $rc
+}
+
+_import_world() {
+    local file="$1" nick="$2" dir="$DEFAULT_INSTALL_DIR" base tmp meta ver have world safety item was_on=false ok=true
+    base=$(dirname "${dir:?}"); world=$(world_path)
+    msg "Проверяю файл мира (сервер пока работает)..."
+    tmp=$(mktemp -d "$base/.import.XXXXXX") || { error "Не удалось создать временную папку."; return 1; }
+    if ! meta=$(python3 -I "$WORLD_TOOL" unpack "$file" "$tmp/world"); then rm -rf "${tmp:?}"; return 1; fi
+    get() { jq -r ".$1" <<< "$meta"; }
+    ver=$(get version)
+    msg "Мир «$(get name)», версия игры ${ver:-неизвестна}."
+    if [ -n "$nick" ] && [ "$(get local)" != true ]; then warning "В файле нет вещей владельца: перенесётся только мир."; nick=""; fi
+
+    systemctl is-active --quiet "$SERVICE_NAME" && was_on=true
+    move_cancel >/dev/null
+    if ! run_backup local; then rm -rf "${tmp:?}"; error "Не удалось сохранить нынешний мир. Перенос отменён."; return 1; fi
+    if ! stop_server; then rm -rf "${tmp:?}"; error "Не удалось остановить сервер. Перенос отменён."; return 1; fi
+    # Мир из более новой игры старый сервер не откроет
+    newer() { have=$(cut -d. -f1-3 "$dir/version" 2>/dev/null); [ -n "$ver" ] && [ -n "$have" ] && [ "$ver" != "$have" ] && [ "$(printf '%s\n' "$ver" "$have" | sort -V | tail -n 1)" = "$ver" ]; }
+    if newer; then
+        msg "Мир новее сервера ($have), обновляю игру..."
+        auto_update_server
+        if newer; then
+            rm -rf "${tmp:?}"; $was_on && start_server
+            error "Мир сохранён в версии $ver, а на сервере $have. Обновите сервер и повторите."; return 1
+        fi
+    fi
+
+    # Прежний мир и настройки не удаляем, а откладываем на неделю
+    safety="$base/.before_restore_${ACTIVE_SERVER_ID:?}"
+    rm -rf "${safety:?}"; mkdir "$safety"
+    for item in server.properties allowlist.json; do [ ! -f "$dir/$item" ] || cp -p "$dir/$item" "$safety/"; done
+    if [ -e "$dir/worlds" ]; then mv "$dir/worlds" "$safety/" || ok=false; fi
+    if $ok; then
+        { mkdir "$dir/worlds" && mv "$tmp/world" "$world"; } || ok=false
+        for item in gamemode:gamemode difficulty:difficulty allow-cheats:cheats; do set_property "${item%:*}" "$(get "${item#*:}")" "$dir/server.properties"; done
+        chown -R "$SERVER_USER":"$SERVER_USER" "$dir/worlds"
+        if $ok && [ -n "$nick" ]; then move_prepare "$nick" || ok=false; fi
+        $ok && { start_and_check || ok=false; }
+    fi
+    rm -rf "${tmp:?}"
+    if ! $ok; then
+        stop_server; move_cancel >/dev/null
+        if [ -e "$safety/worlds" ]; then rm -rf "${dir:?}/worlds"; mv "$safety/worlds" "$dir/"; fi
+        for item in server.properties allowlist.json; do [ ! -f "$safety/$item" ] || cp -p "$safety/$item" "$dir/"; done
+        $was_on && start_server
+        error "Сервер не смог открыть этот мир. Прежний мир возвращён."; return 1
+    fi
+    if [ -n "$nick" ]; then
+        systemctl enable --now "minecraft-move@$ACTIVE_SERVER_ID.service" >/dev/null 2>&1
+        msg "✅ Мир перенесён. Теперь '$nick' должен зайти на сервер: его отключит, вещи перенесутся сами, через минуту можно зайти снова."
+    else msg "✅ Мир перенесён."; fi
+    msg "Прежний мир отложен на неделю: $safety"
+}
+
+# Запомнить, кого ждём, и пускать только его. Сервер остановлен
+move_prepare() {
+    local m="$STATE_DIR/move_${ACTIVE_SERVER_ID:?}" list="$DEFAULT_INSTALL_DIR/allowlist.json"
+    rm -rf "${m:?}"; mkdir -p "$m" || return 1
+    python3 -I "$WORLD_TOOL" players "$(world_path)" > "$m/players.json" || return 1
+    jq -c 'if type=="array" then . else [] end' "$list" > "$m/allowlist.json" 2>/dev/null || echo '[]' > "$m/allowlist.json"
+    get_property allow-list "$DEFAULT_INSTALL_DIR/server.properties" false > "$m/mode"
+    echo '[]' > "$list"
+    panel_allow add "$1" && panel_allow_mode true || return 1
+    # Прежние входы в журнале консоли не должны сойти за новый
+    [ ! -f "$RUN_DIR/${SERVICE_NAME%.service}.log" ] || : > "$RUN_DIR/${SERVICE_NAME%.service}.log"
+    cat > "$UNIT_DIR/minecraft-move@.service" << UNIT
+[Unit]
+Description=Minecraft Bedrock: перенос вещей игрока (%i)
+After=network-online.target
+
+[Service]
+ExecStart=/bin/bash $SELF_LOCAL --move %i
+Restart=on-failure
+RestartSec=20
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    echo wait > "$m/state"; echo "$1" > "$m/nick"
+}
+
+# Вернуть прежний белый список и добавить в него владельца мира
+move_allowlist() {
+    local m="$STATE_DIR/move_${ACTIVE_SERVER_ID:?}"
+    [ -f "$m/allowlist.json" ] || return 0
+    cat "$m/allowlist.json" > "$DEFAULT_INSTALL_DIR/allowlist.json"
+    panel_allow add "$(cat "$m/nick")"; panel_allow_mode "$(cat "$m/mode")"
+    rm -f "$m/allowlist.json"
+}
+
+# Больше не ждать игрока. Вещи остаются в файле мира, но сами уже не перенесутся
+move_cancel() {
+    local m="$STATE_DIR/move_${ACTIVE_SERVER_ID:?}"
+    [ -d "$m" ] || return 0
+    # Из самой службы переноса (state = run) её не останавливаем
+    if [ "$(cat "$m/state" 2>/dev/null)" = run ]; then rm -rf "${m:?}"; return 0; fi
+    move_allowlist
+    rm -rf "${m:?}"
+    systemctl disable --now "minecraft-move@$ACTIVE_SERVER_ID.service" >/dev/null 2>&1
+    msg "Перенос вещей отменён."
+}
+
+# Служба minecraft-move@ID: ждёт входа игрока и переносит вещи
+move_wait() {
+    local m="$STATE_DIR/move_${ACTIVE_SERVER_ID:?}" nick seen=0 log
+    AUTO_MODE=true
+    # Сервер перезагрузился посреди переноса
+    if [ "$(cat "$m/state" 2>/dev/null)" = run ]; then
+        if [ -f "$m/bound" ]; then move_allowlist; start_server; echo done > "$m/state"; else echo wait > "$m/state"; start_server; fi
+    fi
+    while [ "$(cat "$m/state" 2>/dev/null)" = wait ]; do
+        nick=$(cat "$m/nick"); log="$RUN_DIR/${SERVICE_NAME%.service}.log"
+        # Обычно ждём, пока игрок появится в мире; если такой строки нет, то две минуты после подключения
+        if bds_log_on; then
+            if grep -aqiF "Player Spawned: $nick " "$log"; then seen=40
+            elif grep -aqiF "Player connected: $nick," "$log"; then seen=$((seen + 1)); fi
+        fi
+        if [ "$seen" -ge 40 ]; then seen=0; move_items "$nick"; fi
+        sleep 3
+    done
+    systemctl disable "minecraft-move@$ACTIVE_SERVER_ID.service" >/dev/null 2>&1
+    return 0
+}
+
+move_items() {
+    local m="$STATE_DIR/move_${ACTIVE_SERVER_ID:?}" out rc
+    sleep 2
+    bds_send "kick \"$1\" Переносим твои вещи. Зайди снова через минуту"
+    acquire_lock 1800 || return 1
+    if [ "$(cat "$m/state" 2>/dev/null)" != wait ]; then release_lock; return 0; fi
+    echo run > "$m/state"
+    if ! run_backup local || ! stop_server; then echo wait > "$m/state"; release_lock; return 1; fi
+    : > "$RUN_DIR/${SERVICE_NAME%.service}.log"
+    out=$(python3 -I "$WORLD_TOOL" bind "$(world_path)" "$m/players.json" 2>&1); rc=$?
+    if [ $rc -ne 0 ] && [[ "$out" == *"ещё не заходил"* ]]; then
+        # Игрок вышел раньше, чем сервер его записал: ждём следующего входа
+        start_server; echo wait > "$m/state"; release_lock; return 1
+    fi
+    [ $rc -ne 0 ] || touch "$m/bound"
+    move_allowlist
+    if [ $rc -eq 0 ] && ! start_and_check; then
+        rc=1; out="❌ Сервер не запустился после переноса, мир возвращён из копии. Вещи не перенесены."
+        restore_from_archive "$LAST_BACKUP_FILE"
+    elif [ $rc -ne 0 ]; then start_server; fi
+    mkdir -p "$m"; echo "$1" > "$m/nick"
+    if [ $rc -eq 0 ]; then echo done > "$m/state"; msg "✅ Вещи игрока '$1' перенесены."
+    else echo "${out#❌ }" | tail -n 1 > "$m/error"; echo fail > "$m/state"; echo "$out" >&2; fi
+    release_lock
 }
 
 # --- Веб-панель ---
@@ -3750,7 +3961,7 @@ panel_remove() {
     systemctl disable --now "$PANEL_SERVICE" >/dev/null 2>&1
     [ -n "$(panel_get port)" ] && panel_port close "$(panel_get port)"
     rm -f "${UNIT_DIR:?}/$PANEL_SERVICE" "${PANEL_SUDOERS:?}"
-    rm -rf "${PANEL_DIR:?}" "${PANEL_CONF:?}" /var/lib/minecraft_panel
+    rm -rf "${PANEL_DIR:?}" "${PANEL_CONF:?}" "${PANEL_STATE:?}"
     systemctl daemon-reload
     id "$PANEL_USER" >/dev/null 2>&1 && userdel "$PANEL_USER" 2>/dev/null
     msg "✅ Веб-панель удалена. Серверы и миры не тронуты."
@@ -3988,8 +4199,9 @@ panel_list() {
     while IFS=: read -r id _ port dir service; do
         [[ -z "$id" || "$id" == \#* || -z "$service" ]] && continue
         run=false; systemctl is-active --quiet "$service" && run=true
-        printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$id" "$port" "$run" "$(get_property server-name "$dir/server.properties" "$id")" "$(get_property max-players "$dir/server.properties" 10)" "$(cat "$dir/version" 2>/dev/null)"
-    done < "$SERVERS_CONFIG_FILE" | jq -cRn '[inputs | split("\u001f") | {id:.[0],port:.[1],on:(.[2]=="true"),name:.[3],max:.[4],version:.[5]}]'
+        printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$id" "$port" "$run" "$(get_property server-name "$dir/server.properties" "$id")" "$(get_property max-players "$dir/server.properties" 10)" "$(cat "$dir/version" 2>/dev/null)" \
+            "$(cat "$STATE_DIR/move_$id/state" 2>/dev/null)" "$(cat "$STATE_DIR/move_$id/nick" 2>/dev/null)" "$(cat "$STATE_DIR/move_$id/error" 2>/dev/null)"
+    done < "$SERVERS_CONFIG_FILE" | jq -cRn '[inputs | split("\u001f") | {id:.[0],port:.[1],on:(.[2]=="true"),name:.[3],max:.[4],version:.[5]} + if .[6] == "" then {} else {move:.[6],nick:.[7],why:.[8]} end]'
 }
 
 # $1 команда, $2 ID сервера, дальше значения. Вопросы не задаются: stdin закрыт, на них действует ответ по умолчанию
@@ -4028,6 +4240,15 @@ panel_api() {
         start) start_server ;; stop) stop_server ;; restart) restart_server ;;
         backup) [[ "$1" =~ ^(local|both)$ ]] && AUTO_MODE=true && run_backup "$1" ;;
         update) auto_update_server ;;
+        import)
+            url="$PANEL_STATE/upload"
+            [ -f "$url" ] && [ ! -L "$url" ] || { error "Файл мира не загружен."; return 1; }
+            import_world "$url" "$1"; local rc=$?
+            rm -f "${url:?}"; return $rc ;;
+        moveoff) move_cancel ;;
+        download)
+            [[ "$1" =~ ^backup_${id}_[0-9_-]+\.zip$ && -f "$BACKUP_DIR/$1" ]] || { error "Такой копии нет."; return 1; }
+            world_tool && python3 -I "$WORLD_TOOL" pack "$BACKUP_DIR/$1" ;;
         restore)
             [[ "$1" =~ ^backup_${id}_[0-9_-]+\.(zip|tar\.gz)$ && -f "$BACKUP_DIR/$1" ]] || { error "Такой копии нет."; return 1; }
             restore_from_archive "$BACKUP_DIR/$1" ;;
@@ -4043,6 +4264,7 @@ handle_command_args() {
     case "$cmd" in
         --panel) shift; panel_api "$@"; exit ;;
         --panel-cert) panel_cert; exit 0 ;;
+        --move) detect_hw; load_server_config "$id" >/dev/null && move_wait; exit ;;
         --panel-https) panel_https "$id"; exit ;;
     esac
     AUTO_MODE=true
@@ -4109,7 +4331,7 @@ restore_backup_with_storage() {
     else
         echo "2. Google Диска (не настроен)"
     fi
-    echo "3. Из файла (указать путь)"
+    echo "3. Из файла: резервная копия или мир с планшета (.mcworld)"
     echo "0. Отмена"
     
     local choice
