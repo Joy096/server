@@ -49,6 +49,7 @@ PRIO_KILL=111
 KS_SCRIPT="/usr/local/sbin/qbittorrent-ks.sh"
 VPN_SCRIPT="/usr/local/sbin/qbittorrent-vpn.sh"
 KS_UNIT="/etc/systemd/system/qbittorrent-killswitch.service"
+NETWORKD_CONF="/etc/systemd/networkd.conf.d/vpn-scripts-killswitch.conf"   # общий с torrserver.sh
 DROPIN_DIR="/etc/systemd/system/${QB_SVC}.service.d"
 DROPIN="${DROPIN_DIR}/vpn.conf"
 
@@ -509,12 +510,36 @@ apparmor_remove_vpn_script() {
     return 0
 }
 
+# Второй замок kill-switch работает через nftables
+ensure_nft() {
+    command -v nft &>/dev/null && return 0
+    apt_install_tracked nftables
+    hash -r
+    command -v nft &>/dev/null && return 0
+    echo -e "${RED}❌ Не удалось установить пакет nftables: без него защита не включается. Проверьте интернет и повторите.${NC}"
+    return 1
+}
+
+# systemd-networkd при своём перезапуске (например, при обновлении системы) удаляет чужие правила маршрутизации,
+# то есть и kill-switch. Запрещаем ему это. Файл общий для torrserver.sh и qbittorrent.sh; читается при следующем запуске networkd.
+networkd_keep_rules() {
+    mkdir -p "$(dirname "$NETWORKD_CONF")"
+    printf '# Создано torrserver.sh / qbittorrent.sh: не удалять правила kill-switch\n[Network]\nManageForeignRoutingPolicyRules=no\n' > "$NETWORKD_CONF"
+    chmod 644 "$NETWORKD_CONF"
+}
+
+networkd_keep_rules_remove() {
+    [[ -e "/etc/systemd/system/torrserver-killswitch.service" ]] && return 0   # файл ещё нужен torrserver
+    rm -f "$NETWORKD_CONF"
+}
+
 install_routing_helpers() {
     detect_port
+    networkd_keep_rules
 
     cat > "$KS_SCRIPT" <<'KSEOF'
 #!/bin/bash
-# up|down. Ответы веб-интерфейса qBittorrent с порта PORT идут обычным маршрутом,
+# up|down|fw. Ответы веб-интерфейса qBittorrent с порта PORT идут обычным маршрутом,
 # любой другой трафик пользователя qbittorrent запрещён, пока нет правила через VPN.
 U=$(id -u qbittorrent) || exit 1
 PORT=__PORT__
@@ -524,15 +549,39 @@ clean() {
         while ip -6 rule del priority $p 2>/dev/null; do :; done
     done
 }
+# Второй замок: файрвол nftables. Не зависит от правил маршрутизации: даже если они пропадут, пользователь qbittorrent
+# может выходить только в сам сервер (lo), в туннель VPN и отвечать с портов веб-интерфейса.
+# Имя туннеля: аргумент $1, а если его нет, из файла состояния. Нет имени - закрыто всё.
+firewall() {
+    local ifc="${1:-$(grep -oP '^VPN_NAME=\K[a-zA-Z0-9_-]+' "/etc/qbittorrent-vpn.state" 2>/dev/null)}"
+    nft -f - <<NFTEOF
+table inet qbittorrent_ks
+delete table inet qbittorrent_ks
+table inet qbittorrent_ks {
+    chain out {
+        type filter hook output priority 0; policy accept;
+        meta skuid $U jump lock
+    }
+    chain lock {
+        oifname "lo" accept
+        ${ifc:+oifname "$ifc" accept}
+        tcp sport { $PORT } accept
+        counter reject with icmpx type admin-prohibited
+    }
+}
+NFTEOF
+}
 case "$1" in
     up)
+        firewall || exit 1   # сначала файрвол, потом правила: без щели между ними
         clean
         ip -4 rule add priority __PSPORT__ ipproto tcp sport "$PORT" lookup main || exit 1
         ip -4 rule add priority __PKILL__ uidrange "$U-$U" prohibit || exit 1
         ip -6 rule add priority __PSPORT__ ipproto tcp sport "$PORT" lookup main 2>/dev/null
         ip -6 rule add priority __PKILL__ uidrange "$U-$U" prohibit 2>/dev/null
         ;;
-    down) clean ;;
+    fw) firewall "$2" || exit 1 ;;   # вызывает qbittorrent-vpn.sh при подъёме туннеля: имя туннеля могло смениться
+    down) clean; nft delete table inet qbittorrent_ks 2>/dev/null ;;
     *) exit 1 ;;
 esac
 exit 0
@@ -546,6 +595,7 @@ U=$(id -u qbittorrent) || exit 1
 TABLE=__TABLE__
 case "$1" in
     up)
+        /usr/local/sbin/qbittorrent-ks.sh fw "$2"
         ip route replace default dev "$2" table "$TABLE" || exit 1
         while ip -4 rule del priority __PROUTE__ 2>/dev/null; do :; done
         ip -4 rule add priority __PROUTE__ uidrange "$U-$U" lookup "$TABLE" || exit 1
@@ -603,6 +653,7 @@ setup_vpn() {
     echo -e "\n${YELLOW}=== VPN для qBittorrent ===${NC}"
     apt_install_tracked wireguard curl ufw iproute2 python3 || return 1
     check_kernel_support || return 1
+    ensure_nft || return 1
 
     ensure_user
     install_routing_helpers
@@ -848,6 +899,7 @@ fix_qbit_binding() {
         echo -e "${RED}❌ qBittorrent не установлен (пункт 1).${NC}"
         return 1
     fi
+    ensure_nft || return 1
     systemctl stop "$QB_SVC" 2>/dev/null
     ensure_user
     install_routing_helpers
@@ -1147,6 +1199,20 @@ check_safety() {
         errors=$((errors + 1))
     fi
 
+    # Второй замок: файрвол и запрет systemd-networkd удалять правила
+    if nft list table inet qbittorrent_ks 2>/dev/null | grep -q "oifname \"${CONF_NAME}\" accept"; then
+        echo -e "${GREEN}[OK] Второй замок (файрвол) активен: выход только через ${CONF_NAME}.${NC}"
+    else
+        echo -e "${RED}[FAIL] Второй замок (файрвол) не активен! (исправит автоматическое исправление или пункт 4 → 2)${NC}"
+        errors=$((errors + 1))
+    fi
+    if [[ -f "$NETWORKD_CONF" ]]; then
+        echo -e "${GREEN}[OK] Сетевой службе Ubuntu запрещено удалять правила защиты.${NC}"
+    else
+        echo -e "${RED}[FAIL] Сетевая служба Ubuntu может удалить правила защиты: нет файла ${NETWORKD_CONF}.${NC}"
+        errors=$((errors + 1))
+    fi
+
     if ip -4 rule show | grep -q "sport ${WEB_PORT} lookup main"; then
         echo -e "${GREEN}[OK] Ответы веб-интерфейса (порт ${WEB_PORT}) идут напрямую.${NC}"
     else
@@ -1209,6 +1275,7 @@ auto_fix() {
         return
     fi
     check_kernel_support || return
+    ensure_nft || return
     ensure_user
     install_routing_helpers
     reapply_vpn
@@ -1234,6 +1301,8 @@ remove_routing_parts() {
     systemctl disable --now qbittorrent-killswitch 2>/dev/null
     rm -f "$KS_UNIT" "$DROPIN" "$KS_SCRIPT" "$VPN_SCRIPT"
     apparmor_remove_vpn_script
+    networkd_keep_rules_remove
+    nft delete table inet qbittorrent_ks 2>/dev/null
     rmdir "$DROPIN_DIR" 2>/dev/null
 
     # Страховка: убираем только свои правила (91/101/111) и свою таблицу
@@ -1359,7 +1428,7 @@ uninstall_menu() {
         # TorrServer (torrserver.sh) использует те же системные пакеты: их не трогаем
         local kept="" removable="" pk
         for pk in $pkgs_now; do
-            case " wireguard wireguard-tools curl ufw jq iproute2 python3 cron " in
+            case " wireguard wireguard-tools curl ufw jq iproute2 python3 cron nftables " in
                 *" $pk "*) kept="${kept:+$kept }$pk" ;;
                 *) removable="${removable:+$removable }$pk" ;;
             esac
