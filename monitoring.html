@@ -23,8 +23,8 @@ svg{display:block;width:100%}
 .w{max-width:1180px;margin:auto;padding:16px 20px 48px}
 #top{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px 16px;max-width:1180px;margin:auto;padding:16px 20px 0}
 #top p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim)}#top b{color:var(--ink);margin-right:10px}
-#seg{display:flex;background:var(--seg);border-radius:10px;padding:3px}
-#seg button{min-height:38px;flex:1 0 auto;color:var(--dim)}#seg button[aria-pressed=true]{background:var(--bg);color:var(--ink)}
+.seg{display:flex;background:var(--seg);border-radius:10px;padding:3px}
+.seg button{min-height:38px;flex:1 0 auto;color:var(--dim)}.seg button[aria-pressed=true]{background:var(--bg);color:var(--ink)}
 #gear{width:44px;padding:10px}
 #off{background:var(--bad);color:#fff;text-align:center;padding:10px 16px}
 body.gauges #off{color:#191b1d}
@@ -102,7 +102,7 @@ dialog::backdrop{background:#0008}
 .gauges dialog{background:#24272a}
 .key{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:0 8px;border-top:1px solid var(--line);padding:6px 0}.key span{color:var(--dim)}
 .acts{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-top:18px}.acts button{border:1px solid var(--line)}
-dialog p{margin-bottom:14px}dialog .main{margin-top:14px}
+dialog .next{margin-top:26px}dialog p{margin-bottom:14px}dialog .main{margin-top:14px}
 /* Приборы: шкалы подстраиваются под высоту окна, чтобы ряд «Загрузка... Подкачка» был виден без прокрутки */
 @media(min-width:761px){
  .dials{width:min(100%,max(600px,40px + (100vh - 240px)*2.76));margin:0 auto 22px}
@@ -111,12 +111,12 @@ dialog p{margin-bottom:14px}dialog .main{margin-top:14px}
 }
 @media(max-width:760px){
  .two{grid-template-columns:minmax(0,1fr);gap:32px}.w{padding:16px 16px 36px}
- #top{grid-template-columns:minmax(0,1fr) auto;padding:10px 16px 0}#seg{grid-column:1/-1;grid-row:2}
+ #top{grid-template-columns:minmax(0,1fr) auto;padding:10px 16px 0}.seg{grid-column:1/-1;grid-row:2}
  .dials{grid-template-columns:1fr 1fr;gap:12px}.dial.big{grid-column:1/-1;order:-1;width:min(100%,330px);margin:auto}
  .dial strong{font-size:40px}.dial.big strong{font-size:92px}.dial p{margin-top:-10px;font-size:16px}.dial .in>span{font-size:17px}
  .pick{grid-template-columns:1fr 1fr}.pick button{padding:12px 16px}.day .w.low{padding:28px 16px 36px}
  .facts{grid-template-columns:1fr 1fr}
- #seg button{padding:0 3px}.calm .sp{padding-top:20px}.calm .box{padding:20px 18px}.three{grid-template-columns:1fr 1fr;gap:20px}.three>:last-child{grid-column:1/-1}.three strong{font-size:36px}.three small{font-size:15px;display:block;line-height:1.2}.three>:last-child small{display:inline}
+ .seg button{padding:0 3px}.calm .sp{padding-top:20px}.calm .box{padding:20px 18px}.three{grid-template-columns:1fr 1fr;gap:20px}.three>:last-child{grid-column:1/-1}.three strong{font-size:36px}.three small{font-size:15px;display:block;line-height:1.2}.three>:last-child small{display:inline}
  .pair{gap:10px;grid-template-columns:repeat(4,minmax(0,1fr))}.pair div:nth-last-child(n+5){display:none}.rig{grid-template-columns:minmax(0,1fr)}.sdial{margin-bottom:26px}.sdial .go{bottom:-5%}
  .cells{grid-template-columns:1fr 1fr}.cells div{padding:12px 16px}.cells b{font-size:19px}.old{font-size:15px;grid-template-columns:minmax(0,1fr) auto auto auto}.old>:not(:nth-child(4n+1)){padding-left:12px}.old>:nth-child(-n+4){font-size:14px}.old small{font-size:14px}
 }
@@ -129,10 +129,10 @@ dialog p{margin-bottom:14px}dialog .main{margin-top:14px}
  <label>Пароль<input id="pass" name="password" type="password" autocomplete="current-password" required></label><button class="main">Войти</button></form>
  <p class="err" id="lerr" role="alert"></p></main>
 <div id="panel" hidden><p id="off" role="status" hidden>Нет связи с сервером. Пробую подключиться снова.</p>
- <header id="top"><p><b id="host"></b><span id="os"></span></p><div id="seg" role="group" aria-label="Вид страницы"></div>
+ <header id="top"><p><b id="host"></b><span id="os"></span></p><div id="tabs" class="seg" role="group" aria-label="Раздел"></div>
  <button id="gear" aria-label="Настройки"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg></button></header>
  <main id="app"></main></div>
-<dialog id="set" aria-labelledby="st"><h2 id="st">Вход по отпечатку</h2><p id="sinfo"></p><div id="keys"></div><button class="main" id="add">Добавить это устройство</button><p class="err" id="serr" role="alert"></p>
+<dialog id="set" aria-labelledby="st"><h2 id="st">Вид страницы</h2><div id="views" class="seg" role="group" aria-labelledby="st"></div><h2 class="next">Вход по отпечатку</h2><p id="sinfo"></p><div id="keys"></div><button class="main" id="add">Добавить это устройство</button><p class="err" id="serr" role="alert"></p>
  <div class="acts"><button id="exit">Выйти из страницы</button><button id="close">Закрыть</button></div></dialog>
 <dialog id="srvs" aria-labelledby="srt"><h2 id="srt">Сервер для проверки</h2><input id="sfind" type="search" placeholder="Город или провайдер" aria-label="Найти сервер" autocomplete="off"><p id="snote" role="status"></p><div id="slist"></div><div class="acts"><button id="sclose">Закрыть</button></div></dialog>
 <script>{
@@ -150,7 +150,7 @@ const said=e=>e.code?e.message:'Нет связи с сервером. Попр�
 // ---- данные. H: строки [время, цп, память, диск, загрузка, отдача]
 let S=null,H=[],view=mem.get('view'),sort=mem.get('sort')==='cpu'?'cpu':'ram',pick='cpu',timer=0,hello=null;
 const VIEWS={calm:'Сводка',gauges:'Приборы',day:'Сутки'};if(!VIEWS[view])view='calm';
-let tab=view; // tab: один из видов или 'speed', раздел «Скорость» в стиле последнего вида
+let tab='main'; // раздел: 'main' (состояние сервера) или 'speed'. Вид выбирается в настройках и действует на оба
 const M={cpu:['Процессор',r=>r[1]],ram:['Память',r=>r[2]],disk:['Диск',r=>r[3]],net:['Сеть',r=>r[4]+r[5]]};
 const now=k=>k==='net'?S.down+S.up:S[k],val=(k,n)=>k==='net'?rate(n)+' Мбит/с':f(n)+'%';
 const rows=()=>[...H.filter(r=>r[0]<S.time-60),[S.time,S.cpu,S.ram,S.disk,S.down,S.up]];
@@ -264,7 +264,7 @@ const paint=()=>{if(!S)return;$('#host').textContent=S.host;$('#os').textContent
  for(const e of $$('[data-progs]'))e.innerHTML=order().map((p,i,a)=>(i&&a[i-1][3]&&!p[3]?'<div class="prog rest">Остальное в системе</div>':'')+`<div class="prog"><b>${esc(p[0])}</b>${p[2]===null?'<span class="off">не запущена</span>':`<span>${p[1]===null?'…':f(p[1],1)+'%'}</span><span>${size(p[2])}</span>`}</div>`).join('');
  $$('.chart').forEach(draw)};
 const ro=new ResizeObserver(()=>{$$('.chart').forEach(draw);wave()});
-const render=()=>{document.body.className=view;ro.disconnect();$('#app').innerHTML=(tab==='speed'?SP:T)[view]();$('#seg').innerHTML=Object.entries({...VIEWS,speed:'Скорость'}).map(([k,t])=>`<button data-view="${k}" aria-pressed="${k===tab}">${t}</button>`).join('');paint();$$('.chart,#wave').forEach(e=>ro.observe(e));if(tab==='speed'){paintQ();openQ()}};
+const render=()=>{document.body.className=view;ro.disconnect();$('#app').innerHTML=(tab==='speed'?SP:T)[view]();$('#tabs').innerHTML=Object.entries({main:'Сервер',speed:'Скорость'}).map(([k,t])=>`<button data-tab="${k}" aria-pressed="${k===tab}">${t}</button>`).join('');$('#views').innerHTML=Object.entries(VIEWS).map(([k,t])=>`<button data-view="${k}" aria-pressed="${k===view}">${t}</button>`).join('');paint();$$('.chart,#wave').forEach(e=>ro.observe(e));if(tab==='speed'){paintQ();openQ()}};
 // ---- обновление
 let hist=0,run=0;
 const tick=async id=>{if(id!==run)return;if(document.hidden){timer=0;return}
@@ -306,7 +306,7 @@ $('#add').onclick=safe(async()=>{K=await api('keys');const c=await navigator.cre
  await api('key/add',{id:c.id,client:b64(r.clientDataJSON),auth:b64(r.getAuthenticatorData()),key:b64(r.getPublicKey()),alg:r.getPublicKeyAlgorithm(),name:device()});keep(c);await settings()});
 $('#exit').onclick=safe(async()=>{await api('logout',{});boot(false)});
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
- if(d.view){tab=d.view;if(tab!=='speed'){view=tab;mem.set('view',view)}render()}else if(b.id==='go')startQ();else if(b.id==='srv'){$('#sfind').value='';$('#slist').innerHTML='';$('#srvs').showModal();servers()}
+ if(d.tab){tab=d.tab;render();$(`[data-tab=${tab}]`).focus()}else if(d.view){view=d.view;mem.set('view',view);render();$(`[data-view=${view}]`).focus()}else if(b.id==='go')startQ();else if(b.id==='srv'){$('#sfind').value='';$('#slist').innerHTML='';$('#srvs').showModal();servers()}
  else if(d.srv){srv=d.srv<0?null:found[d.srv];if(srv)srv={id:srv.id,name:srv.name,city:srv.city};mem.set('srv',JSON.stringify(srv));$('#srvs').close();paintQ()}else if(d.sort){sort=d.sort;mem.set('sort',sort);paint()}else if(d.pick){pick=d.pick;paint()}else if(d.del)safe(async()=>{await api('key/del',{id:d.del});await settings()})()});
 boot();
 }</script></body></html>
