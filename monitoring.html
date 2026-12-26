@@ -66,6 +66,26 @@ h2{font-size:20px;line-height:1.25;margin-bottom:12px}
 .pick button{border-radius:0;padding:14px 20px 16px;text-align:left;line-height:1.3;outline-color:#17110f;outline-offset:-5px}
 .pick b{display:block;font-size:22px;font-weight:600}.pick button[aria-pressed=true]{background:#17110f;color:#fff}
 .day .chart text{fill:#17110f}.day .chart .empty{background:var(--track);color:var(--ink)}
+/* Скорость */
+.go{background:var(--acc);color:var(--on);font-weight:500;min-height:48px;padding:0 24px;white-space:nowrap}.go:hover:enabled{filter:brightness(1.08)}.go:disabled{background:var(--track);color:var(--dim);opacity:1}
+.sph{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 24px;margin-bottom:20px}.sph h2,.sp h2{margin:0}.sp .st,.sp .legal{color:var(--dim)}.sp .legal{font-size:14px;max-width:80ch;padding-top:26px}.sp .legal a{color:inherit}
+.who{display:flex;flex-wrap:wrap;gap:12px 40px;margin:0 0 22px}.who dt{color:var(--dim)}.who dd{font-weight:600;font-size:18px}
+.who button{padding:0;min-height:30px;font-weight:600;text-align:left;text-decoration:underline;text-decoration-color:var(--acc);text-decoration-thickness:2px;text-underline-offset:5px;border-radius:2px}.who button::after{content:"▼";font-size:.6em;margin-left:7px;display:inline-block;vertical-align:.2em}.who button:disabled{text-decoration:none;opacity:1}.who button:disabled::after{content:none}
+.old{display:grid;grid-template-columns:minmax(0,1.6fr) repeat(3,minmax(0,1fr));margin-top:10px}.old>*{padding:10px 0;border-top:1px solid var(--line);white-space:nowrap}.old>:nth-child(-n+4){border:0;color:var(--dim)}.old>:not(:nth-child(4n+1)){text-align:right}.old small{display:block;font-size:15px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;padding-right:8px}
+.calm .sp{padding-top:36px}.calm .box{background:var(--seg);border-radius:16px;padding:26px 28px}.calm .sp h2{font-size:24px}
+.three{display:grid;grid-template-columns:1fr 1fr .8fr;gap:24px 44px}.three strong{display:block;font-size:44px;line-height:1.15;letter-spacing:-.02em}.three small{font-size:18px;font-weight:400;letter-spacing:0;color:var(--dim)}.three .track{background:#d5dcf8;margin-top:10px}.three .track i{transition:none}
+.low2{margin-top:36px}.legend{display:flex;gap:20px;color:var(--dim)}.legend span::before{content:"";display:inline-block;width:12px;height:12px;border-radius:3px;background:var(--acc);margin-right:7px}.legend span+span::before{background:#9fb0f8}
+.pair{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:12px;margin-top:14px}.pair div{text-align:center;color:var(--dim);font-size:14px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pair span{display:flex;align-items:end;justify-content:center;gap:4px;height:110px;margin-bottom:6px}.pair i{width:38%;max-width:26px;min-height:2px;border-radius:4px 4px 0 0;background:var(--acc)}.pair i+i{background:#9fb0f8}
+.rig{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:20px 64px;align-items:center}
+.sdial{position:relative;width:min(100%,calc(100vh - 110px),600px);min-width:min(100%,300px);margin:auto;container-type:inline-size}.sdial .in{position:absolute;inset:0;display:grid;place-content:center;text-align:center;justify-items:center}
+.sdial strong{font-size:21cqw;line-height:1;font-weight:800}.sdial .in>span{color:var(--dim);font-size:max(16px,4.2cqw)}.sdial text{fill:var(--dim);font-size:7.5px;text-anchor:middle;dominant-baseline:central}
+.sdial line{stroke:var(--track);stroke-width:2.4;stroke-linecap:round}.sdial line.on{stroke:var(--ink)}.sdial line.end{stroke:var(--acc);stroke-width:4}.sdial .go{position:absolute;left:50%;bottom:5%;transform:translateX(-50%)}
+.gauges .who{margin:14px 0 10px}.readout div{display:grid;grid-template-columns:1fr auto;align-items:baseline;padding:14px 0;border-top:1px solid var(--line)}.readout div:first-child{border:0}.readout dt{color:var(--dim);font-size:20px}.readout dd{font-size:40px;font-weight:800;line-height:1.1}.readout small{font-size:19px;font-weight:400;color:var(--dim)}.readout .now dt{color:var(--acc)}
+.gauges .low2{border-top:1px solid var(--line);margin-top:28px;padding-top:24px}
+.day .sph{align-items:end;margin:0}.day .sph h1 small{font-size:.24em;letter-spacing:0;font-weight:600;margin-left:.3em}.day .st{font-size:18px;margin-top:14px}.day .who{margin:18px 0 22px}.day .low2{margin:0 auto;padding-top:32px;padding-bottom:48px}
+.cells{display:grid;grid-template-columns:repeat(4,1fr);background:var(--acc)}.cells div{padding:14px 20px 16px;line-height:1.3}.cells b{display:block;font-size:22px;font-weight:600;white-space:nowrap}.cells .now{background:#17110f;color:#fff}
+#wave{background:var(--track)}#wave text{fill:#17110f;font-size:15px;font-weight:600}
+#srvs input{margin:0 0 8px}#slist{min-height:120px}#slist button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;width:100%;text-align:left;padding:10px 12px;line-height:1.35}#slist button:hover{background:var(--seg)}#slist [aria-pressed=true]{background:var(--acc)!important;color:var(--on)}#slist span{grid-column:1;opacity:.8;font-size:15px}#slist i{font-style:normal;grid-row:1/3;grid-column:2;align-self:center}#snote{color:var(--dim);margin:8px 0}
 /* Вход и настройки */
 #login{display:grid;place-content:center;justify-items:center;text-align:center;gap:14px;min-height:100vh;padding:32px 20px}
 #login h1{font-size:34px;line-height:1.1;margin-bottom:10px}
@@ -96,6 +116,9 @@ dialog p{margin-bottom:14px}dialog .main{margin-top:14px}
  .dial strong{font-size:40px}.dial.big strong{font-size:92px}.dial p{margin-top:-10px;font-size:16px}.dial .in>span{font-size:17px}
  .pick{grid-template-columns:1fr 1fr}.pick button{padding:12px 16px}.day .w.low{padding:28px 16px 36px}
  .facts{grid-template-columns:1fr 1fr}
+ #seg button{padding:0 3px}.calm .sp{padding-top:20px}.calm .box{padding:20px 18px}.three{grid-template-columns:1fr 1fr;gap:20px}.three>:last-child{grid-column:1/-1}.three strong{font-size:36px}.three small{font-size:15px;display:block;line-height:1.2}.three>:last-child small{display:inline}
+ .pair{gap:10px;grid-template-columns:repeat(4,minmax(0,1fr))}.pair div:nth-last-child(n+5){display:none}.rig{grid-template-columns:minmax(0,1fr)}.sdial{margin-bottom:26px}.sdial .go{bottom:-5%}
+ .cells{grid-template-columns:1fr 1fr}.cells div{padding:12px 16px}.cells b{font-size:19px}.old{font-size:15px;grid-template-columns:minmax(0,1fr) auto auto auto}.old>:not(:nth-child(4n+1)){padding-left:12px}.old>:nth-child(-n+4){font-size:14px}.old small{font-size:14px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
@@ -111,6 +134,7 @@ dialog p{margin-bottom:14px}dialog .main{margin-top:14px}
  <main id="app"></main></div>
 <dialog id="set" aria-labelledby="st"><h2 id="st">Вход по отпечатку</h2><p id="sinfo"></p><div id="keys"></div><button class="main" id="add">Добавить это устройство</button><p class="err" id="serr" role="alert"></p>
  <div class="acts"><button id="exit">Выйти из страницы</button><button id="close">Закрыть</button></div></dialog>
+<dialog id="srvs" aria-labelledby="srt"><h2 id="srt">Сервер для проверки</h2><input id="sfind" type="search" placeholder="Город или провайдер" aria-label="Найти сервер" autocomplete="off"><p id="snote" role="status"></p><div id="slist"></div><div class="acts"><button id="sclose">Закрыть</button></div></dialog>
 <script>{
 const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
@@ -126,6 +150,7 @@ const said=e=>e.code?e.message:'Нет связи с сервером. Попр�
 // ---- данные. H: строки [время, цп, память, диск, загрузка, отдача]
 let S=null,H=[],view=mem.get('view'),sort=mem.get('sort')==='cpu'?'cpu':'ram',pick='cpu',timer=0,hello=null;
 const VIEWS={calm:'Сводка',gauges:'Приборы',day:'Сутки'};if(!VIEWS[view])view='calm';
+let tab=view; // tab: один из видов или 'speed', раздел «Скорость» в стиле последнего вида
 const M={cpu:['Процессор',r=>r[1]],ram:['Память',r=>r[2]],disk:['Диск',r=>r[3]],net:['Сеть',r=>r[4]+r[5]]};
 const now=k=>k==='net'?S.down+S.up:S[k],val=(k,n)=>k==='net'?rate(n)+' Мбит/с':f(n)+'%';
 const rows=()=>[...H.filter(r=>r[0]<S.time-60),[S.time,S.cpu,S.ram,S.disk,S.down,S.up]];
@@ -156,6 +181,61 @@ const T={
  gauges:()=>`<div class="w"><div class="dials">${dial('ram','Память','ramd')}${dial('cpu','Процессор','cores',1)}${dial('disk','Диск','diskd')}</div>${facts([...NET,['Подкачка','swap']])}<div class="two"><div><h2>Процессор за сутки</h2>${ch(230)}</div><div>${progs}</div></div></div>`,
  day:()=>`<div class="w"><h1 data-v="big"></h1><p class="sub" data-v="sub"></p></div>${ch(300)}<div class="pick">${Object.keys(M).map(k=>`<button data-pick="${k}">${M[k][0]}<b>${v(k)}</b></button>`).join('')}</div>
 <div class="w low"><div class="two"><div>${progs}</div><div><h2>Система</h2>${facts([['Память','ramd'],['Диск','diskd'],['Подкачка (swap)','swap'],...NET.slice(2)])}</div></div></div>`};
+// ---- скорость (Speedtest). Q: ответ /api/speed, srv: выбранный на этом устройстве сервер или null (автоматически)
+let Q=null,srv=null,qt=0,qrun=0;try{srv=JSON.parse(mem.get('srv'))}catch{}
+const CITY={Kyiv:'Киев',Kiev:'Киев',Lviv:'Львов',Odesa:'Одесса',Odessa:'Одесса',Kharkiv:'Харьков',Dnipro:'Днепр',Zaporizhzhia:'Запорожье',Vinnytsia:'Винница',Poltava:'Полтава',Chernihiv:'Чернигов',Cherkasy:'Черкассы','Ivano-Frankivsk':'Ивано-Франковск',Ternopil:'Тернополь',Rivne:'Ровно',Lutsk:'Луцк',Uzhhorod:'Ужгород',Chernivtsi:'Черновцы',Khmelnytskyi:'Хмельницкий',Zhytomyr:'Житомир',Mykolaiv:'Николаев',Kherson:'Херсон',Sumy:'Сумы',Kropyvnytskyi:'Кропивницкий','Frankfurt am Main':'Франкфурт',Frankfurt:'Франкфурт',Berlin:'Берлин',Munich:'Мюнхен',Hamburg:'Гамбург',Dusseldorf:'Дюссельдорф','Düsseldorf':'Дюссельдорф',Cologne:'Кёльн',Stuttgart:'Штутгарт',Warsaw:'Варшава',Krakow:'Краков','Kraków':'Краков',Wroclaw:'Вроцлав',Prague:'Прага',Vienna:'Вена',Budapest:'Будапешт',Bucharest:'Бухарест',Bratislava:'Братислава',Amsterdam:'Амстердам',Brussels:'Брюссель',Paris:'Париж',London:'Лондон',Madrid:'Мадрид',Rome:'Рим',Milan:'Милан',Zurich:'Цюрих',Stockholm:'Стокгольм',Vilnius:'Вильнюс',Riga:'Рига',Tallinn:'Таллин',Istanbul:'Стамбул','New York':'Нью-Йорк'};
+const UKR={'київ':'Kyiv','львів':'Lviv','одеса':'Odesa','харків':'Kharkiv','дніпро':'Dnipro','запоріжжя':'Zaporizhzhia','вінниця':'Vinnytsia','чернігів':'Chernihiv','черкаси':'Cherkasy','івано-франківськ':'Ivano-Frankivsk','тернопіль':'Ternopil','рівне':'Rivne','луцьк':'Lutsk','чернівці':'Chernivtsi','миколаїв':'Mykolaiv','суми':'Sumy','франкфурт-на-майне':'Frankfurt','київстар':'Kyivstar','киевстар':'Kyivstar'};
+const city=c=>CITY[c]||c,eng=q=>{const l=q.toLowerCase();if(!/[а-яёіїєґ]/.test(l))return q;return UKR[l]||(Object.entries(CITY).find(([,r])=>r.toLowerCase()===l)||Object.entries(CITY).find(([,r])=>l.length>2&&r.toLowerCase().startsWith(l))||[q])[0]};
+const PH={start:'подключение',ping:'задержка',down:'загрузка',up:'отдача'},mb=n=>n==null?'…':n<10?f(n,1):Math.round(n).toLocaleString('ru-UA');
+const when=t=>{const d=new Date(t*1e3),n=new Date(),y=new Date();y.setDate(y.getDate()-1);return d.toDateString()===n.toDateString()?'сегодня':d.toDateString()===y.toDateString()?'вчера':d.toLocaleDateString('ru-UA',{day:'numeric',month:'short'}).replace('.','')};
+// Что показать: идущая проверка или последняя
+const cur=()=>{const n=Q&&Q.now,h=Q&&Q.history[0],end=a=>a.length?a[a.length-1][1]:null;
+ if(n)return{live:true,phase:n.phase,ping:n.ping,down:end(n.down),up:end(n.up),D:n.down,U:n.up,big:(n.phase==='up'?end(n.up):end(n.down))||0,isp:n.isp||h&&h.isp,server:n.server};
+ if(h)return{ping:h.ping,down:h.down,up:h.up,D:h.graph?h.graph.down:[],U:h.graph?h.graph.up:[],big:h.down,isp:h.isp,server:h.server,h};
+ return{ping:null,down:null,up:null,D:[],U:[],big:0}};
+const TOPS=[100,250,500,1e3,2500,5e3,1e4],topOf=(...a)=>TOPS.find(t=>t>=Math.max(...a,1))||1e4;
+const MARKS=[[0,10,50,100,250,500,1000,2500],[0,50,100,500,1000,2500,5000,10000]],marks=()=>MARKS[Math.max(0,...(Q?Q.history:[]).map(h=>Math.max(h.down,h.up)),cur().down||0,cur().up||0)>2500?1:0];
+const place=(v,m)=>{let i=1;while(i<7&&v>m[i])i++;return Math.min(1,(i-1+(v-m[i-1])/(m[i]-m[i-1]))/7)};
+const who='<dl class="who"><div><dt>Провайдер сервера</dt><dd data-s="isp"></dd></div><div><dt>Сервер для проверки</dt><dd><button id="srv"></button></dd></div></dl>',goBtn='<button class="go" id="go"></button>',num=k=>`<span data-s="${k}"></span>`;
+const legal='<p class="legal">Проверяется скорость самого сервера, а не вашего телефона или компьютера. Измеряет программа Speedtest® от Ookla, только для личного использования. Нажимая «Проверить скорость», вы принимаете её <a href="https://www.speedtest.net/about/eula" target="_blank" rel="noopener">лицензию</a> и <a href="https://www.speedtest.net/about/privacy" target="_blank" rel="noopener">правила обработки данных</a>.</p>',stat='<p class="st" data-s="st" role="status"></p>';
+const past='<div class="low2" data-past hidden><h2>Прошлые проверки, Мбит/с</h2><div class="old"></div></div>';
+const SP={
+ calm:()=>`<div class="w sp"><div class="box"><div class="sph"><div><h2>Скорость интернета</h2>${stat}</div>${goBtn}</div>${who}<div class="three">${[['Загрузка','down'],['Отдача','up']].map(([t,k])=>`<div>${t}<strong>${num(k)} <small>Мбит/с</small></strong><div class="track"><i data-bar="${k}"></i></div></div>`).join('')}<div>Задержка<strong>${num('ping')} <small>мс</small></strong></div></div></div>
+<div class="low2" data-past hidden><div class="sph" style="margin:0"><h2>Прошлые проверки</h2><p class="legend"><span>загрузка</span><span>отдача</span></p></div><div class="pair"></div></div>${legal}</div>`,
+ gauges:()=>`<div class="w sp"><div class="rig"><div class="sdial"><svg viewBox="0 0 200 200" aria-hidden="true">${Array.from({length:71},(_,i)=>{const a=(135+i*270/70)*Math.PI/180,r=i%10?84:80,p=(q,g)=>(100+q*g(a)).toFixed(1);return `<line x1="${p(r,Math.cos)}" y1="${p(r,Math.sin)}" x2="${p(95,Math.cos)}" y2="${p(95,Math.sin)}"/>`+(i%10?'':`<text x="${p(69,Math.cos)}" y="${p(69,Math.sin)}"></text>`)}).join('')}</svg><div class="in"><strong>${num('big')}</strong><span>Мбит/с</span>${num('phase')}</div>${goBtn}</div>
+<div><h2>Скорость интернета</h2>${stat}${who}<dl class="readout">${[['Загрузка','down'],['Отдача','up'],['Задержка','ping']].map(([t,k])=>`<div data-k="${k}"><dt>${t}</dt><dd>${num(k)} <small>${k==='ping'?'мс':'Мбит/с'}</small></dd></div>`).join('')}</dl></div></div>${past}${legal}</div>`,
+ day:()=>`<div class="w sp"><div class="sph"><h1>${num('big')}<small>Мбит/с</small></h1>${goBtn}</div>${stat}${who}</div><svg id="wave" height="270" role="img" aria-label="Скорость во время проверки: слева загрузка, справа отдача"></svg><div class="cells">${[['Загрузка','down','Мбит/с'],['Отдача','up','Мбит/с'],['Задержка','ping','мс'],['Потери','loss','']].map(([t,k,u])=>`<div data-k="${k}">${t}<b>${num(k)} ${u}</b></div>`).join('')}</div><div class="w sp low2">${past.replace(' class="low2"','')}${legal}</div>`};
+const wave=()=>{const e=$('#wave');if(!e)return;const c=cur(),W=e.clientWidth,h=270,half=W/2,t=topOf(...c.D.map(x=>x[1]),...c.U.map(x=>x[1])),Y=v=>(h-v/t*(h-44)).toFixed(1);e.setAttribute('viewBox',`0 0 ${W} ${h}`);
+ const p=(a,x0,fill)=>a.length<2?'':`<path fill="${fill}" d="M${x0} ${h}${a.map(q=>`L${(x0+q[0]*half).toFixed(1)} ${Y(q[1])}`).join('')}L${(x0+a[a.length-1][0]*half).toFixed(1)} ${h}Z"/>`,g=Math.max(W<760?16:20,(W-1180)/2+20);
+ e.innerHTML=p(c.D,0,'#ff4a1c')+p(c.U,half,'#17110f')+`<text x="${g}" y="26">Загрузка</text><text x="${half+16}" y="26">Отдача</text>`};
+const put=(e,t)=>{if(e&&e.textContent!==t)e.textContent=t};
+const paintQ=()=>{if(tab!=='speed'||!$('#go'))return;const c=cur(),H=Q?Q.history:[],none=!c.h&&!c.live,mk=marks(),
+ t={isp:c.isp||'станет известен после проверки',ping:c.ping==null?'…':f(c.ping,1),down:mb(c.down),up:mb(c.up),big:mb(c.big),phase:c.live?PH[c.phase]:'загрузка',loss:c.h&&c.h.loss!=null?(c.h.loss<.05?'нет':f(c.h.loss,1)+'%'):'…',
+ st:!Q?'':Q.error&&!c.live?Q.error:c.live?`Идёт проверка: ${PH[c.phase]}${c.server?`. ${city(c.server.city)}, ${c.server.name}`:''}.`:!Q.ready?'Программа Speedtest не установлена. На сервере откройте main.sh, пункт 3: она поставится сама.':none?'Проверок ещё не было.':`Последняя проверка ${when(c.h.time)} в ${hm(c.h.time)}: ${city(c.server.city)}, ${c.server.name}. Потрачено ${f(c.h.bytes/GB,1)} ГБ трафика.`};
+ for(const e of $$('[data-s]'))put(e,t[e.dataset.s]);
+ for(const e of $$('[data-k]'))e.classList.toggle('now',!!c.live&&e.dataset.k===c.phase);
+ const top=topOf(c.down||0,c.up||0);for(const e of $$('[data-bar]'))e.style.width=(c[e.dataset.bar]||0)/top*100+'%';
+ const b=$('#go');b.disabled=!!c.live||!Q||!Q.ready;put(b,c.live?'Идёт проверка…':'Проверить скорость');
+ const s=$('#srv');s.disabled=!!c.live||!Q||!Q.ready;put(s,srv?`${city(srv.city)}, ${srv.name}`:'Автоматически (ближайший)');
+ const n=Math.round(place(c.big,mk)*70);$$('.sdial line').forEach((l,i)=>{l.classList.toggle('on',c.big>0&&i<=n);l.classList.toggle('end',c.big>0&&i===n)});$$('.sdial text').forEach((e,i)=>put(e,String(mk[i])));
+ wave();for(const e of $$('[data-past]'))e.hidden=!H.length;
+ const key=H.length?H[0].time+'':'';for(const e of $$('.old'))if(e.dataset.key!==key){e.dataset.key=key;e.innerHTML='<span>Когда и с кем</span><span>Загрузка</span><span>Отдача</span><span>Задержка</span>'+H.slice(0,10).map(h=>`<span>${when(h.time)} ${hm(h.time)}<small title="${esc(h.server.name)}">${esc(city(h.server.city))}, ${esc(h.server.name)}</small></span><b>${mb(h.down)}</b><b>${mb(h.up)}</b><span>${f(h.ping,1)} мс</span>`).join('')}
+ for(const e of $$('.pair'))if(e.dataset.key!==key){e.dataset.key=key;const a=H.slice(0,8).reverse(),m=Math.max(...a.map(h=>Math.max(h.down,h.up)),1);e.innerHTML=a.map(h=>`<div title="${esc(`${when(h.time)} ${hm(h.time)}, ${city(h.server.city)}, ${h.server.name}: загрузка ${mb(h.down)}, отдача ${mb(h.up)} Мбит/с`)}"><span><i style="height:${h.down/m*100}%"></i><i style="height:${h.up/m*100}%"></i></span>${when(h.time)}<br>${esc(city(h.server.city))}</div>`).join('')}};
+// Во время проверки спрашиваем чаще, в остальное время изредка: проверку могли запустить с другого устройства
+const pollQ=async id=>{clearTimeout(qt);if(id!==qrun||tab!=='speed'||document.hidden)return;try{const d=await api('speed');if(id!==qrun)return;Q=d;paintQ()}catch(e){if(e.code===401)return}
+ if(id===qrun)qt=setTimeout(pollQ,Q&&Q.running?300:5e3,id)};
+const openQ=()=>pollQ(++qrun);
+const land=x=>{try{return x.cc?new Intl.DisplayNames(['ru'],{type:'region'}).of(x.cc):x.country}catch{return x.country}};
+let sq=0,found=[];
+const servers=async()=>{const id=++sq,q=$('#sfind').value.trim();$('#snote').textContent='Ищу серверы…';
+ try{const d=await api('speed/servers?q='+encodeURIComponent(eng(q)));if(id!==sq)return;found=d.servers;$('#snote').textContent=!found.length&&d.all?'Ничего не нашлось. Попробуйте другой город или его название по-английски.':d.all?'':found.length?'Поиск по миру сейчас не отвечает, показаны только ближайшие серверы.':'Поиск серверов сейчас не отвечает. Выберите «Автоматически» или попробуйте позже.'}
+ catch(e){if(id!==sq)return;found=[];$('#snote').textContent=said(e)}
+ const one=(i,on,a,b,km)=>`<button data-srv="${i}" aria-pressed="${on}"><b>${esc(a)}</b><span>${esc(b)}</span>${km==null?'':`<i>${esc(Math.round(km).toLocaleString('ru-UA'))} км</i>`}</button>`;
+ // Уже проверенные серверы держим под рукой: они доступны, даже если поиск не отвечает
+ const used=q?[]:[...new Map((Q?Q.history:[]).map(h=>[h.server.id,h.server])).values()].slice(0,3),ids=new Set(used.map(x=>x.id));found=[...used,...found.filter(x=>!ids.has(x.id))];
+ $('#slist').innerHTML=(q?'':one(-1,!srv,'Автоматически','ближайший сервер'))+found.map((x,i)=>one(i,!!srv&&srv.id===x.id,city(x.city),`${x.name}${x.country?', '+land(x):''}`,x.km)).join('')};
+let st=0;$('#sfind').oninput=()=>{clearTimeout(st);st=setTimeout(servers,400)};$('#sclose').onclick=()=>$('#srvs').close();
+const startQ=async()=>{$('#go').disabled=true;try{await api('speed/start',{server:srv?srv.id:''});openQ()}catch(e){if(e.code===401)return boot();if(Q)Q.error=said(e);paintQ()}};
 // ---- график за сутки
 const draw=el=>{const W=el.clientWidth,h=+el.dataset.h;if(!W||!S)return;const full=view==='day',k=full?pick:'cpu',g=M[k][1],r=rows(),pc=k!=='net';
  if(r.length<3){el.innerHTML=`<div class="empty" style="height:${h}px">График появится минут через десять, дальше история копится за сутки.</div>`;el.onpointermove=el.onpointerdown=null;return}
@@ -183,8 +263,8 @@ const paint=()=>{if(!S)return;$('#host').textContent=S.host;$('#os').textContent
  for(const e of $$('[data-sort]'))e.setAttribute('aria-pressed',e.dataset.sort===sort);
  for(const e of $$('[data-progs]'))e.innerHTML=order().map((p,i,a)=>(i&&a[i-1][3]&&!p[3]?'<div class="prog rest">Остальное в системе</div>':'')+`<div class="prog"><b>${esc(p[0])}</b>${p[2]===null?'<span class="off">не запущена</span>':`<span>${p[1]===null?'…':f(p[1],1)+'%'}</span><span>${size(p[2])}</span>`}</div>`).join('');
  $$('.chart').forEach(draw)};
-const ro=new ResizeObserver(()=>$$('.chart').forEach(draw));
-const render=()=>{document.body.className=view;ro.disconnect();$('#app').innerHTML=T[view]();$('#seg').innerHTML=Object.keys(VIEWS).map(k=>`<button data-view="${k}" aria-pressed="${k===view}">${VIEWS[k]}</button>`).join('');paint();$$('.chart').forEach(e=>ro.observe(e))};
+const ro=new ResizeObserver(()=>{$$('.chart').forEach(draw);wave()});
+const render=()=>{document.body.className=view;ro.disconnect();$('#app').innerHTML=(tab==='speed'?SP:T)[view]();$('#seg').innerHTML=Object.entries({...VIEWS,speed:'Скорость'}).map(([k,t])=>`<button data-view="${k}" aria-pressed="${k===tab}">${t}</button>`).join('');paint();$$('.chart,#wave').forEach(e=>ro.observe(e));if(tab==='speed'){paintQ();openQ()}};
 // ---- обновление
 let hist=0,run=0;
 const tick=async id=>{if(id!==run)return;if(document.hidden){timer=0;return}
@@ -192,12 +272,12 @@ const tick=async id=>{if(id!==run)return;if(document.hidden){timer=0;return}
  catch(e){if(id!==run)return;if(e.code===401)return boot();$('#panel').hidden=false;$('#off').hidden=false;hist=0}
  timer=setTimeout(tick,$('#off').hidden?2000:5000,id)};
 const start=()=>{clearTimeout(timer);hist=0;$('#login').hidden=true;tick(++run)};
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!timer&&!$('#panel').hidden)start()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden||$('#panel').hidden)return;if(!timer)start();if(tab==='speed')openQ()});
 // ---- вход
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,''),un=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt());
 const canKey=()=>!!(hello&&hello.domain&&location.protocol==='https:'&&location.hostname===hello.domain&&window.PublicKeyCredential);
 const form=byKey=>{$('#byfinger').hidden=!byKey;$('#bypass').hidden=byKey;if(!byKey)$('#user').focus()};
-const boot=async(auto=true)=>{run++;clearTimeout(timer);timer=0;S=null;$('#panel').hidden=true;document.body.className='';if($('#set').open)$('#set').close();
+const boot=async(auto=true)=>{run++;clearTimeout(timer);timer=0;S=null;$('#panel').hidden=true;document.body.className='';for(const e of $$('dialog'))if(e.open)e.close();
  try{hello=await api('hello')}catch{$('#login').hidden=false;$('#lerr').textContent='Нет связи с сервером. Пробую снова.';setTimeout(boot,5000);return}
  $('#lerr').textContent='';if(hello.logged)return start();$('#login').hidden=false;form(hello.keys&&canKey());if(auto&&hello.keys&&canKey())ask()};
 // Окно отпечатка само при открытии. Браузер показывает его только на активной вкладке, поэтому ждём её
@@ -226,6 +306,7 @@ $('#add').onclick=safe(async()=>{K=await api('keys');const c=await navigator.cre
  await api('key/add',{id:c.id,client:b64(r.clientDataJSON),auth:b64(r.getAuthenticatorData()),key:b64(r.getPublicKey()),alg:r.getPublicKeyAlgorithm(),name:device()});keep(c);await settings()});
 $('#exit').onclick=safe(async()=>{await api('logout',{});boot(false)});
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
- if(d.view){view=d.view;mem.set('view',view);render()}else if(d.sort){sort=d.sort;mem.set('sort',sort);paint()}else if(d.pick){pick=d.pick;paint()}else if(d.del)safe(async()=>{await api('key/del',{id:d.del});await settings()})()});
+ if(d.view){tab=d.view;if(tab!=='speed'){view=tab;mem.set('view',view)}render()}else if(b.id==='go')startQ();else if(b.id==='srv'){$('#sfind').value='';$('#slist').innerHTML='';$('#srvs').showModal();servers()}
+ else if(d.srv){srv=d.srv<0?null:found[d.srv];if(srv)srv={id:srv.id,name:srv.name,city:srv.city};mem.set('srv',JSON.stringify(srv));$('#srvs').close();paintQ()}else if(d.sort){sort=d.sort;mem.set('sort',sort);paint()}else if(d.pick){pick=d.pick;paint()}else if(d.del)safe(async()=>{await api('key/del',{id:d.del});await settings()})()});
 boot();
 }</script></body></html>

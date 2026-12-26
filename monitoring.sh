@@ -3,7 +3,7 @@
 #  monitoring: состояние сервера в браузере (процессор, память, диск, сеть, программы)
 #  Запуск:  sudo bash monitoring.sh
 #
-#  Страница только показывает данные, менять что-либо на сервере через неё нельзя.
+#  Страница показывает данные и по кнопке проверяет скорость (Speedtest). Менять что-либо на сервере через неё нельзя.
 #  Файлы страницы: monitoring.py и monitoring.html (скачиваются с GitHub). Описание: monitoring.md
 #
 #  Без меню:  --install          установить (вызывает server_setup.sh)
@@ -29,6 +29,8 @@ RUN_USER="srvmon"
 CERTS="/root/my_cert"                         # сюда ssl.sh кладёт сертификаты
 IPT_FILE="/etc/iptables/rules.v4"
 DEFAULT_PORT=8095
+SPEEDTEST_VERSION="1.2.0"
+SPEEDTEST_URL="${SPEEDTEST_URL:-https://install.speedtest.net/app/cli}"
 
 ok()   { echo -e "${GREEN}✅ $*${NC}"; }
 err()  { echo -e "${RED}❌ $*${NC}"; }
@@ -110,6 +112,29 @@ get_files() {
     fi
     rm -rf "$tmp"
     [[ -f "$DIR/monitoring.py" && -f "$DIR/index.html" ]]
+}
+
+# Программа Speedtest от Ookla для раздела «Скорость». Без неё страница работает, только без проверки скорости
+get_speedtest() {
+    local tmp arch sum
+    [[ -x "$DIR/speedtest" ]] && HOME=/tmp timeout 20 "$DIR/speedtest" --version 2>/dev/null | grep -qF "$SPEEDTEST_VERSION" && return 0
+    arch=$(uname -m)
+    # Контрольные суммы архивов версии 1.2.0; при смене SPEEDTEST_VERSION поменять и их
+    case "$arch" in
+        aarch64) sum=3953d231da3783e2bf8904b6dd72767c5c6e533e163d3742fd0437affa431bd3 ;;
+        x86_64)  sum=5690596c54ff9bed63fa3732f818a05dbc2db19ad36ed68f21ca5f64d5cfeeb7 ;;
+        *) note "Для процессора $arch программы Speedtest нет, раздел «Скорость» работать не будет."; return 1 ;;
+    esac
+    tmp=$(mktemp -d) || return 1
+    if curl -fsSL --max-time 60 -o "$tmp/s.tgz" "$SPEEDTEST_URL/ookla-speedtest-${SPEEDTEST_VERSION}-linux-${arch}.tgz" \
+        && echo "$sum  $tmp/s.tgz" | sha256sum -c --status \
+        && tar -xzf "$tmp/s.tgz" -C "$tmp" --no-same-owner speedtest \
+        && HOME="$tmp" timeout 20 "$tmp/speedtest" --version 2>/dev/null | grep -qF "$SPEEDTEST_VERSION"; then
+        install -m 755 "$tmp/speedtest" "$DIR/speedtest.new" && mv "$DIR/speedtest.new" "$DIR/speedtest" && rm -rf "$tmp" && return 0
+    fi
+    rm -rf "$tmp"
+    note "Не удалось скачать программу Speedtest, раздел «Скорость» пока не работает. Попробую снова при следующем открытии этого меню."
+    return 1
 }
 
 # Копия скрипта на сервере: через неё ssl.sh включает HTTPS, а служба обновляет сертификат
@@ -196,7 +221,7 @@ install_all() {
     local port need=()
     if installed; then
         echo "Веб-сервер уже установлен, обновляю. Логин и пароль прежние."
-        save_self; get_files; write_unit; firewall open "$(get PORT)"
+        save_self; get_files; get_speedtest; write_unit; firewall open "$(get PORT)"
         restart || return 1
         show_address; return 0
     fi
@@ -207,6 +232,7 @@ install_all() {
     fi
     save_self || { err "Не удалось сохранить копию скрипта в $DIR."; return 1; }
     get_files || { err "Не удалось скачать файлы страницы. Проверьте интернет и попробуйте снова."; return 1; }
+    get_speedtest
     port=$DEFAULT_PORT
     while port_busy "$port"; do port=$((port + 1)); done
     id "$RUN_USER" >/dev/null 2>&1 || useradd -r -M -d /nonexistent -s /usr/sbin/nologin "$RUN_USER" || return 1
@@ -334,12 +360,13 @@ esac
 if installed; then
     save_self
     get_files && (( CHANGED )) && { write_unit; restart && ok "Страница обновлена до новой версии."; }
+    get_speedtest
 fi
 
 while true; do
     echo -e "\n${YELLOW}=== Веб-сервер (состояние сервера в браузере): $(state) ===${NC}"
     if ! installed; then
-        echo "Страница в браузере: процессор, память, диск, сеть и программы. Только просмотр."
+        echo "Страница в браузере: процессор, память, диск, сеть, программы и проверка скорости. Менять сервер через неё нельзя."
         echo "1. Установить"
         echo "0. Выход"
         read -rp "Выберите пункт [0-1]: " choice || exit 0

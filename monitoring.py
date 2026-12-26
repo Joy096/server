@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Веб-страница с состоянием сервера: процессор, память, диск, сеть, программы. Только просмотр.
+"""Веб-страница с состоянием сервера: процессор, память, диск, сеть, программы и проверка скорости (Speedtest).
 
 Ставится и настраивается скриптом monitoring.sh. Работает от отдельного пользователя без прав,
 ничего на сервере не меняет. Нужен только стандартный Python (подпись отпечатка проверяет openssl).
 """
-import base64, glob, gzip, hashlib, hmac, http.cookies, json, os, re, secrets, signal, socket, ssl, subprocess, sys, tempfile, threading, time
+import base64, glob, gzip, hashlib, hmac, http.cookies, json, os, re, secrets, signal, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = os.environ.get("MONITORING_CONF", "/etc/monitoring")
 STATE = os.environ.get("STATE_DIRECTORY", "/var/lib/monitoring")
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
+SPEEDTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "speedtest")   # программа Ookla, её ставит monitoring.sh
 SESSION = 30 * 86400      # вход помнится 30 дней
 STEP, DAY = 300, 86400    # история: точка раз в 5 минут, хранится сутки
 
@@ -229,6 +230,134 @@ class Monitor:
         return {**self.now, "host": self.host, "os": self.os, "time": int(time.time()), "programs": self.programs()}
 
 
+# --- Скорость интернета (Speedtest от Ookla) ---
+
+class Speed:
+    """Одна проверка за раз, только по кнопке. Последние 50 результатов хранятся в speed.json."""
+    LIST = "https://www.speedtest.net/api/js/servers?engine=js&https_functional=true&limit=30&search="
+
+    def __init__(self):
+        self.file = os.path.join(STATE, "speed.json")
+        self.lock, self.near = threading.Lock(), (0, [])
+        self.history = load(self.file, [])
+        self.now, self.running, self.ended, self.fail = None, False, -1e9, ""
+
+    def command(self, *args):
+        # Без HOME программа Ookla падает; там же она хранит согласие с лицензией
+        return subprocess.Popen([SPEEDTEST, "--accept-license", "--accept-gdpr", *args], env={"HOME": STATE, "LANG": "C.UTF-8"},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+
+    def state(self):
+        with self.lock:
+            return {"ready": os.access(SPEEDTEST, os.X_OK), "running": self.running, "now": self.now, "error": self.fail if time.monotonic() - self.ended < 600 else "", "history": self.history}
+
+    def start(self, server):
+        """Запустить проверку. Возвращает текст ошибки или пустую строку."""
+        if not os.access(SPEEDTEST, os.X_OK):
+            return "Программа Speedtest не установлена. На сервере откройте main.sh, пункт 3: она поставится сама."
+        with self.lock:
+            left = 60 - (time.monotonic() - self.ended)
+            if self.running:
+                return "Проверка уже идёт."
+            if left > 0:
+                return f"Следующую проверку можно начать через {int(left) + 1} с."
+            self.running, self.fail = True, ""
+            self.now = {"phase": "start", "isp": "", "server": None, "ping": None, "down": [], "up": []}
+        threading.Thread(target=self.run, args=(server,), daemon=True).start()
+        return ""
+
+    def run(self, server):
+        result, problem, p, timer = None, "", None, None
+        try:
+            p = self.command("--format=jsonl", "--progress=yes", "--progress-update-interval=250", *(["--server-id", server] if server else []))
+            timer = threading.Timer(120, p.kill)
+            timer.start()
+            for line in p.stdout:
+                try:
+                    d = json.loads(line)
+                    kind = d["type"]
+                    if kind == "result":
+                        result = self.result(d)
+                    elif kind == "log" and d.get("level") == "error":
+                        problem = str(d.get("message", ""))
+                    else:
+                        self.step(kind, d)
+                except (ValueError, KeyError, TypeError):
+                    problem = line.strip() or problem
+            p.wait()
+        except OSError as e:
+            problem = str(e)
+        finally:
+            if timer:
+                timer.cancel()
+            if p and p.poll() is None:
+                p.kill()
+        with self.lock:
+            if result:
+                self.history = [result, *self.history][:50]
+                try:
+                    save(self.file, self.history)
+                except OSError as e:
+                    print(f"Не удалось сохранить проверку скорости: {e}", flush=True)
+            else:
+                self.fail = "Проверка не удалась. " + ("Этот сервер не ответил, выберите другой или «Автоматически»." if server else "Попробуйте ещё раз через минуту.")
+                print(f"Проверка скорости не удалась: {problem[:300]}", flush=True)
+            self.running, self.now, self.ended = False, None, time.monotonic()
+
+    @staticmethod
+    def server(d):
+        return {"id": str(d["id"]), "name": str(d["name"]), "city": str(d["location"]), "country": str(d.get("country", ""))}
+
+    def step(self, kind, d):
+        with self.lock:
+            now = self.now
+            if kind == "testStart":
+                now.update(isp=str(d.get("isp", "")), server=self.server(d["server"]), phase="ping")
+            elif kind == "ping":
+                now.update(phase="ping", ping=round(d["ping"]["latency"], 1))
+            elif kind in ("download", "upload"):
+                key = "down" if kind == "download" else "up"
+                now["phase"] = key
+                # Доля пройденного и скорость в Мбит/с; bandwidth программа даёт в байтах в секунду
+                now[key].append([round(d[kind]["progress"], 3), round(d[kind]["bandwidth"] * 8e-6, 1)])
+
+    def result(self, d):
+        with self.lock:
+            graph = {k: self.now[k] for k in ("down", "up")}
+        self.history = [{k: v for k, v in x.items() if k != "graph"} for x in self.history]   # график нужен только последней
+        return {"time": int(time.time()), "isp": str(d.get("isp", "")), "server": self.server(d["server"]), "ping": round(d["ping"]["latency"], 1),
+                "down": round(d["download"]["bandwidth"] * 8e-6, 1), "up": round(d["upload"]["bandwidth"] * 8e-6, 1),
+                "loss": d.get("packetLoss"), "bytes": d["download"]["bytes"] + d["upload"]["bytes"], "graph": graph}
+
+    def servers(self, query):
+        """Серверы для проверки: поиск по миру через сайт Speedtest, а если он не ответил, ближайшие от самой программы."""
+        at, near = self.near
+        if not query and near and time.monotonic() - at < 600:
+            return {"servers": near, "all": True}
+        try:
+            q = urllib.request.Request(self.LIST + urllib.parse.quote(query), headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(q, timeout=8) as r:
+                found = [{"id": str(x["id"]), "name": str(x["sponsor"]), "city": str(x["name"]), "country": str(x["country"]), "cc": str(x.get("cc", "")), "km": x.get("distance")}
+                         for x in json.loads(r.read(500000))]
+            if not query and found:
+                self.near = time.monotonic(), found
+            return {"servers": found, "all": True}
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(f"Поиск серверов Speedtest не ответил: {e!r}", flush=True)
+        try:
+            p = self.command("--servers", "--format=json")
+            try:
+                out = p.communicate(timeout=20)[0]
+            finally:
+                p.kill()
+            line = next(x for x in out.splitlines() if x.startswith("{") and '"servers"' in x)
+            near = [self.server(x) for x in json.loads(line)["servers"]]
+        except (OSError, ValueError, KeyError, TypeError, StopIteration, subprocess.SubprocessError):
+            pass
+        low = query.lower()
+        return {"servers": [x for x in near if low in f"{x['name']} {x['city']} {x['country']}".lower()], "all": False}
+
+
 # --- Вход ---
 
 def scrypt(password, salt):
@@ -418,6 +547,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/history":
             with self.server.monitor.lock:
                 return self.json(self.server.monitor.history)
+        if path == "/api/speed":
+            return self.json(self.server.speed.state())
+        if path == "/api/speed/servers":
+            q = urllib.parse.parse_qs(self.path.partition("?")[2]).get("q", [""])[0]
+            return self.json(self.server.speed.servers(q.strip()[:60]))
         if path == "/api/keys":
             return self.json({"user": auth.name, "uid": b64(hashlib.sha256(auth.secret).digest()[:16]), "challenge": auth.challenge("add"),
                               "keys": [{k: x[k] for k in ("id", "name", "added")} for x in auth.keys]})
@@ -444,10 +578,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(f"Слишком много попыток. Подождите {max(1, round(wait / 60))} мин." if wait else "Логин или пароль не подходят", 403)
         if self.path == "/api/logout":
             return self.json({"ok": True}, Set_Cookie=f"{self.cookie_name}=; Max-Age=0" + self.cookie)
-        if self.path not in ("/api/key/login", "/api/key/add", "/api/key/del"):
+        if self.path not in ("/api/key/login", "/api/key/add", "/api/key/del", "/api/speed/start"):
             return self.error("Нет такой страницы", 404)
         if self.path != "/api/key/login" and not self.logged():
             return self.error("Нужно войти", 401)
+        if self.path == "/api/speed/start":
+            server = str(d.get("server") or "")
+            if server and not re.fullmatch(r"[0-9]{1,8}", server):
+                return self.error("Неверный запрос")
+            problem = self.server.speed.start(server)
+            if problem:
+                return self.error(problem, 409)
+            print(f"Проверка скорости: {ip}", flush=True)
+            return self.json({"ok": True})
         if self.path == "/api/key/del":
             auth.del_key(d.get("id"))
             return self.json({"ok": True})
@@ -470,7 +613,7 @@ class Server(ThreadingHTTPServer):
     daemon_threads, allow_reuse_address, request_queue_size = True, True, 32
 
     def __init__(self, conf):
-        self.conf, self.auth, self.monitor = conf, Auth(), Monitor()
+        self.conf, self.auth, self.monitor, self.speed = conf, Auth(), Monitor(), Speed()
         with open(PAGE, "rb") as f:
             self.page = f.read()
         self.page_gz = gzip.compress(self.page, 9)

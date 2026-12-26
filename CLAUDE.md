@@ -18,7 +18,7 @@
 | `lampa.sh` | `lampa.md` | Lampa на сервере (сайт через nginx), уведомления Lampa в Telegram |
 | `adguard_home.sh` | `adguard_home.md` | AdGuard Home (snap), копия настроек на Google Drive |
 | `server_setup.sh` | `server_setup.md` | базовая настройка нового сервера, автообновление |
-| `monitoring.sh` | `monitoring.md` | состояние сервера в браузере (`monitoring.py`, `monitoring.html`): процессор, память, диск, сеть, программы; только просмотр, вход по паролю и отпечатку |
+| `monitoring.sh` | `monitoring.md` | состояние сервера в браузере (`monitoring.py`, `monitoring.html`): процессор, память, диск, сеть, программы, проверка скорости (Speedtest); настроек сервера не меняет, вход по паролю и отпечатку |
 | `claude_access.sh` | `claude_access.md` | доступ Claude Code к серверу по SSH только для просмотра (пользователь `claude-view`, одна команда `claude-view`) |
 | `minecraft_bedrock.sh` | `minecraft_bedrock.md` | серверы Minecraft Bedrock: установка, настройки, копии (и на Google Диск), обновление, автоматическая оптимизация под Micro и Ampere, веб-панель (`minecraft_panel.py`, `minecraft_panel.html`), перенос мира с планшета вместе с вещами (`minecraft_world.py`) |
 | `main.sh` | `main.md` | общее меню, запускает любой скрипт репозитория по номеру (свежая версия с GitHub) |
