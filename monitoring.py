@@ -4,7 +4,7 @@
 Ставится и настраивается скриптом monitoring.sh. Работает от отдельного пользователя без прав,
 ничего на сервере не меняет. Нужен только стандартный Python (подпись отпечатка проверяет openssl).
 """
-import base64, glob, gzip, hashlib, hmac, http.cookies, json, os, re, secrets, signal, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, glob, gzip, hashlib, hmac, http.cookies, json, os, re, secrets, signal, socket, ssl, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = os.environ.get("MONITORING_CONF", "/etc/monitoring")
@@ -236,12 +236,10 @@ class Speed:
     """Одна проверка за раз, только по кнопке. Последние 50 результатов хранятся в speed.json."""
     # Службы защиты VPN из torrserver.sh и qbittorrent.sh: по ним видно, что VPN настроен. Таблицы их маршрутов: 100 и 101
     VPN = [UNITS + "torrserver-killswitch.service", UNITS + "qbittorrent-killswitch.service"]
-    LIST = "https://www.speedtest.net/api/js/servers?engine=js&https_functional=true&limit=30&search="
 
     def __init__(self):
         self.file = os.path.join(STATE, "speed.json")
         self.lock, self.near = threading.Lock(), (0, [])
-        self.asking, self.found = threading.Lock(), {}   # поиск серверов: по одному запросу, прошлые ответы
         self.history = load(self.file, [])
         self.now, self.running, self.fail = None, False, ""
         self.ended, self.way = {False: -1e9, True: -1e9}, False   # когда закончилась прошлая проверка: напрямую и через VPN
@@ -379,41 +377,16 @@ class Speed:
             print(f"Программа Speedtest не дала список серверов: {e!r}", flush=True)
         return near
 
-    def search(self, query):
-        """Поиск по миру через сайт Speedtest. На частые запросы сайт отвечает 429, поэтому они идут по одному,
-        ответы помним, а при 429 ждём, сколько он просит."""
-        with self.asking:
-            if query in self.found:
-                return self.found[query]
-            for wait in (1, 2, 4, 0):
-                try:
-                    q = urllib.request.Request(self.LIST + urllib.parse.quote(query), headers={"User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(q, timeout=8) as r:
-                        found = [{"id": str(x["id"]), "name": str(x["sponsor"]), "city": str(x["name"]), "country": str(x["country"]), "cc": str(x.get("cc", "")), "km": x.get("distance")}
-                                 for x in json.loads(r.read(500000))]
-                    break
-                except urllib.error.HTTPError as e:
-                    if e.code != 429 or not wait:
-                        raise
-                    after = e.headers.get("Retry-After", "")
-                    time.sleep(min(int(after), 8) if after.isdigit() else wait)
-            if len(self.found) > 200:
-                self.found.clear()
-            self.found[query] = found
-            return found
 
-    def servers(self, query):
-        """Без запроса ближайшие серверы, с запросом поиск по миру. Если сайт не ответил, ищем среди ближайших."""
-        near = self.nearest()
-        if not query and near:
-            return {"servers": near, "all": True}
-        try:
-            return {"servers": self.search(query), "all": True}
-        except (OSError, ValueError, KeyError, TypeError) as e:
-            print(f"Поиск серверов Speedtest не ответил: {e!r}", flush=True)
-            why = f"код {e.code}" if isinstance(e, urllib.error.HTTPError) else "нет связи с сайтом Speedtest" if isinstance(e, OSError) else "сайт ответил непонятно"
-        low = query.lower()
-        return {"servers": [x for x in near if low in f"{x['name']} {x['city']} {x['country']}".lower()], "all": False, "why": why}
+# Поиск серверов по миру. Серверу сайт Speedtest отказывает (403), поэтому спрашивает браузер. Сайт отдаёт ответ
+# только скриптом, и чужой скрипт работает в отдельном окошке-песочнице: ни страницы, ни входа ему не видно.
+FINDER_CSP = "default-src 'none'; script-src 'unsafe-inline' https://www.speedtest.net; frame-ancestors 'self'; sandbox allow-scripts"
+FINDER = """<!DOCTYPE html><meta charset="utf-8"><script>
+const say=x=>parent.postMessage(x,'*');let got=0;
+function found(x){got=1;say(x)}
+const s=document.createElement('script');s.onload=()=>got||say(null);s.onerror=()=>say(null);
+s.src='https://www.speedtest.net/api/js/servers?engine=js&https_functional=true&limit=50&callback=found&search='+location.hash.slice(1);
+document.head.append(s)</script>"""
 
 
 # --- Вход ---
@@ -596,6 +569,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/hello":
             # До входа видно только это: включён ли HTTPS и добавлен ли хоть один отпечаток
             return self.json({"logged": self.logged(), "domain": conf["domain"], "keys": len(auth.keys) > 0, "challenge": auth.challenge("get")})
+        if path == "/finder":
+            return self.send(200, FINDER.encode(), "text/html", **{"Content-Security-Policy": FINDER_CSP})
         if not path.startswith("/api/"):
             return self.error("Нет такой страницы", 404)
         if not self.logged():
@@ -608,8 +583,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/speed":
             return self.json(self.server.speed.state())
         if path == "/api/speed/servers":
-            q = urllib.parse.parse_qs(self.path.partition("?")[2]).get("q", [""])[0]
-            return self.json(self.server.speed.servers(q.strip()[:60]))
+            return self.json(self.server.speed.nearest())
         if path == "/api/keys":
             return self.json({"user": auth.name, "uid": b64(hashlib.sha256(auth.secret).digest()[:16]), "challenge": auth.challenge("add"),
                               "keys": [{k: x[k] for k in ("id", "name", "added")} for x in auth.keys]})
@@ -676,7 +650,7 @@ class Server(ThreadingHTTPServer):
             self.page = f.read()
         self.page_gz = gzip.compress(self.page, 9)
         js = re.search(rb"<script>(.*?)</script>", self.page, re.S)[1]
-        self.csp = ("default-src 'none'; connect-src 'self'; img-src data:; font-src https://fonts.gstatic.com; "
+        self.csp = ("default-src 'none'; connect-src 'self'; frame-src 'self'; img-src data:; font-src https://fonts.gstatic.com; "
                     "style-src 'unsafe-inline' https://fonts.googleapis.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; "
                     f"script-src 'sha256-{base64.b64encode(hashlib.sha256(js).digest()).decode()}'")
         self.tls, self.slots = None, threading.BoundedSemaphore(60)

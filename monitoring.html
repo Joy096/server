@@ -189,7 +189,7 @@ const T={
 let Q=null,srv=null,qt=0,qrun=0,way=mem.get('way')==='vpn';const inVpn=()=>!!Q&&(Q.now?!!Q.now.vpn:!!Q.vpn&&way);try{srv=JSON.parse(mem.get('srv'))}catch{}
 const CITY={Kyiv:'Киев',Kiev:'Киев',Lviv:'Львов',Odesa:'Одесса',Odessa:'Одесса',Kharkiv:'Харьков',Dnipro:'Днепр',Zaporizhzhia:'Запорожье',Vinnytsia:'Винница',Poltava:'Полтава',Chernihiv:'Чернигов',Cherkasy:'Черкассы','Ivano-Frankivsk':'Ивано-Франковск',Ternopil:'Тернополь',Rivne:'Ровно',Lutsk:'Луцк',Uzhhorod:'Ужгород',Chernivtsi:'Черновцы',Khmelnytskyi:'Хмельницкий',Zhytomyr:'Житомир',Mykolaiv:'Николаев',Kherson:'Херсон',Sumy:'Сумы',Kropyvnytskyi:'Кропивницкий','Frankfurt am Main':'Франкфурт',Frankfurt:'Франкфурт',Berlin:'Берлин',Munich:'Мюнхен',Hamburg:'Гамбург',Dusseldorf:'Дюссельдорф','Düsseldorf':'Дюссельдорф',Cologne:'Кёльн',Stuttgart:'Штутгарт',Warsaw:'Варшава',Krakow:'Краков','Kraków':'Краков',Wroclaw:'Вроцлав',Prague:'Прага',Vienna:'Вена',Budapest:'Будапешт',Bucharest:'Бухарест',Bratislava:'Братислава',Amsterdam:'Амстердам',Brussels:'Брюссель',Paris:'Париж',London:'Лондон',Madrid:'Мадрид',Rome:'Рим',Milan:'Милан',Zurich:'Цюрих',Stockholm:'Стокгольм',Vilnius:'Вильнюс',Riga:'Рига',Tallinn:'Таллин',Istanbul:'Стамбул','New York':'Нью-Йорк'};
 const UKR={'київ':'Kyiv','львів':'Lviv','одеса':'Odesa','харків':'Kharkiv','дніпро':'Dnipro','запоріжжя':'Zaporizhzhia','вінниця':'Vinnytsia','чернігів':'Chernihiv','черкаси':'Cherkasy','івано-франківськ':'Ivano-Frankivsk','тернопіль':'Ternopil','рівне':'Rivne','луцьк':'Lutsk','чернівці':'Chernivtsi','миколаїв':'Mykolaiv','суми':'Sumy','франкфурт-на-майне':'Frankfurt','київстар':'Kyivstar','киевстар':'Kyivstar'};
-const city=c=>CITY[c]||c,eng=q=>{const l=q.toLowerCase();if(!/[а-яёіїєґ]/.test(l))return q;return UKR[l]||(Object.entries(CITY).find(([,r])=>r.toLowerCase()===l)||Object.entries(CITY).find(([,r])=>l.length>2&&r.toLowerCase().startsWith(l))||[q])[0]};
+const city=c=>CITY[c]||c,eng=q=>{const l=q.toLowerCase();if(!/[а-яёіїєґ]/.test(l))return [q];const c=Object.entries(CITY),u=CITY[UKR[l]]?CITY[UKR[l]].toLowerCase():l,same=c.filter(([,r])=>r.toLowerCase()===u),near=c.find(([,r])=>l.length>2&&r.toLowerCase().startsWith(u));return same.length?same.map(x=>x[0]):[UKR[l]||(near||[q])[0]]};
 const PH={start:'подключение',ping:'задержка',down:'загрузка',up:'отдача'},mb=n=>n==null?'…':n<10?f(n,1):Math.round(n).toLocaleString('ru-UA');
 const when=t=>{const d=new Date(t*1e3),n=new Date(),y=new Date();y.setDate(y.getDate()-1);return d.toDateString()===n.toDateString()?'сегодня':d.toDateString()===y.toDateString()?'вчера':d.toLocaleDateString('ru-UA',{day:'numeric',month:'short'}).replace('.','')};
 // Что показать: идущая проверка или последняя
@@ -235,9 +235,15 @@ const pollQ=async id=>{clearTimeout(qt);if(id!==qrun||tab!=='speed'||document.hi
  if(id===qrun)qt=setTimeout(pollQ,Q&&Q.running?300:5e3,id)};
 const openQ=()=>pollQ(++qrun);
 const land=x=>{try{return x.cc?new Intl.DisplayNames(['ru'],{type:'region'}).of(x.cc):x.country}catch{return x.country}};
-let sq=0,found=[];
+let sq=0,found=[];const seen={};
+// Поиск по миру идёт с этого устройства, в окошке-песочнице /finder: ответу не доверяем и берём из него только нужное
+const world=q=>seen[q]?Promise.resolve(seen[q]):new Promise((ok,no)=>{const w=document.createElement('iframe');w.hidden=true;w.setAttribute('sandbox','allow-scripts');w.src='/finder#'+encodeURIComponent(q);
+ const end=x=>{clearTimeout(t);removeEventListener('message',on);w.remove();if(!Array.isArray(x))return no(Object.assign(Error('Сайт Speedtest не ответил вашему браузеру. Если включён блокировщик рекламы, отключите его для этой страницы. Или сотрите текст, чтобы увидеть ближайшие серверы.'),{code:403}));
+  ok(seen[q]=x.filter(s=>s&&/^\d{1,9}$/.test(s.id)&&s.cc!=='RU').map(s=>({id:String(s.id),name:String(s.sponsor),city:String(s.name),country:String(s.country),cc:String(s.cc||'')})))};
+ const on=e=>{if(e.source===w.contentWindow)end(e.data)},t=setTimeout(end,12000);addEventListener('message',on);document.body.append(w)});
 const servers=async()=>{const id=++sq,q=$('#sfind').value.trim();$('#snote').textContent='Ищу серверы…';
- try{const d=await api('speed/servers?q='+encodeURIComponent(eng(q)));if(id!==sq)return;found=d.servers;$('#snote').textContent=!found.length&&d.all?'Ничего не нашлось. Попробуйте другой город или его название по-английски.':d.all?'':found.length?`Поиск по миру не ответил (${d.why}), показаны только ближайшие серверы.`:`Поиск по миру не ответил (${d.why}). Попробуйте через минуту или сотрите текст, чтобы увидеть ближайшие серверы.`}
+ try{let l;if(!q)l=await api('speed/servers');else for(const w of eng(q)){l=await world(w);if(id!==sq)return;if(l.length)break}
+  if(id!==sq)return;found=l;$('#snote').textContent=l.length||!q?'':'Ничего не нашлось. Попробуйте другой город или его название по-английски.'}
  catch(e){if(id!==sq)return;found=[];$('#snote').textContent=said(e)}
  const one=(i,on,a,b,km)=>`<button data-srv="${i}" aria-pressed="${on}"><b>${esc(a)}</b><span>${esc(b)}</span>${km==null?'':`<i>${esc(Math.round(km).toLocaleString('ru-UA'))} км</i>`}</button>`;
  // Уже проверенные серверы держим под рукой: они доступны, даже если поиск не отвечает
