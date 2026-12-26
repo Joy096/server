@@ -237,13 +237,13 @@ const openQ=()=>pollQ(++qrun);
 const land=x=>{try{return x.cc?new Intl.DisplayNames(['ru'],{type:'region'}).of(x.cc):x.country}catch{return x.country}};
 let sq=0,found=[];
 const servers=async()=>{const id=++sq,q=$('#sfind').value.trim();$('#snote').textContent='Ищу серверы…';
- try{const d=await api('speed/servers?q='+encodeURIComponent(eng(q)));if(id!==sq)return;found=d.servers;$('#snote').textContent=!found.length&&d.all?'Ничего не нашлось. Попробуйте другой город или его название по-английски.':d.all?'':found.length?'Поиск по миру сейчас не отвечает, показаны только ближайшие серверы.':'Поиск серверов сейчас не отвечает. Выберите «Автоматически» или попробуйте позже.'}
+ try{const d=await api('speed/servers?q='+encodeURIComponent(eng(q)));if(id!==sq)return;found=d.servers;$('#snote').textContent=!found.length&&d.all?'Ничего не нашлось. Попробуйте другой город или его название по-английски.':d.all?'':found.length?`Поиск по миру не ответил (${d.why}), показаны только ближайшие серверы.`:`Поиск по миру не ответил (${d.why}). Попробуйте через минуту или сотрите текст, чтобы увидеть ближайшие серверы.`}
  catch(e){if(id!==sq)return;found=[];$('#snote').textContent=said(e)}
  const one=(i,on,a,b,km)=>`<button data-srv="${i}" aria-pressed="${on}"><b>${esc(a)}</b><span>${esc(b)}</span>${km==null?'':`<i>${esc(Math.round(km).toLocaleString('ru-UA'))} км</i>`}</button>`;
  // Уже проверенные серверы держим под рукой: они доступны, даже если поиск не отвечает
  const used=q?[]:[...new Map((Q?Q.history:[]).map(h=>[h.server.id,h.server])).values()].slice(0,3),ids=new Set(used.map(x=>x.id));found=[...used,...found.filter(x=>!ids.has(x.id))];
  $('#slist').innerHTML=(q?'':one(-1,!srv,'Автоматически','ближайший сервер'))+found.map((x,i)=>one(i,!!srv&&srv.id===x.id,city(x.city),`${x.name}${x.country?', '+land(x):''}`,x.km)).join('')};
-let st=0;$('#sfind').oninput=()=>{clearTimeout(st);st=setTimeout(servers,400)};$('#sclose').onclick=()=>$('#srvs').close();
+let st=0;$('#sfind').oninput=()=>{clearTimeout(st);st=setTimeout(servers,700)};$('#sclose').onclick=()=>$('#srvs').close();
 const startQ=async()=>{$('#go').disabled=true;try{await api('speed/start',{server:srv?srv.id:'',vpn:inVpn()});openQ()}catch(e){if(e.code===401)return boot();if(Q){Q.error=said(e);Q.errvpn=inVpn()}paintQ()}};
 // ---- график за сутки
 const draw=el=>{const W=el.clientWidth,h=+el.dataset.h;if(!W||!S)return;const full=view==='day',k=full?pick:'cpu',g=M[k][1],r=rows(),pc=k!=='net';

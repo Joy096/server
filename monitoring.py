@@ -4,7 +4,7 @@
 Ставится и настраивается скриптом monitoring.sh. Работает от отдельного пользователя без прав,
 ничего на сервере не меняет. Нужен только стандартный Python (подпись отпечатка проверяет openssl).
 """
-import base64, glob, gzip, hashlib, hmac, http.cookies, json, os, re, secrets, signal, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import base64, glob, gzip, hashlib, hmac, http.cookies, json, os, re, secrets, signal, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = os.environ.get("MONITORING_CONF", "/etc/monitoring")
@@ -241,6 +241,7 @@ class Speed:
     def __init__(self):
         self.file = os.path.join(STATE, "speed.json")
         self.lock, self.near = threading.Lock(), (0, [])
+        self.asking, self.found = threading.Lock(), {}   # поиск серверов: по одному запросу, прошлые ответы
         self.history = load(self.file, [])
         self.now, self.running, self.fail = None, False, ""
         self.ended, self.way = {False: -1e9, True: -1e9}, False   # когда закончилась прошлая проверка: напрямую и через VPN
@@ -360,21 +361,11 @@ class Speed:
                 "down": round(d["download"]["bandwidth"] * 8e-6, 1), "up": round(d["upload"]["bandwidth"] * 8e-6, 1),
                 "loss": d.get("packetLoss"), "bytes": d["download"]["bytes"] + d["upload"]["bytes"], "graph": graph}
 
-    def servers(self, query):
-        """Серверы для проверки: поиск по миру через сайт Speedtest, а если он не ответил, ближайшие от самой программы."""
+    def nearest(self):
+        """Ближайшие серверы от самой программы Ookla, список помним 10 минут."""
         at, near = self.near
-        if not query and near and time.monotonic() - at < 600:
-            return {"servers": near, "all": True}
-        try:
-            q = urllib.request.Request(self.LIST + urllib.parse.quote(query), headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(q, timeout=8) as r:
-                found = [{"id": str(x["id"]), "name": str(x["sponsor"]), "city": str(x["name"]), "country": str(x["country"]), "cc": str(x.get("cc", "")), "km": x.get("distance")}
-                         for x in json.loads(r.read(500000))]
-            if not query and found:
-                self.near = time.monotonic(), found
-            return {"servers": found, "all": True}
-        except (OSError, ValueError, KeyError, TypeError) as e:
-            print(f"Поиск серверов Speedtest не ответил: {e!r}", flush=True)
+        if near and time.monotonic() - at < 600:
+            return near
         try:
             p = self.command("--servers", "--format=json")
             try:
@@ -383,10 +374,46 @@ class Speed:
                 p.kill()
             line = next(x for x in out.splitlines() if x.startswith("{") and '"servers"' in x)
             near = [self.server(x) for x in json.loads(line)["servers"]]
-        except (OSError, ValueError, KeyError, TypeError, StopIteration, subprocess.SubprocessError):
-            pass
+            self.near = time.monotonic(), near
+        except (OSError, ValueError, KeyError, TypeError, StopIteration, subprocess.SubprocessError) as e:
+            print(f"Программа Speedtest не дала список серверов: {e!r}", flush=True)
+        return near
+
+    def search(self, query):
+        """Поиск по миру через сайт Speedtest. На частые запросы сайт отвечает 429, поэтому они идут по одному,
+        ответы помним, а при 429 ждём, сколько он просит."""
+        with self.asking:
+            if query in self.found:
+                return self.found[query]
+            for wait in (1, 2, 4, 0):
+                try:
+                    q = urllib.request.Request(self.LIST + urllib.parse.quote(query), headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(q, timeout=8) as r:
+                        found = [{"id": str(x["id"]), "name": str(x["sponsor"]), "city": str(x["name"]), "country": str(x["country"]), "cc": str(x.get("cc", "")), "km": x.get("distance")}
+                                 for x in json.loads(r.read(500000))]
+                    break
+                except urllib.error.HTTPError as e:
+                    if e.code != 429 or not wait:
+                        raise
+                    after = e.headers.get("Retry-After", "")
+                    time.sleep(min(int(after), 8) if after.isdigit() else wait)
+            if len(self.found) > 200:
+                self.found.clear()
+            self.found[query] = found
+            return found
+
+    def servers(self, query):
+        """Без запроса ближайшие серверы, с запросом поиск по миру. Если сайт не ответил, ищем среди ближайших."""
+        near = self.nearest()
+        if not query and near:
+            return {"servers": near, "all": True}
+        try:
+            return {"servers": self.search(query), "all": True}
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(f"Поиск серверов Speedtest не ответил: {e!r}", flush=True)
+            why = f"код {e.code}" if isinstance(e, urllib.error.HTTPError) else "нет связи с сайтом Speedtest" if isinstance(e, OSError) else "сайт ответил непонятно"
         low = query.lower()
-        return {"servers": [x for x in near if low in f"{x['name']} {x['city']} {x['country']}".lower()], "all": False}
+        return {"servers": [x for x in near if low in f"{x['name']} {x['city']} {x['country']}".lower()], "all": False, "why": why}
 
 
 # --- Вход ---
