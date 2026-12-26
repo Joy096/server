@@ -242,6 +242,7 @@ class Speed:
         self.lock, self.near = threading.Lock(), (0, [])
         self.history = load(self.file, [])
         self.now, self.running, self.fail = None, False, ""
+        self.proc, self.halt = None, False   # программа Ookla, пока идёт проверка, и нажат ли «Стоп»
         self.ended, self.way = {False: -1e9, True: -1e9}, False   # когда закончилась прошлая проверка: напрямую и через VPN
 
     def command(self, *args):
@@ -281,9 +282,17 @@ class Speed:
             if left > 0:
                 return f"Следующую проверку можно начать через {int(left) + 1} с."
             self.running, self.fail, self.way = True, "", vpn
+            self.proc, self.halt = None, False
             self.now = {"vpn": vpn, "via": via, "phase": "start", "isp": "", "server": None, "ping": None, "down": [], "up": []}
         threading.Thread(target=self.run, args=(server, via), daemon=True).start()
         return ""
+
+    def stop(self):
+        with self.lock:
+            if self.running:
+                self.halt = True
+                if self.proc:
+                    self.proc.kill()
 
     @staticmethod
     def received(via):
@@ -295,6 +304,10 @@ class Speed:
             # --interface привязывает соединения к туннелю: пропадёт туннель, программа выдаст ошибку, а не пойдёт напрямую
             before = self.received(via) if via else 0
             p = self.command("--format=jsonl", "--progress=yes", "--progress-update-interval=250", *(["--server-id", server] if server else []), *(["--interface", via] if via else []))
+            with self.lock:
+                self.proc = p
+                if self.halt:   # «Стоп» нажали раньше, чем программа запустилась
+                    p.kill()
             timer = threading.Timer(120, p.kill)
             timer.start()
             for line in p.stdout:
@@ -328,10 +341,11 @@ class Speed:
                     save(self.file, self.history)
                 except OSError as e:
                     print(f"Не удалось сохранить проверку скорости: {e}", flush=True)
-            else:
+            elif not self.halt:
                 self.fail = ("Проверка через VPN не удалась: VPN или сервер для проверки не ответил. " if via else "Проверка не удалась. ") + ("Этот сервер не ответил, выберите другой или «Автоматически»." if server else "Попробуйте ещё раз через минуту.")
                 print(f"Проверка скорости не удалась: {problem[:300]}", flush=True)
-            self.running, self.now, self.ended[self.way] = False, None, time.monotonic()
+            # После «Стоп» паузы нет: можно сразу начать с другим сервером
+            self.running, self.now, self.proc, self.ended[self.way] = False, None, None, time.monotonic() if result or not self.halt else -1e9
 
     @staticmethod
     def server(d):
@@ -610,10 +624,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(f"Слишком много попыток. Подождите {max(1, round(wait / 60))} мин." if wait else "Логин или пароль не подходят", 403)
         if self.path == "/api/logout":
             return self.json({"ok": True}, Set_Cookie=f"{self.cookie_name}=; Max-Age=0" + self.cookie)
-        if self.path not in ("/api/key/login", "/api/key/add", "/api/key/del", "/api/speed/start"):
+        if self.path not in ("/api/key/login", "/api/key/add", "/api/key/del", "/api/speed/start", "/api/speed/stop"):
             return self.error("Нет такой страницы", 404)
         if self.path != "/api/key/login" and not self.logged():
             return self.error("Нужно войти", 401)
+        if self.path == "/api/speed/stop":
+            self.server.speed.stop()
+            print(f"Проверка скорости остановлена: {ip}", flush=True)
+            return self.json({"ok": True})
         if self.path == "/api/speed/start":
             server = str(d.get("server") or "")
             if server and not re.fullmatch(r"[0-9]{1,8}", server):

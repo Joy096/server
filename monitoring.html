@@ -67,7 +67,7 @@ h2{font-size:20px;line-height:1.25;margin-bottom:12px}
 .pick b{display:block;font-size:22px;font-weight:600}.pick button[aria-pressed=true]{background:#17110f;color:#fff}
 .day .chart text{fill:#17110f}.day .chart .empty{background:var(--track);color:var(--ink)}
 /* Скорость */
-.go{background:var(--acc);color:var(--on);font-weight:500;min-height:48px;padding:0 24px;white-space:nowrap}.go:hover:enabled{filter:brightness(1.08)}.go:disabled{background:var(--track);color:var(--dim);opacity:1}
+.go{background:var(--acc);color:var(--on);font-weight:500;min-height:48px;padding:0 24px;white-space:nowrap}.go:hover:enabled{filter:brightness(1.08)}.go:disabled{background:var(--track);color:var(--dim);opacity:1}.go.stop{background:var(--bg);color:var(--ink);box-shadow:inset 0 0 0 2px var(--acc);min-width:140px}
 .sph{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 24px;margin-bottom:20px}.sph h2,.sp h2{margin:0}.sp .st,.sp .legal{color:var(--dim)}.sp .legal{font-size:14px;max-width:80ch;padding-top:26px}.sp .legal a{color:inherit}
 .who{display:flex;flex-wrap:wrap;gap:12px 40px;margin:0 0 22px}.who dt{color:var(--dim)}.who dd{font-weight:600;font-size:18px}
 .who button{padding:0;min-height:30px;font-weight:600;text-align:left;text-decoration:underline;text-decoration-color:var(--acc);text-decoration-thickness:2px;text-underline-offset:5px;border-radius:2px}.who button::after{content:"▼";font-size:.6em;margin-left:7px;display:inline-block;vertical-align:.2em}.who button:disabled{text-decoration:none;opacity:1}.who button:disabled::after{content:none}
@@ -220,7 +220,7 @@ const paintQ=()=>{if(tab!=='speed'||!$('#go'))return;const c=cur(),H=Q?Q.history
  for(const e of $$('[data-s]'))put(e,t[e.dataset.s]);
  for(const e of $$('[data-k]'))e.classList.toggle('now',!!c.live&&e.dataset.k===c.phase);
  const top=topOf(c.down||0,c.up||0);for(const e of $$('[data-bar]'))e.style.width=(c[e.dataset.bar]||0)/top*100+'%';
- const b=$('#go');b.disabled=!!c.live||!Q||!Q.ready;put(b,c.live?'Идёт проверка…':'Проверить скорость');
+ const b=$('#go');b.disabled=!Q||!Q.ready;b.classList.toggle('stop',!!c.live);put(b,c.live?'Стоп':'Проверить скорость');
  const s=$('#srv');s.disabled=!!c.live||!Q||!Q.ready;put(s,srv?`${city(srv.city)}, ${srv.name}`:'Автоматически (ближайший)');
  for(const e of $$('.path'))e.hidden=!Q||!Q.vpn;for(const e of $$('[data-way]')){e.disabled=!!c.live;e.setAttribute('aria-pressed',!!e.dataset.way===vpn)}
  const n=Math.round(place(c.big,mk)*70);$$('.sdial line').forEach((l,i)=>{l.classList.toggle('on',c.big>0&&i<=n);l.classList.toggle('end',c.big>0&&i===n)});$$('.sdial text').forEach((e,i)=>put(e,String(mk[i])));
@@ -250,6 +250,7 @@ const servers=async()=>{const id=++sq,q=$('#sfind').value.trim();$('#snote').tex
  const used=q?[]:[...new Map((Q?Q.history:[]).map(h=>[h.server.id,h.server])).values()].slice(0,3),ids=new Set(used.map(x=>x.id));found=[...used,...found.filter(x=>!ids.has(x.id))];
  $('#slist').innerHTML=(q?'':one(-1,!srv,'Автоматически','ближайший сервер'))+found.map((x,i)=>one(i,!!srv&&srv.id===x.id,city(x.city),`${x.name}${x.country?', '+land(x):''}`,x.km)).join('')};
 let st=0;$('#sfind').oninput=()=>{clearTimeout(st);st=setTimeout(servers,700)};$('#sclose').onclick=()=>$('#srvs').close();
+const stopQ=async()=>{$('#go').disabled=true;try{await api('speed/stop',{});await new Promise(r=>setTimeout(r,300));openQ()}catch(e){if(e.code===401)return boot();paintQ()}};
 const startQ=async()=>{$('#go').disabled=true;try{await api('speed/start',{server:srv?srv.id:'',vpn:inVpn()});openQ()}catch(e){if(e.code===401)return boot();if(Q){Q.error=said(e);Q.errvpn=inVpn()}paintQ()}};
 // ---- график за сутки
 const draw=el=>{const W=el.clientWidth,h=+el.dataset.h;if(!W||!S)return;const full=view==='day',k=full?pick:'cpu',g=M[k][1],r=rows(),pc=k!=='net';
@@ -321,7 +322,7 @@ $('#add').onclick=safe(async()=>{K=await api('keys');const c=await navigator.cre
  await api('key/add',{id:c.id,client:b64(r.clientDataJSON),auth:b64(r.getAuthenticatorData()),key:b64(r.getPublicKey()),alg:r.getPublicKeyAlgorithm(),name:device()});keep(c);await settings()});
 $('#exit').onclick=safe(async()=>{await api('logout',{});boot(false)});
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
- if(d.tab){tab=d.tab;render();$(`[data-tab=${tab}]`).focus()}else if(d.view){view=d.view;mem.set('view',view);render();$(`[data-view=${view}]`).focus()}else if('way'in d){way=!!d.way;mem.set('way',d.way);paintQ()}else if(b.id==='go')startQ();else if(b.id==='srv'){$('#sfind').value='';$('#slist').innerHTML='';$('#srvs').showModal();servers()}
+ if(d.tab){tab=d.tab;render();$(`[data-tab=${tab}]`).focus()}else if(d.view){view=d.view;mem.set('view',view);render();$(`[data-view=${view}]`).focus()}else if('way'in d){way=!!d.way;mem.set('way',d.way);paintQ()}else if(b.id==='go')Q&&Q.now?stopQ():startQ();else if(b.id==='srv'){$('#sfind').value='';$('#slist').innerHTML='';$('#srvs').showModal();servers()}
  else if(d.srv){srv=d.srv<0?null:found[d.srv];if(srv)srv={id:srv.id,name:srv.name,city:srv.city};mem.set('srv',JSON.stringify(srv));$('#srvs').close();paintQ()}else if(d.sort){sort=d.sort;mem.set('sort',sort);paint()}else if(d.pick){pick=d.pick;paint()}else if(d.del)safe(async()=>{await api('key/del',{id:d.del});await settings()})()});
 boot();
 }</script></body></html>
