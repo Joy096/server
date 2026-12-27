@@ -34,6 +34,8 @@
 ## Правило «nginx используют другие программы» (общее для скриптов проекта)
 Перед удалением пакета nginx скрипт вызывает `nginx_other_users` и, если что-то найдено, показывает список, предупреждает и спрашивает подтверждение (Enter = нет, оставить). Что считается «использует nginx»: сайт Lampa (`sites-enabled/lampa`), HTTPS Jackett (служба `jackett-tls`, `/etc/jackett-cert/nginx.conf`), другие файлы в `sites-enabled` (кроме `default`) и `conf.d/*.conf`, установленные пакеты с зависимостью от nginx (`apt-cache rdepends --installed nginx`, кроме самих `nginx*`/`libnginx*`, например `python3-certbot-nginx`), запущенная служба `nginx` (если ничего другого не найдено). Из списка исключается то, что удаляется сейчас. Те же функции (`nginx_other_users`, `purge_nginx_checked`) стоят в `ssl.sh` (удаление HTTPS Jackett), `jackett.sh` (удаление HTTPS-прокси) и здесь.
 
+27.12.2026: в `nginx_other_users` добавлена служба `web-names` (красивые адреса, `ssl.sh`, пункт 6).
+
 ## Уведомления Lampa в Telegram (пункт 5, с 16.12.2026)
 Решение Vitalii: **отдельный бот** Telegram (бот oracle не используется), вариант «пункт в lampa.sh» (не отдельный скрипт).
 

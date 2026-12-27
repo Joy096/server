@@ -1274,6 +1274,9 @@ nginx_other_users() {
     if [[ -e /etc/nginx/sites-available/lampa || -e /etc/nginx/sites-enabled/lampa ]]; then
         echo "  • Lampa (сайт /etc/nginx/sites-enabled/lampa)"; found=1
     fi
+    if [[ -f /etc/systemd/system/web-names.service ]]; then
+        echo "  • красивые адреса программ (служба web-names, ssl.sh, пункт 6)"; found=1
+    fi
     for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
         [[ -e "$f" ]] || continue
         n=$(basename "$f")

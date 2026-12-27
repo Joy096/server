@@ -81,6 +81,9 @@ nginx_other_users() {
     if [[ -f /etc/systemd/system/jackett-tls.service || -f /etc/jackett-cert/nginx.conf ]]; then
         echo "  • HTTPS для Jackett (служба jackett-tls, конфиг /etc/jackett-cert/nginx.conf)"; found=1
     fi
+    if [[ -f /etc/systemd/system/web-names.service ]]; then
+        echo "  • красивые адреса программ (служба web-names, ssl.sh, пункт 6)"; found=1
+    fi
     for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
         [[ -e "$f" ]] || continue
         n=$(basename "$f")

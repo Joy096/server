@@ -222,9 +222,13 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         self.json({"error": text}, code, Connection="close")
 
+    def proxied(self, header):
+        """Заголовок от nginx с этого же сервера (красивые адреса, ssl.sh, пункт 6). Посторонним его подставить нельзя."""
+        return self.headers.get(header, "") if self.client_address[0] == "127.0.0.1" else ""
+
     @property
     def secure(self):
-        return isinstance(self.connection, ssl.SSLSocket)
+        return isinstance(self.connection, ssl.SSLSocket) or bool(self.proxied("X-Site-Name"))
 
     def user(self):
         try:
@@ -342,7 +346,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except ValueError:
             return self.error("Неверный запрос")
-        ip, auth = self.client_address[0], self.server.auth
+        ip, auth = self.proxied("X-Real-IP") or self.client_address[0], self.server.auth
         cookie = "; Path=/; HttpOnly; SameSite=Strict" + ("; Secure" if self.secure else "")
         if self.path == "/api/login":
             token = auth.login(ip, str(d.get("user", "")).strip(), str(d.get("pass", "")))

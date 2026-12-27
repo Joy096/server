@@ -59,6 +59,7 @@ APPS = [(name, re.compile(units), [x if x.startswith("/") else UNITS + x + ".ser
     ("Hysteria 2", "hysteria-server", "hysteria-server"),
     ("RustDesk", "rustdesk.*", "rustdesk-hbbs"),
     ("AdGuard Home", "(?i:adguard-?home)", "snap.adguard-home.adguard-home", "AdGuardHome"),
+    ("Красивые адреса (nginx)", "web-names", "web-names"),
     ("Minecraft", "bds|bds_.*|minecraft-.*", "minecraft-panel", "bds", "bds_*"),
 )]
 # Контейнеры Docker узнаются по команде запуска: имя контейнера без прав root не прочитать
@@ -552,9 +553,23 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         self.json({"error": text}, code, Connection="close")
 
+    def proxied(self, header):
+        """Заголовок от nginx с этого же сервера (красивые адреса, ssl.sh, пункт 6). Посторонним его подставить нельзя."""
+        return self.headers.get(header, "") if self.client_address[0] == "127.0.0.1" else ""
+
+    @property
+    def ip(self):
+        return self.proxied("X-Real-IP") or self.client_address[0]
+
+    @property
+    def conf(self):
+        # Отпечаток привязан к адресу, поэтому на красивом адресе проверяется он
+        name = self.proxied("X-Site-Name")
+        return {**self.server.conf, "domain": name, "origin": "https://" + name} if name else self.server.conf
+
     @property
     def secure(self):
-        return isinstance(self.connection, ssl.SSLSocket)
+        return isinstance(self.connection, ssl.SSLSocket) or bool(self.proxied("X-Site-Name"))
 
     def logged(self):
         try:
@@ -576,7 +591,7 @@ class Handler(BaseHTTPRequestHandler):
         return "; Path=/; HttpOnly; SameSite=Strict" + ("; Secure" if self.secure else "")
 
     def do_GET(self):
-        path, auth, conf = self.path.partition("?")[0], self.server.auth, self.server.conf
+        path, auth, conf = self.path.partition("?")[0], self.server.auth, self.conf
         if path == "/":
             zipped = "gzip" in self.headers.get("Accept-Encoding", "")
             return self.send(200, self.server.page_gz if zipped else self.server.page, "text/html", **({"Content_Encoding": "gzip"} if zipped else {}))
@@ -614,7 +629,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except ValueError:
             return self.error("Неверный запрос")
-        ip, auth, conf = self.client_address[0], self.server.auth, self.server.conf
+        ip, auth, conf = self.ip, self.server.auth, self.conf
         if self.path == "/api/login":
             if auth.login(ip, str(d.get("user", "")).strip(), str(d.get("pass", ""))):
                 print(f"Вход по паролю: {ip}", flush=True)
