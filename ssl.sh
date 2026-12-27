@@ -355,8 +355,8 @@ if [ -f "/etc/systemd/system/qbittorrent.service" ] && id -u qbittorrent >/dev/n
                 sleep 1
             done
             if [ "${QB_CODE}" = "200" ]; then
-                log "qBittorrent: HTTPS включён, адрес: $(site_url qbit "${QB_PORT}")"
-                echo -e "\033[0;32m✅ qBittorrent: HTTPS включён. Заходите по адресу: $(site_url qbit "${QB_PORT}")\033[0m"
+                log "qBittorrent: HTTPS включён, адрес: https://${DOMAIN}:${QB_PORT}"
+                echo -e "\033[0;32m✅ qBittorrent: HTTPS включён. Заходите по адресу: https://${DOMAIN}:${QB_PORT}\033[0m"
                 echo "   (домен должен указывать на IP этого сервера; по IP страница тоже откроется, но браузер покажет предупреждение)"
             else
                 log "qBittorrent: HTTPS не ответил за 30 секунд. Смотрите: journalctl -u qbittorrent -n 30"
@@ -364,7 +364,7 @@ if [ -f "/etc/systemd/system/qbittorrent.service" ] && id -u qbittorrent >/dev/n
             fi
         else
             log "qBittorrent сейчас остановлен: HTTPS применится при его следующем запуске."
-            echo "ℹ️ qBittorrent сейчас остановлен. HTTPS применится при следующем запуске, адрес будет: $(site_url qbit "${QB_PORT}")"
+            echo "ℹ️ qBittorrent сейчас остановлен. HTTPS применится при следующем запуске, адрес будет: https://${DOMAIN}:${QB_PORT}"
         fi
     else
         log "qBittorrent: сертификат не удалось скопировать в ${QB_CERT_DIR}, HTTPS не включаю."
@@ -467,8 +467,8 @@ if systemctl cat torrserver.service >/dev/null 2>&1; then
                         echo -e "\033[0;31m❌ TorrServer запущен, но HTTPS не ответил за 30 секунд. Смотрите: journalctl -u torrserver -n 30\033[0m"
                         ;;
                     *)
-                        log "TorrServer: HTTPS включён, адрес: $(site_url torr "${TS_SSL_PORT}")"
-                        echo -e "\033[0;32m✅ TorrServer: HTTPS включён. Заходите по адресу: $(site_url torr "${TS_SSL_PORT}")\033[0m"
+                        log "TorrServer: HTTPS включён, адрес: https://${DOMAIN}:${TS_SSL_PORT}"
+                        echo -e "\033[0;32m✅ TorrServer: HTTPS включён. Заходите по адресу: https://${DOMAIN}:${TS_SSL_PORT}\033[0m"
                         TS_HTTP_PORT=$(grep -oP '(?<=--port )\d+' "${TS_CONF}" | head -n 1)
                         TS_HTTP_PORT="${TS_HTTP_PORT:-8090}"
                         # HTTPS отвечает: обычный HTTP снаружи закрываем (внутри сервера он работает как раньше)
@@ -483,7 +483,7 @@ if systemctl cat torrserver.service >/dev/null 2>&1; then
                 esac
             else
                 log "TorrServer сейчас остановлен: HTTPS применится при его следующем запуске."
-                echo "ℹ️ TorrServer сейчас остановлен. HTTPS применится при следующем запуске, адрес будет: $(site_url torr "${TS_SSL_PORT}")"
+                echo "ℹ️ TorrServer сейчас остановлен. HTTPS применится при следующем запуске, адрес будет: https://${DOMAIN}:${TS_SSL_PORT}"
             fi
         else
             log "TorrServer: в ${TS_CONF} нет строки DAEMON_OPTIONS, HTTPS не включаю."
@@ -1481,7 +1481,7 @@ show_apps_status() {
 }
 
 # --- КРАСИВЫЕ АДРЕСА ---
-# Отдельный nginx (служба web-names) на порту 443 раздаёт программы по именам: https://torr.домен вместо https://домен:8091.
+# Отдельный nginx (служба web-names) на порту 443 раздаёт программы по именам: https://jackett.домен вместо https://домен:9118.
 # Включаются пунктами 1 и 2. Прежние адреса с портами закрываются: на том же домене сразу (wn_close_ports), при переезде вместе со старым доменом.
 # Каждый сервер знает только свои имена (/etc/web-names).
 WN_DIR="/etc/web-names"
@@ -1530,6 +1530,7 @@ num() { [[ "$1" =~ ^[0-9]+$ ]] && echo "$1" || echo "$2"; }
 unit() { systemctl cat "$1.service" >/dev/null 2>&1; }
 yaml() { awk -v b="$2:" -v k="$3:" '$0 ~ "^"b {t=1;next} t&&/^[^[:space:]#]/{t=0} t&&$1==k{$1=""; gsub(/["\047 ]/,""); print; exit}' "$1" 2>/dev/null; }
 
+# TorrServer и qBittorrent сюда не входят: Vitalii оставил им адреса с портами, чтобы провайдер не видел их имён
 apps() {
     local f s p a h u d
     f="/var/snap/adguard-home/current/AdGuardHome.yaml"
@@ -1540,13 +1541,6 @@ apps() {
         grep -qE '^users:[[:space:]]*\[\]' "$f" && d="нет логина и пароля"
         echo "adguard|AdGuard Home|${s}://${h}:${p}||${d}"
     fi
-    f="/opt/torrserver/torrserver.config"
-    if unit torrserver && [[ -f "$f" ]]; then
-        if grep -qE -- '--ssl([[:space:]"'"'"']|$)' "$f"; then a="https://127.0.0.1:$(num "$(grep -oP -- '--sslport[ =]\K\d+' "$f" | head -n 1)" 8091)"
-        else a="http://127.0.0.1:$(num "$(grep -oP -- '--port[ =]\K\d+' "$f" | head -n 1)" 8090)"; fi
-        d=""; grep -q -- '--httpauth' "$f" || d="нет пароля, включите его в torrserver.sh"
-        echo "torr|TorrServer|${a}||${d}"
-    fi
     if unit jackett; then
         u=$(systemctl show -p User --value jackett 2>/dev/null)
         f="$(getent passwd "${u:-root}" | cut -d: -f6)/.config/Jackett/ServerConfig.json"
@@ -1554,12 +1548,6 @@ apps() {
             d=""; [[ -n "$(jq -r '.AdminPassword // empty' "$f" 2>/dev/null)" ]] || d="нет пароля, задайте его в jackett.sh, пункт 4"
             echo "jackett|Jackett|http://127.0.0.1:$(num "$(jq -r '.Port // empty' "$f" 2>/dev/null)" 9117)||${d}"
         fi
-    fi
-    f="/home/qbittorrent/.config/qBittorrent/qBittorrent.conf"
-    if unit qbittorrent && [[ -f "$f" ]]; then
-        s=http; grep -q '^WebUI\\HTTPS\\Enabled=true' "$f" && s=https
-        d=""; grep -q '^WebUI\\LocalHostAuth=false' "$f" && d="вход с самого сервера открыт без пароля (Bypass authentication for clients on localhost), выключите это в настройках Web UI"
-        echo "qbit|qBittorrent|${s}://127.0.0.1:$(num "$(grep -oP '^WebUI\\Port=\K[0-9]+' "$f" | head -n 1)" 8080)||${d}"
     fi
     f="/etc/nginx/sites-enabled/lampa"
     if [[ -e "$f" ]]; then
@@ -2014,22 +2002,14 @@ wn_return_holder() {
     esac
 }
 
-# qBittorrent за nginx: без этого он считал бы всех посетителей одним адресом и после ошибок в пароле закрыл бы вход всем
+# Прежняя версия открывала qBittorrent через nginx и меняла для этого его настройки: убираем их
 wn_qbit_proxy() {
     local was=0
-    [[ -f "${QB_INI}" ]] && grep -q '^\[Preferences\]' "${QB_INI}" || return 0
-    if [[ "$1" == on ]]; then
-        grep -q '^WebUI\\ReverseProxySupportEnabled=true' "${QB_INI}" && return 0
-    else
-        [[ -f "${WN_DIR}/qbit_proxy" ]] || return 0
-    fi
+    [[ -f "${WN_DIR}/qbit_proxy" && -f "${QB_INI}" ]] || return 0
     systemctl is-active --quiet qbittorrent && was=1
     systemctl stop qbittorrent >/dev/null 2>&1      # при выходе qBittorrent перезаписывает свой файл
     sed -i '/^WebUI\\ReverseProxySupportEnabled=/d; /^WebUI\\TrustedReverseProxiesList=/d' "${QB_INI}"
-    if [[ "$1" == on ]]; then
-        sed -i 's/^\[Preferences\].*/&\nWebUI\\ReverseProxySupportEnabled=true\nWebUI\\TrustedReverseProxiesList=127.0.0.1/' "${QB_INI}"
-        touch "${WN_DIR}/qbit_proxy"
-    fi
+    rm -f "${WN_DIR}/qbit_proxy"
     (( was )) && systemctl start qbittorrent >/dev/null 2>&1
     return 0
 }
@@ -2110,7 +2090,7 @@ wn_sync() {
         plugin=$(sed -n "s/^Le_ChallengeAlias='\([^',]*\).*/\1/p" "$HOME/.acme.sh/$1_ecc/$1.conf" 2>/dev/null | head -n 1)
         [[ -n "$plugin" && "$1" == *".$plugin" ]] && WN_ZONE="$plugin"
         echo "Программы могут открываться без портов: $(printf "%s.$1  " "${WN_APPS[@]}")"
-        echo "Прежние адреса с портами после этого закроются."
+        echo "Прежние адреса с портами у этих программ закроются. TorrServer и qBittorrent останутся на адресах с портами."
         wn_yes "Включить?" || { echo "Адреса с портами оставлены."; return 1; }
     fi
     WN_ZONE="${WN_ZONE:-$WN_DOMAIN}"; WN_TOKEN=$(wn_saved DEDYN_TOKEN)
@@ -2250,7 +2230,7 @@ wn_offer_old() {
     if [[ -z "$olds" ]]; then wn_close_ports; return; fi
     while read -r -u 9 old; do
         echo -e "${yellow}Старый домен ${old} ещё на сервере.${plain} Откройте новые адреса с телефона: они должны работать."
-        echo "   При удалении ${cur} останется, а порты программ для интернета закроются: вход только по адресам без портов."
+        echo "   При удалении ${cur} останется, а порты программ для интернета закроются: вход только по адресам без портов (кроме TorrServer и qBittorrent)."
         [[ -s "${WN_DIR}/root" ]] && echo "   Если на устройствах DNS (DoH, DoT) указан ${old}, сначала поменяйте его."
         read -p "Удалить ${old}, а ${cur} оставить? [y/N, Enter = N (нет)]: " a
         if [[ ! "$a" =~ ^[YyДд]$ ]]; then echo "Оставлен, работают оба. Удалить позже: пункт 2 или 4."; continue; fi
@@ -2282,7 +2262,7 @@ wn_offer_old() {
 
 # Включить или обновить. Нужны WN_DOMAIN, WN_ZONE, WN_PROVIDER, WN_TOKEN и результат wn_preflight
 wn_enable() {
-    local names=("${WN_APPS[@]}") name title i p h missing=()
+    local names=("${WN_APPS[@]}") name title i p h missing=() reopen=0
     if [[ -n "${WN_HOLDER}" ]]; then
         [[ "${WN_HOLDER}" == adguard ]] && title="AdGuard Home" || title="Nextcloud"
         echo ""
@@ -2302,10 +2282,12 @@ wn_enable() {
     wn_find_cert || wn_issue_cert || return 1
 
     printf 'DOMAIN=%s\nZONE=%s\nPROVIDER=%s\nIP=%s\nMAIN=%s\nSRC=%s\n' "${WN_DOMAIN}" "${WN_ZONE}" "${WN_PROVIDER}" "${WN_IP}" "${WN_MAIN}" "${WN_SRC}" > "${WN_DIR}/config"
+    # В прежней версии имена были и у TorrServer с qBittorrent: возвращаем им адреса с портами
+    grep -qsxE 'torr|qbit' "${WN_DIR}/names" && reopen=1
     printf '%s\n' "${names[@]}" > "${WN_DIR}/names"
     # Основной hook-скрипт тоже должен обновлять nginx (в прежних версиях этого шага нет)
     [[ -n "$(wn_hook_domain)" ]] && create_renew_hook "$(wn_hook_domain)" >/dev/null
-    [[ " ${names[*]} " == *" qbit "* ]] && wn_qbit_proxy on
+    wn_qbit_proxy
     [[ " ${names[*]} " == *" nextcloud "* ]] && wn_nextcloud_name on
 
     if ! wn_move_holder; then wn_on || wn_disable quiet; return 1; fi
@@ -2333,6 +2315,7 @@ wn_enable() {
     fi
     wn_firewall open 443
     [[ -f "${WN_DIR}/http80" ]] && wn_firewall open 80
+    (( reopen )) && [[ -f "${WN_DIR}/closed" ]] && { "${WN_SCRIPT}" ports open; : > "${WN_DIR}/closed"; }
     [[ -f "${WN_DIR}/closed" ]] && "${WN_SCRIPT}" ports close >/dev/null      # новая программа могла открыть свой порт
 
     LOGI "Красивые адреса включены."
@@ -2364,7 +2347,7 @@ wn_disable() {
     systemctl disable --now web-names >/dev/null 2>&1
     rm -f "${WN_UNIT}"; systemctl daemon-reload >/dev/null 2>&1
     wn_return_holder
-    wn_qbit_proxy off
+    wn_qbit_proxy
     grep -qx nextcloud "${WN_DIR}/names" 2>/dev/null && wn_nextcloud_name off
     for p in $(sort -u "${WN_DIR}/ufw_ports" "${WN_DIR}/ipt_ports" 2>/dev/null); do wn_firewall close "$p"; done
 
@@ -2420,7 +2403,7 @@ while true; do
     print_apps_summary
     if wn_on; then
         old_list=$(wn_old_domains); [[ -n "$old_list" ]] && echo -e " Старый домен: ${yellow}${old_list//$'\n'/, }${plain} (удалить: пункт 2 или 4)"
-    else echo " Адреса без портов (torr.домен вместо домен:8091): выключены (включить: пункт 1 или 2)"; fi
+    else echo " Адреса без портов (jackett.домен вместо домен:9118): выключены (включить: пункт 1 или 2)"; fi
     echo -e "${yellow}================================================================${plain}"
     echo "1. Домен и сертификат: установить или переехать на новый домен"
     echo "2. Синхронизировать (новая программа, другой порт или IP, удаление старого домена)"
