@@ -152,8 +152,6 @@ site_url() {
 }
 # Старый домен удалён, и порт закрыт нарочно: не открываем его снова
 port_closed() { grep -qxsE "ufw $1(/tcp)?" /etc/web-names/closed; }
-# Закрыли забытый вход по http://: ssl.sh скажет об этом в самом конце. $1 имя, $2 название, $3 адрес
-http_closed() { log "$2: вход по http:// закрыт."; echo "$1|$2|$3" >> /run/ssl_http_closed; }
 
 log "1. Установка сертификата в ${MY_CERT_DIR}"
 mkdir -p "${MY_CERT_DIR}"
@@ -277,8 +275,6 @@ if [ -d "/var/snap/adguard-home/" ]; then
                         : > "${AGH_MARK}"
                         log "AdGuard Home: HTTPS включён, адрес: ${AGH_URL}"
                         echo -e "\033[0;32m✅ AdGuard Home: HTTPS включён. Заходите по адресу: ${AGH_URL}\033[0m"
-                        if grep -qE '^  address: "?127\.' "${AGH_CONFIG}"; then echo "   Вход по http:// закрыт. Открыть на время: adguard_home.sh, пункт 5."
-                        else echo "   Вход по http:// открыт. Он закроется, когда включены адреса без портов (или закройте: adguard_home.sh, пункт 5)."; fi
                         ;;
                 esac
             else
@@ -290,7 +286,7 @@ if [ -d "/var/snap/adguard-home/" ]; then
             if [ -n "${AGH_LOCAL}" ] && grep -qF "address: ${AGH_LOCAL}" "${AGH_CONFIG}"; then
                 [ "${AGH_RULE}" = "ufw" ] && ufw --force delete allow "${AGH_OPENED}/tcp" >> "${LOG_FILE}" 2>&1
                 rm -f "${AGH_OPEN}"
-                http_closed adguard "AdGuard Home" "${AGH_URL}"
+                log "AdGuard Home: вход по http:// закрыт."
             fi
             rm -f "${AGH_BAK}"
         fi
@@ -480,7 +476,7 @@ if systemctl cat torrserver.service >/dev/null 2>&1; then
                             ufw --force delete allow "${TS_HTTP_PORT}/tcp" >> "${LOG_FILE}" 2>&1
                             ufw --force delete allow "${TS_HTTP_PORT}" >> "${LOG_FILE}" 2>&1
                             [ -f /etc/torrserver-vpn.state ] && sed -i 's/^UFW_PORT_ADDED=.*/UFW_PORT_ADDED=/' /etc/torrserver-vpn.state
-                            http_closed torr "TorrServer" "$(site_url torr "${TS_SSL_PORT}")"
+                            log "TorrServer: вход по http:// закрыт."
                         fi
                         echo "   В приложениях (TS на телефоне/ТВ и др.) указывайте адрес сервера с https://"
                         ;;
@@ -775,6 +771,7 @@ if [ -x /usr/local/lib/web-names/web-names.sh ] && [ -s /etc/web-names/names ]; 
     /usr/local/lib/web-names/web-names.sh renew >> "${LOG_FILE}" 2>&1 || log "Красивые адреса: не удалось обновить. Смотрите: journalctl -u web-names -n 30"
 fi
 
+touch /run/ssl_sh_done      # сертификат поставлен в программы: ssl.sh покажет, у каких закрыт http://
 log "====== Развертывание для ${DOMAIN} завершено. ======"; echo "" >> "${LOG_FILE}"
 EOF
     chmod +x "${HOOK_SCRIPT_PATH}"
@@ -2331,11 +2328,7 @@ wn_enable() {
         echo "   Новые имена в deSEC начинают открываться через несколько минут."
     fi
     [[ -n "${WN_80}" ]] && echo -e "${yellow}⚠️ Порт 80 занят (${WN_80}): адреса работают, но с http:// на https:// браузер сам не перейдёт.${plain}"
-    echo "   Если адреса не открываются, откройте порт 443$([[ -f "${WN_DIR}/http80" ]] && echo ' (и 80, чтобы работал адрес без https://)') в консоли Oracle:"
-    echo "   Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules:"
-    echo "   Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range 443$([[ -f "${WN_DIR}/http80" ]] && echo ' (второе правило: 80)')"
     grep -q '^monitor-' "${WN_DIR}/names" && echo "   Отпечатки в веб-сервере привязаны к адресу: на новом войдите по паролю и добавьте устройство заново."
-    echo "   Установили новую программу, сменили порт или IP: пункт 2."
     return 0
 }
 
@@ -2367,22 +2360,31 @@ wn_disable() {
     [[ "$1" == quiet ]] || LOGI "Красивые адреса выключены, программы открываются по прежним адресам с портами."
 }
 
-# Предупреждение в самом конце: какой забытый вход по http:// закрыт (список пишет hook-скрипт, в том числе при автоматическом продлении)
+# Последняя строка пунктов 1 и 2: у каких программ с сертификатом вход по http:// закрыт (по их настоящим настройкам).
+# Lampa и Nextcloud сюда не входят: у них http:// не закрывается
 http_closed_note() {
-    local name title url
-    [[ -s /run/ssl_http_closed ]] || return 0
+    local list=() f p u
+    [[ -f /run/ssl_sh_done ]] || return 0
+    rm -f /run/ssl_sh_done
+    [[ -f "${AGH_YAML}" && "$(agh_http_get)" == 127.* ]] && list+=("AdGuard Home")
+    f="/opt/torrserver/torrserver.config"
+    if systemctl cat torrserver.service >/dev/null 2>&1 && grep -qsE -- '--ssl([[:space:]"]|$)' "$f"; then
+        p=$(grep -oP -- '--port[ =]\K\d+' "$f" | head -n 1); p="${p:-8090}"
+        LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && ! ufw show added 2>/dev/null | grep -qE "^ufw allow ${p}(/tcp)?( |$)" && list+=("TorrServer")
+    fi
+    systemctl cat qbittorrent.service >/dev/null 2>&1 && grep -qs '^WebUI\\HTTPS\\Enabled=true' /home/qbittorrent/.config/qBittorrent/qBittorrent.conf && list+=("qBittorrent")
+    if [[ -f /etc/systemd/system/jackett-tls.service ]]; then
+        u=$(systemctl show -p User --value jackett 2>/dev/null)
+        f="$(getent passwd "${u:-root}" | cut -d: -f6)/.config/Jackett/ServerConfig.json"
+        [[ "$(jq -r '.AllowExternal' "$f" 2>/dev/null)" == false ]] && list+=("Jackett")
+    fi
+    [[ -f /usr/local/x-ui/x-ui ]] && /usr/local/x-ui/x-ui setting -getCert true 2>/dev/null | grep -qiE '^[[:space:]]*cert[[:space:]]*:[[:space:]]*[^[:space:]]' && list+=("3X-UI")
+    [[ -f /etc/systemd/system/minecraft-panel.service ]] && [[ "$(jq -r '(.domain // "") != "" and .http != "on"' /etc/minecraft_panel/config.json 2>/dev/null)" == true ]] && list+=("Панель Minecraft")
+    [[ -f /etc/systemd/system/server-monitoring.service ]] && grep -qs '^DOMAIN=.' /etc/monitoring/config && ! grep -q '^HTTP=on' /etc/monitoring/config && list+=("Веб-сервер")
+    (( ${#list[@]} )) || return 0
+    p=$(printf '%s, ' "${list[@]}")
     echo ""
-    while IFS='|' read -r name title url; do
-        # Адрес без порта мог включиться уже после закрытия
-        wn_on && grep -qxFs "$name" "${WN_DIR}/names" && url="https://${name}.$(wn_get DOMAIN)"
-        echo -e "${yellow}⚠️ ${title}: вход по http:// был открыт, теперь закрыт. Адрес: ${url}${plain}"
-        case "$name" in
-            torr) echo "   Если в Lampa или другом приложении TorrServer вписан с http://, поменяйте там адрес на этот, иначе оно не подключится."
-                  echo "   Открыть http:// снова: torrserver.sh, пункт 3 → 9." ;;
-            adguard) echo "   DNS работает как раньше. Открыть http:// снова: adguard_home.sh, пункт 5." ;;
-        esac
-    done < <(sort -u /run/ssl_http_closed)
-    rm -f /run/ssl_http_closed
+    echo -e "${yellow}Вход по http:// закрыт для: ${p%, }${plain}"
 }
 
 # --- ГЛАВНОЕ МЕНЮ ---
@@ -2406,13 +2408,12 @@ while true; do
     echo -e "${yellow}================================================================${plain}"
     read -p "Введите номер действия (0-5): " choice || exit 0
     case "$choice" in
-        1) ssl_cert_issue_and_deploy ;;
-        2) sync_certificates ;;
+        1) rm -f /run/ssl_sh_done; ssl_cert_issue_and_deploy; http_closed_note ;;
+        2) rm -f /run/ssl_sh_done; sync_certificates; http_closed_note ;;
         3) show_cert_path ;;
         4) remove_menu ;;
         5) show_apps_status ;;
         0) echo "Выход..."; exit 0 ;;
         *) echo -e "${red}⚠️ Неверный ввод! Пожалуйста, выберите от 0 до 5.${plain}" ;;
     esac
-    http_closed_note
 done
