@@ -104,14 +104,15 @@ port_hint() {
     echo "   Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range $1"
 }
 
-# Скачать программу и страницу. Код 0: файлы на месте. CHANGED=1: появилась новая версия
+# Скачать программу и страницу. Код 0: файлы на месте. LOADED=1: скачались, CHANGED=1: появилась новая версия
 get_files() {
-    local tmp; CHANGED=0
+    local tmp; CHANGED=0; LOADED=0
     tmp=$(mktemp -d) || return 1
     if curl -fsSL --max-time 60 -o "$tmp/monitoring.py" "$BASE_URL/monitoring.py" \
         && curl -fsSL --max-time 60 -o "$tmp/index.html" "$BASE_URL/monitoring.html" \
         && python3 -I -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), "monitoring", "exec")' "$tmp/monitoring.py" 2>/dev/null \
         && tail -n 1 "$tmp/index.html" | grep -q '</html>'; then
+        LOADED=1
         if ! cmp -s "$tmp/monitoring.py" "$DIR/monitoring.py" || ! cmp -s "$tmp/index.html" "$DIR/index.html"; then
             install -d -m 755 "$DIR" && install -m 644 "$tmp/monitoring.py" "$tmp/index.html" "$DIR/" && CHANGED=1
         fi
@@ -367,7 +368,10 @@ esac
 # При каждом запуске меню страница обновляется до свежей версии
 if installed; then
     save_self
-    get_files && (( CHANGED )) && { write_unit; restart && ok "Страница обновлена до новой версии."; }
+    get_files
+    if (( CHANGED )); then write_unit; restart && ok "Страница обновлена до новой версии."
+    elif (( LOADED )); then echo "Обновлений страницы нет. Если правку сделали только что, GitHub отдаёт её через 5 минут."
+    else note "Не удалось проверить обновление страницы: GitHub не ответил. Страница работает в прежней версии."; fi
     get_speedtest
 fi
 
