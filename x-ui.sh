@@ -132,7 +132,7 @@ print_home() {
         fi
     fi
     echo -e "\n${YELLOW}==================================================${NC}"
-    echo -e "${YELLOW}   3X-UI (Oracle)${NC}"
+    echo -e "${YELLOW}   3X-UI${NC}"
     echo -e "${YELLOW}==================================================${NC}"
     echo -e "3X-UI:          ${st}"
     echo -e "HTTPS:          ${https}"

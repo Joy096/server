@@ -4543,7 +4543,7 @@ while true; do
 
     # Отображаем главное меню
     echo -e "\n${YELLOW}==================================================${NC}"
-    echo -e "${YELLOW}   Minecraft Bedrock (Oracle)${NC}"
+    echo -e "${YELLOW}   Minecraft Bedrock${NC}"
     echo -e "${YELLOW}==================================================${NC}"
     echo -e "Сервер:         $SERVER_STATUS_LINE"
     echo -e "Адрес для игры: $SERVER_ADDRESS_LINE"

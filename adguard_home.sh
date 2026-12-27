@@ -916,7 +916,7 @@ print_home() {
         fi
     fi
     echo -e "\n${YELLOW}==================================================${NC}"
-    echo -e "${YELLOW}   AdGuard Home (Oracle)${NC}"
+    echo -e "${YELLOW}   AdGuard Home${NC}"
     echo -e "${YELLOW}==================================================${NC}"
     echo -e "AdGuard Home:   ${st}"
     echo -e "HTTPS:          ${https}"

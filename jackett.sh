@@ -1706,7 +1706,7 @@ print_home() {
     fi
 
     echo -e "\n${YELLOW}==================================================${NC}"
-    echo -e "${YELLOW}   Jackett (Oracle)${NC}"
+    echo -e "${YELLOW}   Jackett${NC}"
     echo -e "${YELLOW}==================================================${NC}"
     echo -e "Jackett:        ${jk}"
     echo -e "HTTPS:          ${https}"

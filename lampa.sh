@@ -626,7 +626,7 @@ print_home() {
     fi
     if notify_installed; then nt="${GREEN}настроены${NC} (пункт 5)"; fi
     echo -e "\n${YELLOW}==================================================${NC}"
-    echo -e "${YELLOW}   Lampa (Oracle)${NC}"
+    echo -e "${YELLOW}   Lampa${NC}"
     echo -e "${YELLOW}==================================================${NC}"
     echo -e "Lampa:          ${st}"
     echo -e "HTTPS:          ${https}"

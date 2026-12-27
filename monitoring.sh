@@ -56,7 +56,7 @@ https_ok() {
 url() {
     local domain name; domain=$(get DOMAIN)
     # Адрес без порта, если его включил ssl.sh (служба web-names)
-    name=$(grep -s '^monitor-' /etc/web-names/names)
+    name=$(grep -xsF "$(cat /etc/web-names/web_name 2>/dev/null || echo -)" /etc/web-names/names || grep -s '^monitor-' /etc/web-names/names)
     if [[ -n "$name" ]]; then echo "https://${name}.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"
     elif [[ -n "$domain" ]]; then echo "https://${domain}:$(get PORT)"; else http_url; fi
 }
@@ -390,7 +390,7 @@ print_home() {
         systemctl is-active --quiet "$SVC" || hint="веб-сервер остановлен: пункт 5 (перезапустить)."
     fi
     echo -e "\n${YELLOW}==================================================${NC}"
-    echo -e "${YELLOW}   Веб-сервер: состояние сервера в браузере (Oracle)${NC}"
+    echo -e "${YELLOW}   Веб-сервер: состояние сервера в браузере${NC}"
     echo -e "${YELLOW}==================================================${NC}"
     echo -e "Веб-сервер:     ${st}"
     echo -e "HTTPS:          ${https}"

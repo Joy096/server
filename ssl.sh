@@ -1549,8 +1549,10 @@ apps() {
     f="/etc/monitoring/config"
     if [[ -f "$f" && -f /etc/systemd/system/server-monitoring.service ]]; then
         s=http; grep -q '^DOMAIN=.' "$f" && s=https
-        # Веб-сервер стоит на каждом сервере, поэтому имена разные
-        a=monitor-micro; [[ "$(uname -m)" == aarch64 ]] && a=monitor-ampere
+        # Веб-сервер стоит на каждом сервере, поэтому его имя = имя сервера в Oracle (wn_web_name в ssl.sh)
+        a="${WEB_NAME:-$(cat "${WN}/web_name" 2>/dev/null)}"
+        a="${a:-$(grep -m 1 '^monitor-' "${WN}/names" 2>/dev/null)}"
+        if [[ -z "$a" ]]; then a=micro; [[ "$(uname -m)" == aarch64 ]] && a=ampere; fi
         echo "${a}|Web сервер|${s}://127.0.0.1:$(num "$(sed -n 's/^PORT=//p' "$f")" 8095)||"
     fi
     f="/etc/minecraft_panel/config.json"
@@ -2040,6 +2042,31 @@ wn_show() {
     return 0
 }
 
+# Имя веб-сервера в адресе (ampere.домен): имя сервера из консоли Oracle, приведённое к виду для адреса. Не вышло: прежнее имя или вопрос
+wn_name_ok() {
+    [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] && [[ ! "$1" =~ ^(adguard|lampa|minecraft|xui|nextcloud|www)$ ]]
+}
+wn_web_name() {
+    local n def=micro
+    export WEB_NAME=""
+    [[ -f /etc/monitoring/config && -f /etc/systemd/system/server-monitoring.service ]] || return 0
+    n=$(curl -sf --noproxy '*' -m 3 -H "Authorization: Bearer Oracle" http://169.254.169.254/opc/v2/instance/displayName 2>/dev/null | head -n 1)
+    # Есть буквы не из латиницы: в адрес имя не годится
+    if [[ "$n" == *[![:ascii:]]* ]]; then n=""; else n=$(tr 'A-Z' 'a-z' <<< "$n" | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//'); fi
+    wn_name_ok "$n" || n=$(cat "${WN_DIR}/web_name" 2>/dev/null)
+    if ! wn_name_ok "$n"; then
+        [[ "$(uname -m)" == aarch64 ]] && def=ampere
+        echo "Не удалось взять имя сервера из Oracle для адреса веб-сервера (имя.домен)."
+        while true; do
+            read -r -p "Введите имя: латинские буквы, цифры, дефис [Enter = ${def}]: " n || n=""
+            n=$(tr 'A-Z' 'a-z' <<< "${n:-$def}" | tr -d '[:space:]')
+            wn_name_ok "$n" && break
+            echo -e "${red}Имя не подходит или занято другой программой.${plain}"
+        done
+    fi
+    WEB_NAME="$n"
+}
+
 # Можно ли включить адреса: программы (WN_APPS) и порт 443 (WN_HOLDER). Ничего не меняет, при отказе печатает причину
 wn_preflight() {
     local name title up path bad had=0
@@ -2048,6 +2075,7 @@ wn_preflight() {
     command -v jq >/dev/null 2>&1 || { LOGE "Красивые адреса: не удалось установить jq."; return 1; }
     [[ -d "${WN_DIR}" ]] && had=1
     wn_write_script
+    wn_web_name
     while IFS='|' read -r name title up path bad; do
         [[ -n "$name" ]] || continue
         if [[ -n "$bad" ]]; then LOGD "${title}: красивый адрес не даю, ${bad}."; else WN_APPS+=("$name"); fi
@@ -2253,7 +2281,7 @@ wn_offer_old() {
 
 # Включить или обновить. Нужны WN_DOMAIN, WN_ZONE, WN_PROVIDER, WN_TOKEN и результат wn_preflight
 wn_enable() {
-    local names=("${WN_APPS[@]}") name title i p h missing=() reopen=0
+    local names=("${WN_APPS[@]}") name title i p h missing=() reopen=0 new_web=0
     if [[ -n "${WN_HOLDER}" ]]; then
         [[ "${WN_HOLDER}" == adguard ]] && title="AdGuard Home" || title="Nextcloud"
         echo ""
@@ -2275,7 +2303,9 @@ wn_enable() {
     printf 'DOMAIN=%s\nZONE=%s\nPROVIDER=%s\nIP=%s\nMAIN=%s\nSRC=%s\n' "${WN_DOMAIN}" "${WN_ZONE}" "${WN_PROVIDER}" "${WN_IP}" "${WN_MAIN}" "${WN_SRC}" > "${WN_DIR}/config"
     # В прежней версии имена были и у TorrServer, qBittorrent и Jackett: возвращаем им адреса с портами
     grep -qsxE 'torr|qbit|jackett' "${WN_DIR}/names" && reopen=1
+    [[ -n "${WEB_NAME}" && " ${names[*]} " == *" ${WEB_NAME} "* ]] && ! grep -qsxF "${WEB_NAME}" "${WN_DIR}/names" && new_web=1
     printf '%s\n' "${names[@]}" > "${WN_DIR}/names"
+    if [[ -n "${WEB_NAME}" ]]; then echo "${WEB_NAME}" > "${WN_DIR}/web_name"; else rm -f "${WN_DIR}/web_name"; fi
     # Основной hook-скрипт тоже должен обновлять nginx (в прежних версиях этого шага нет)
     [[ -n "$(wn_hook_domain)" ]] && create_renew_hook "$(wn_hook_domain)" >/dev/null
     wn_qbit_proxy
@@ -2325,7 +2355,7 @@ wn_enable() {
         echo "   Новые имена в deSEC начинают открываться через несколько минут."
     fi
     [[ -n "${WN_80}" ]] && echo -e "${yellow}⚠️ Порт 80 занят (${WN_80}): адреса работают, но с http:// на https:// браузер сам не перейдёт.${plain}"
-    grep -q '^monitor-' "${WN_DIR}/names" && echo "   Отпечатки в веб-сервере привязаны к адресу: на новом войдите по паролю и добавьте устройство заново."
+    (( new_web )) && echo "   Отпечатки в веб-сервере привязаны к адресу: на новом войдите по паролю и добавьте устройство заново."
     return 0
 }
 

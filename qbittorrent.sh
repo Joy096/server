@@ -3830,7 +3830,7 @@ print_home() {
         hint="всё настроено, проверить безопасность можно в пункте 4."
     fi
     echo -e "\n${YELLOW}==================================================${NC}"
-    echo -e "${YELLOW}   qBittorrent + WireGuard VPN (Oracle)${NC}"
+    echo -e "${YELLOW}   qBittorrent + WireGuard VPN${NC}"
     echo -e "${YELLOW}==================================================${NC}"
     echo -e "qBittorrent:    ${qb}"
     echo -e "VPN:            ${vpn}"

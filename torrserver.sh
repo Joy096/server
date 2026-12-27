@@ -1866,7 +1866,7 @@ print_home() {
         hint="всё настроено, проверить безопасность можно в пункте 4."
     fi
     echo -e "\n${YELLOW}==================================================${NC}"
-    echo -e "${YELLOW}   TorrServer + WireGuard VPN (Oracle)${NC}"
+    echo -e "${YELLOW}   TorrServer + WireGuard VPN${NC}"
     echo -e "${YELLOW}==================================================${NC}"
     echo -e "TorrServer:     ${ts}"
     echo -e "VPN:            ${vpn}"

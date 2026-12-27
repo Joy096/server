@@ -559,7 +559,7 @@ print_home() {
     fi
 
     echo -e "\n${YELLOW}==================================================${NC}"
-    echo -e "${YELLOW}   Keepalive: защита от отключения за простой (Oracle)${NC}"
+    echo -e "${YELLOW}   Keepalive: защита от отключения за простой${NC}"
     echo -e "${YELLOW}==================================================${NC}"
     echo -e "Сервер:         $(server_label)"
     echo -e "Служба:         ${svc}"

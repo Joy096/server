@@ -896,7 +896,7 @@ print_home() {
         if autoupdate_on_now; then au="${GREEN}включено${NC} (выключить: пункт 6)"; else au="${YELLOW}выключено${NC} (включить: пункт 6)"; fi
     fi
     echo -e "\n${YELLOW}==================================================${NC}"
-    echo -e "${YELLOW}   RustDesk Server: удалённый доступ (Oracle)${NC}"
+    echo -e "${YELLOW}   RustDesk Server: удалённый доступ${NC}"
     echo -e "${YELLOW}==================================================${NC}"
     echo -e "RustDesk:       ${st}"
     echo -e "Автообновление: ${au}"
