@@ -1125,7 +1125,8 @@ remove_adguard_https() {
         (( was )) && snap start adguard-home >/dev/null 2>&1
         LOGI "HTTPS в AdGuard Home выключен, веб-интерфейс снова работает по http://."
     fi
-    rm -f "${cert_dir}/fullchain.pem" "${cert_dir}/private.key" "${cert_dir}/ssl_sh_https" "${cert_dir}/http_open"
+    rm -f "${cert_dir}/fullchain.pem" "${cert_dir}/private.key" "${cert_dir}/ssl_sh_https"
+    agh_http_forget
     rmdir "${cert_dir}" 2>/dev/null
 }
 
@@ -1460,6 +1461,7 @@ WN_DIR="/etc/web-names"
 WN_SCRIPT="/usr/local/lib/web-names/web-names.sh"
 WN_UNIT="/etc/systemd/system/web-names.service"
 AGH_YAML="/var/snap/adguard-home/current/AdGuardHome.yaml"
+AGH_HTTP_OPEN="/var/snap/adguard-home/common/certs/http_open"      # вход по http:// открыт в adguard_home.sh, пункт 5
 QB_INI="/home/qbittorrent/.config/qBittorrent/qBittorrent.conf"
 
 wn_get() { sed -n "s/^$1=//p" "${WN_DIR}/config" 2>/dev/null | head -n 1; }
@@ -1562,15 +1564,25 @@ apps() {
     fi
 }
 
+# Сетевые адреса сервера. nginx слушает только их: на 127.0.0.1 порт 443 остаётся AdGuard Home
+addrs() {
+    local d a
+    a=$(for d in /sys/class/net/*/device; do [[ -e "$d" ]] && ip -4 -o addr show dev "$(basename "$(dirname "$d")")" scope global 2>/dev/null; done | awk '{sub(/\/.*/,"",$4); print $4}')
+    [[ -n "$a" ]] || a=$(ip -4 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/,"",$4); print $4}')
+    sort -u <<< "$a"
+}
+
 gen() {
+    local ips
     local domain root list name title up path bad v6="" ssl="443 ssl" h2="" tmp="${WN}/nginx.conf.new" def=" default_server"
     domain=$(get DOMAIN); root=$(cat "${WN}/root" 2>/dev/null)
     [[ -n "$domain" && -s "${WN}/fullchain.pem" && -s "${WN}/private.key" ]] || return 1
+    ips=$(addrs); [[ -n "$ips" ]] || { echo "У сервера нет сетевого адреса" >&2; return 1; }
     [[ -s /proc/net/if_inet6 ]] && v6=1
     # С версии 1.25.1 HTTP/2 включается отдельной строкой
     if [[ "$(printf '%s\n' 1.25.1 "$(nginx -v 2>&1 | grep -oP 'nginx/\K[0-9.]+')" | sort -V | head -n 1)" == 1.25.1 ]]; then h2="        http2 on;"; else ssl="443 ssl http2"; fi
     list=$(apps)
-    listen() { echo "        listen $1;"; [[ -n "$v6" ]] && echo "        listen [::]:$1;"; [[ -z "$h2" || "$1" == 80* ]] || echo "$h2"; }
+    listen() { local i; for i in $ips; do echo "        listen $i:$1;"; done; [[ -n "$v6" ]] && echo "        listen [::]:$1;"; [[ -z "$h2" || "$1" == 80* ]] || echo "$h2"; }
     {
         id -u www-data >/dev/null 2>&1 && echo "user www-data;"
         cat <<HEAD
@@ -1639,14 +1651,17 @@ HEAD
 }
 
 renew() {
-    local src main
+    local src main old
+    old=$(grep -s '^ *listen ' "${WN}/nginx.conf" | sort -u)
     src=$(get SRC); main=$(get MAIN)
     if [[ -s "${src}/fullchain.cer" && -s "${src}/${main}.key" ]]; then
         cat "${src}/fullchain.cer" > "${WN}/fullchain.pem"
         (umask 077; cat "${src}/${main}.key" > "${WN}/private.key")
     fi
     gen || return 1
-    systemctl is-active --quiet web-names && systemctl reload web-names
+    systemctl is-active --quiet web-names || return 0
+    # Адреса и порты сменились: reload не смог бы занять их, пока держит прежние
+    if [[ "$(grep '^ *listen ' "${WN}/nginx.conf" | sort -u)" == "$old" ]]; then systemctl reload web-names; else systemctl restart web-names; fi
     return 0
 }
 
@@ -1862,14 +1877,43 @@ wn_install_nginx() {
     touch "${WN_DIR}/pkg_nginx_added"
 }
 
+# Кто занимает порт $1 на сетевых адресах (127.0.0.1 не мешает): название программы или пусто
+wn_port_owner() {
+    local l
+    l=$(ss -ltnpH "sport = :$1" 2>/dev/null | awk '$4 !~ /^(127\.|\[::1\]|\[::ffff:127\.)/')
+    [[ -n "$l" ]] || return 0
+    l=$(grep -oP 'users:\(\("\K[^"]+' <<< "$l" | sort -u | paste -sd, )
+    echo "${l:-неизвестная программа}"
+}
+# Занял ли nginx свой адрес и порт 443
+wn_nginx_ip() { grep -oP '^ *listen \K[0-9.]+(?=:443)' "${WN_DIR}/nginx.conf" 2>/dev/null | head -n 1; }
+wn_nginx_up() { systemctl is-active --quiet web-names && ss -ltnH "sport = :443" 2>/dev/null | awk '{print $4}' | grep -qxF "$(wn_nginx_ip):443"; }
+
 # Кто занимает 443: WN_HOLDER = "" (свободен или уже наш) | adguard | nextcloud | название чужой программы
 wn_check_443() {
+    local o
     WN_HOLDER=""
     systemctl is-active --quiet web-names && return 0
-    wn_port_busy 443 || return 0
+    o=$(wn_port_owner 443); [[ -n "$o" ]] || return 0
     if [[ "$(agh_tls_get "${AGH_YAML}" enabled)" == true && "$(agh_tls_get "${AGH_YAML}" port_https)" == 443 ]]; then WN_HOLDER=adguard
     elif [[ -d /var/snap/nextcloud/ && "$(snap get nextcloud ports.https 2>/dev/null || echo 443)" == 443 ]]; then WN_HOLDER=nextcloud
-    else WN_HOLDER=$(ss -ltnpH 'sport = :443' 2>/dev/null | grep -oP 'users:\(\("\K[^"]+' | head -n 1); WN_HOLDER="${WN_HOLDER:-неизвестная программа}"; fi
+    else WN_HOLDER="$o"; fi
+}
+
+# Порт 80 для перехода с http:// на https://. Занят: WN_80 = кем, адреса работают и без него
+wn_check_80() {
+    WN_80=""
+    systemctl is-active --quiet web-names && [[ -f "${WN_DIR}/http80" ]] && return 0
+    WN_80=$(wn_port_owner 80)
+    if [[ -n "${WN_80}" ]]; then rm -f "${WN_DIR}/http80"; else touch "${WN_DIR}/http80"; fi
+}
+
+# Убирает метку и порт, который открыл пункт 5 в adguard_home.sh
+agh_http_forget() {
+    local p r
+    read -r _ p r _ < <(cat "${AGH_HTTP_OPEN}" 2>/dev/null)
+    [[ "$r" == ufw ]] && ufw --force delete allow "${p}/tcp" >/dev/null 2>&1
+    rm -f "${AGH_HTTP_OPEN}"
 }
 
 # Адрес страницы AdGuard Home по http:// в его настройках (IP:порт)
@@ -1878,7 +1922,7 @@ agh_http_get() { awk '/^http:/{t=1;next} t&&/^[^[:space:]#]/{t=0} t&&$1=="addres
 # Пусто, если менять не нужно или вход по http:// открыли в adguard_home.sh, пункт 5
 agh_http_local() {
     local a; a=$(agh_http_get)
-    [[ "$a" =~ :[0-9]+$ && "$a" != 127.* && ! -f /var/snap/adguard-home/common/certs/http_open ]] && echo "127.0.0.1:${a##*:}"
+    [[ "$a" =~ :[0-9]+$ && "$a" != 127.* && ! -f "${AGH_HTTP_OPEN}" ]] && echo "127.0.0.1:${a##*:}"
 }
 
 # AdGuard Home: порт HTTPS $1, адрес http:// $2 (пусто = прежний). Если не ответил, прежние настройки возвращаются (иначе пропал бы DNS)
@@ -1908,16 +1952,16 @@ wn_agh_port() {
 
 wn_free_port() { local p=$1; while wn_port_busy "$p"; do p=$((p + 1)); done; echo "$p"; }
 
-# Освобождает 443: программа переезжает на внутренний порт, а её прежний адрес обслуживает nginx
+# Освобождает 443 на сетевых адресах: AdGuard Home остаётся на 127.0.0.1:443, Nextcloud переезжает на другой порт. Прежний адрес обслуживает nginx
 wn_move_holder() {
     local p h
     case "${WN_HOLDER}" in
         adguard)
-            p=$(wn_free_port 8443)
-            LOGI "Переношу страницу AdGuard Home с порта 443 на ${p}, DNS прервётся на несколько секунд..."
+            LOGI "Оставляю страницу AdGuard Home только внутри сервера, DNS прервётся на несколько секунд..."
             h=$(agh_http_get)
-            wn_agh_port "$p" "$(agh_http_local)" || return 1
-            echo "adguard ${p} ${h}" > "${WN_DIR}/moved" ;;
+            agh_http_forget
+            wn_agh_port 443 "$(agh_http_local)" || return 1
+            echo "adguard 443 ${h}" > "${WN_DIR}/moved" ;;
         nextcloud)
             p=$(wn_free_port 8444); h=$(snap get nextcloud ports.http 2>/dev/null || echo 80)
             LOGI "Переношу Nextcloud с порта 443 на ${p}..."
@@ -1934,11 +1978,11 @@ wn_return_holder() {
     read -r app p h < "${WN_DIR}/moved"
     case "$app" in
         adguard)
-            [[ -f "${AGH_YAML}" && "$(agh_tls_get "${AGH_YAML}" port_https)" == "$p" ]] || return 0
-            LOGI "Возвращаю AdGuard Home на порт 443, DNS прервётся на несколько секунд..."
+            [[ -f "${AGH_YAML}" ]] || return 0
+            LOGI "Открываю страницу AdGuard Home напрямую, без nginx, DNS прервётся на несколько секунд..."
             [[ "${h:-127.}" == 127.* ]] && h=$(agh_http_get) && h="0.0.0.0:${h##*:}"
             wn_agh_port 443 "$h"
-            rm -f /var/snap/adguard-home/common/certs/http_open ;;
+            agh_http_forget ;;
         nextcloud) snap set nextcloud ports.https=443 ports.http="${h:-80}" ;;
     esac
 }
@@ -1987,7 +2031,7 @@ wn_show() {
         WN_FAIL+=("$title")
         url="https://${name}.${domain}/${path}"
         if [[ -n "$bad" ]]; then echo -e " ❌ ${red}${title}: закрыт, ${bad}${plain}"; continue; fi
-        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 --resolve "${name}.${domain}:443:127.0.0.1" "$url" 2>/dev/null)
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 --resolve "${name}.${domain}:443:$(wn_nginx_ip)" "$url" 2>/dev/null)
         case "$code" in
             ""|000) echo -e " ❌ ${red}${title}: ${url} (nginx не ответил или сертификат не подходит)${plain}" ;;
             502|503|504) echo -e " ❌ ${red}${title}: ${url} (программа остановлена)${plain}" ;;
@@ -2192,7 +2236,7 @@ wn_enable() {
     if [[ -n "${WN_HOLDER}" ]]; then
         [[ "${WN_HOLDER}" == adguard ]] && title="AdGuard Home" || title="Nextcloud"
         echo ""
-        echo -e "${yellow}Порт 443 занимает ${title}. Перенесу его страницу на внутренний порт, а порт 443 отдам nginx.${plain}"
+        echo -e "${yellow}Порт 443 занимает ${title}. Его страница останется внутри сервера, а в интернет её будет отдавать nginx.${plain}"
         echo "   Прежний адрес продолжит открываться. Если что-то не ответит, всё вернётся как было."
         [[ "${WN_HOLDER}" == adguard ]] && echo "   DNS прервётся на несколько секунд. DNS-over-TLS и DNS-over-HTTPS останутся на прежних адресах."
         wn_yes "Продолжить?" || { echo "Отменено. Ничего не изменено."; return 1; }
@@ -2215,32 +2259,31 @@ wn_enable() {
     [[ " ${names[*]} " == *" nextcloud "* ]] && wn_nextcloud_name on
 
     if ! wn_move_holder; then wn_on || wn_disable quiet; return 1; fi
-    if ! systemctl is-active --quiet web-names; then
-        rm -f "${WN_DIR}/http80"
-        wn_port_busy 80 || touch "${WN_DIR}/http80"
-    fi
+    wn_check_80
     if ! "${WN_SCRIPT}" renew; then LOGE "nginx не принял конфиг, пришлите текст выше."; systemctl is-active --quiet web-names || wn_disable quiet; return 1; fi
     wn_write_unit
     systemctl reset-failed web-names >/dev/null 2>&1
     systemctl is-active --quiet web-names || systemctl restart web-names
-    for i in $(seq 1 15); do sleep 1; wn_port_busy 443 && systemctl is-active --quiet web-names && break; done
-    if ! wn_port_busy 443 || ! systemctl is-active --quiet web-names; then
+    for i in $(seq 1 15); do sleep 1; wn_nginx_up && break; done
+    if ! wn_nginx_up; then
         LOGE "nginx не запустился, возвращаю как было. Последние строки журнала:"
         journalctl -u web-names -n 10 --no-pager
         wn_disable quiet
         return 1
     fi
+    # Прежняя версия скрипта перенесла AdGuard Home на 8443 или оставила http:// открытым: теперь он на 127.0.0.1:443
+    read -r title p h < <(cat "${WN_DIR}/moved" 2>/dev/null)
+    if [[ "$title" == adguard && ! -f "${AGH_HTTP_OPEN}" ]] && [[ "$p" != 443 || -n "$(agh_http_local)" ]]; then
+        LOGI "Возвращаю AdGuard Home порт 443 внутри сервера, вход по http:// закрываю. DNS прервётся на несколько секунд..."
+        h="${h:-$(agh_http_get)}"
+        wn_agh_port 443 "$(agh_http_local)" && echo "adguard 443 ${h}" > "${WN_DIR}/moved"
+        wn_check_80
+        "${WN_SCRIPT}" renew
+        for i in $(seq 1 15); do wn_nginx_up && break; sleep 1; done
+    fi
     wn_firewall open 443
     [[ -f "${WN_DIR}/http80" ]] && wn_firewall open 80
-
     [[ -f "${WN_DIR}/closed" ]] && "${WN_SCRIPT}" ports close >/dev/null      # новая программа могла открыть свой порт
-
-    # Страницу перенесла прежняя версия скрипта, и http:// ещё открыт
-    if grep -qs '^adguard ' "${WN_DIR}/moved" && [[ -n "$(agh_http_local)" ]]; then
-        read -r title p < "${WN_DIR}/moved"; p="${p%% *}"; h=$(agh_http_get)
-        LOGI "Закрываю вход в AdGuard Home по http://, DNS прервётся на несколько секунд..."
-        wn_agh_port "$p" "$(agh_http_local)" && echo "adguard ${p} ${h}" > "${WN_DIR}/moved"
-    fi
 
     LOGI "Красивые адреса включены."
     wn_show
@@ -2257,9 +2300,10 @@ wn_enable() {
     else
         echo "   Новые имена в deSEC начинают открываться через несколько минут."
     fi
+    [[ -n "${WN_80}" ]] && echo -e "${yellow}⚠️ Порт 80 занят (${WN_80}): адреса работают, но с http:// на https:// браузер сам не перейдёт.${plain}"
     echo "   Если адреса не открываются, откройте порт 443$([[ -f "${WN_DIR}/http80" ]] && echo ' (и 80, чтобы работал адрес без https://)') в консоли Oracle:"
     echo "   Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules:"
-    echo "   Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range 443"
+    echo "   Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range 443$([[ -f "${WN_DIR}/http80" ]] && echo ' (второе правило: 80)')"
     grep -q '^monitor-' "${WN_DIR}/names" && echo "   Отпечатки в веб-сервере привязаны к адресу: на новом войдите по паролю и добавьте устройство заново."
     echo "   Установили новую программу, сменили порт или IP: пункт 2."
     return 0

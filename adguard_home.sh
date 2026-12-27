@@ -850,44 +850,64 @@ HTTP_OPEN_MARK="/var/snap/adguard-home/common/certs/http_open"      # по ме�
 
 http_addr() { awk '/^http:/{t=1;next} t&&/^[^[:space:]#]/{t=0} t&&$1=="address:"{gsub(/"/,"",$2); print $2; exit}' "$AGH_YAML" 2>/dev/null; }
 
-# Меняет адрес http:// на $1. AdGuard Home не ответил: возвращает прежние настройки, иначе пропал бы DNS
-set_http_addr() {
-    local bak i port="${1##*:}"
+tls_get() { awk -v k="$1:" '/^tls:/{t=1;next} t&&/^[^[:space:]#]/{t=0} t&&$1==k{gsub(/"/,"",$2); print $2; exit}' "$AGH_YAML" 2>/dev/null; }
+port_busy() { ss -ltnH "sport = :$1" 2>/dev/null | grep -q .; }
+free_port() { local p=$1; while port_busy "$p"; do p=$((p + 1)); done; echo "$p"; }
+
+# Адрес http:// $1, порт HTTPS $2, перенаправление с HTTP на HTTPS $3. AdGuard Home не ответил: возвращает прежние настройки, иначе пропал бы DNS
+set_web() {
+    local bak i port="${1##*:}" ok=0
     bak=$(mktemp); cat "$AGH_YAML" > "$bak"
     echo "Перезапускаю AdGuard Home, DNS прервётся на несколько секунд..."
     snap stop adguard-home >/dev/null 2>&1
-    sed -i "/^http:/,/^[^[:space:]#]/ s|^\(  address: \).*|\1$1|" "$AGH_YAML"
+    sed -i "/^http:/,/^[^[:space:]#]/ s|^\(  address: \).*|\1$1|; /^tls:/,/^[^[:space:]#]/ { s|^\(  port_https: \).*|\1$2|; s|^\(  force_https: \).*|\1$3| }" "$AGH_YAML"
     snap start adguard-home >/dev/null 2>&1
     for i in $(seq 1 30); do
-        if curl -s -o /dev/null --max-time 3 "http://127.0.0.1:${port}/"; then rm -f "$bak"; return 0; fi
+        if curl -s -o /dev/null --max-time 3 "http://127.0.0.1:${port}/" && curl -sk -o /dev/null --max-time 3 "https://127.0.0.1:$2/"; then ok=1; break; fi
         sleep 1
     done
-    snap stop adguard-home >/dev/null 2>&1; cat "$bak" > "$AGH_YAML"; snap start adguard-home >/dev/null 2>&1
+    if (( ! ok )); then
+        snap stop adguard-home >/dev/null 2>&1; cat "$bak" > "$AGH_YAML"; snap start adguard-home >/dev/null 2>&1
+        echo "❌ AdGuard Home не ответил, прежние настройки возвращены."
+    fi
     rm -f "$bak"
-    echo "❌ AdGuard Home не ответил, прежние настройки возвращены."
-    return 1
+    # nginx узнаёт новый порт страницы
+    [[ -x /usr/local/lib/web-names/web-names.sh ]] && /usr/local/lib/web-names/web-names.sh renew
+    (( ok ))
 }
 
+# Метка http_open: обычный порт http://, открытый порт, ufw (правило добавили мы) или -, прежнее перенаправление
 toggle_http() {
-    local addr port
+    local addr port https tls orig opened rule force
     addr=$(http_addr); port="${addr##*:}"
     if [[ ! "$port" =~ ^[0-9]+$ ]]; then echo "❌ AdGuard Home не установлен или его первая настройка не завершена."; return; fi
-    if [[ "$addr" == 127.* ]]; then
-        set_http_addr "0.0.0.0:${port}" || return
-        mkdir -p "$(dirname "$HTTP_OPEN_MARK")"; touch "$HTTP_OPEN_MARK"
-        command -v ufw >/dev/null 2>&1 && ufw allow "${port}/tcp" >/dev/null 2>&1
-        get_server_ip
-        echo "✅ Вход по http:// открыт: http://${SERVER_IP}:${port}"
-        echo "   Если страница не открывается, откройте порт ${port} (TCP) в Security List Oracle."
-        echo "⚠️ По http:// пароль передаётся без шифрования. Когда закончите, закройте вход этим же пунктом 5."
-        return
-    fi
     if ! grep -qs '^adguard ' /etc/web-names/moved; then
         echo "Закрыть http:// пока нельзя: страница стала бы недоступна снаружи совсем."
         echo "Сначала включите адреса без портов: пункт 3, откроется ssl.sh (там пункт 1 или 2). После этого http:// закроется сам."
         return
     fi
-    set_http_addr "127.0.0.1:${port}" || return
+    read -r _ https _ < /etc/web-names/moved      # порт HTTPS, пока http:// закрыт
+    if [[ "$addr" == 127.* ]]; then
+        # На сетевых адресах порт 443 (и 80) у nginx, поэтому на время AdGuard Home берёт другие порты
+        tls="$https"; [[ "$tls" == 443 ]] && tls=$(free_port 8443)
+        opened="$port"
+        ss -ltnH "sport = :${port}" 2>/dev/null | awk '{print $4}' | grep -qvE '^127\.' && opened=$(free_port 3000)
+        force=$(tls_get force_https); force="${force:-false}"
+        set_web "0.0.0.0:${opened}" "$tls" false || return
+        rule="-"
+        if command -v ufw >/dev/null 2>&1 && ! ufw show added 2>/dev/null | grep -qE "^ufw allow ${opened}(/tcp)?( |$)"; then
+            ufw allow "${opened}/tcp" >/dev/null 2>&1 && rule=ufw
+        fi
+        mkdir -p "$(dirname "$HTTP_OPEN_MARK")"; echo "${port} ${opened} ${rule} ${force}" > "$HTTP_OPEN_MARK"
+        get_server_ip
+        echo "✅ Вход по http:// открыт: http://${SERVER_IP}:${opened}"
+        echo "   Если страница не открывается, откройте порт ${opened} (TCP) в Security List Oracle."
+        echo "⚠️ По http:// пароль передаётся без шифрования. Когда закончите, закройте вход этим же пунктом 5."
+        return
+    fi
+    read -r orig opened rule force < <(cat "$HTTP_OPEN_MARK" 2>/dev/null)
+    set_web "127.0.0.1:${orig:-$port}" "$https" "${force:-$(tls_get force_https)}" || return
+    [[ "$rule" == ufw ]] && ufw --force delete allow "${opened}/tcp" >/dev/null 2>&1
     rm -f "$HTTP_OPEN_MARK"
     echo "✅ Вход по http:// закрыт. Адрес: $(pretty_url adguard)"
 }
