@@ -811,9 +811,41 @@ backup_menu() {
     done
 }
 
+# Адрес без порта, если его включил ssl.sh (служба web-names), иначе пусто
+pretty_url() { grep -qxs "$1" /etc/web-names/names && echo "https://$1.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"; }
+
+# Внешний IP, спрашиваем один раз за запуск
+SERVER_IP=""
+get_server_ip() {
+    [[ -n "$SERVER_IP" ]] || SERVER_IP=$(curl -4 -s -m 5 https://api.ipify.org || curl -4 -s -m 5 https://ifconfig.me)
+    SERVER_IP="${SERVER_IP:-IP_СЕРВЕРА}"
+}
+
+# Адрес страницы AdGuard Home по его настройкам
+show_address() {
+    local conf="/var/snap/adguard-home/current/AdGuardHome.yaml" url on name port http
+    [[ -d /var/snap/adguard-home ]] || return 0
+    url=$(pretty_url adguard)
+    if [[ -z "$url" && -f "$conf" ]]; then
+        read -r on name port < <(awk '/^tls:/{t=1;next} t&&/^[^[:space:]#]/{t=0} t{gsub(/"/,"")} t&&$1=="enabled:"{e=$2} t&&$1=="server_name:"{n=$2} t&&$1=="port_https:"{p=$2} END{print e, (n==""?"-":n), p}' "$conf")
+        if [[ "$on" == true && "$name" != - && "$port" != 0 ]]; then
+            url="https://${name}"; [[ "$port" == 443 ]] || url+=":${port}"
+        fi
+    fi
+    if [[ -z "$url" ]]; then
+        # Пока первая настройка не завершена, файла нет, а страница открыта на порту 3000
+        http=$(awk '/^http:/{t=1;next} t&&/^[^[:space:]#]/{t=0} t&&$1=="address:"{print $2; exit}' "$conf" 2>/dev/null)
+        http="${http##*:}"
+        get_server_ip
+        url="http://${SERVER_IP}:${http:-3000}"
+    fi
+    echo "Адрес AdGuard Home: ${url}"
+}
+
 # Меню
 while true; do
     echo ""
+    show_address
     echo "Выберите действие:"
     echo "1. Установка AdGuard Home"
     echo "2. Удаление AdGuard Home"

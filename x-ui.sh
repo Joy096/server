@@ -11,6 +11,33 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
+# Адрес без порта, если его включил ssl.sh (служба web-names), иначе пусто
+pretty_url() { grep -qxs "$1" /etc/web-names/names && echo "https://$1.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"; }
+
+# Внешний IP, спрашиваем один раз за запуск
+SERVER_IP=""
+get_server_ip() {
+    [[ -n "$SERVER_IP" ]] || SERVER_IP=$(curl -4 -s -m 5 https://api.ipify.org || curl -4 -s -m 5 https://ifconfig.me)
+    SERVER_IP="${SERVER_IP:-IP_СЕРВЕРА}"
+}
+
+# Адрес панели: без порта, по домену сертификата или по IP
+panel_url() {
+    local info path port url cert
+    info=$(/usr/local/x-ui/x-ui setting -show true)
+    path=$(echo "$info" | grep -Eo 'webBasePath: .+' | awk '{print $2}')
+    port=$(echo "$info" | grep -Eo 'port: .+' | awk '{print $2}')
+    path="/${path#/}"
+    url=$(pretty_url xui)
+    if [[ -z "$url" ]]; then
+        # Сертификат ставит ssl.sh, домен виден по папке: /root/my_cert/домен/fullchain.pem
+        cert=$(/usr/local/x-ui/x-ui setting -getCert true 2>/dev/null | grep -oiP '^\s*cert\s*:\s*\K\S+' | head -n 1)
+        if [[ "$cert" == /root/my_cert/*/* ]]; then url="https://$(basename "$(dirname "$cert")"):${port}"
+        else get_server_ip; url="http://${SERVER_IP}:${port}"; [[ -n "$cert" ]] && url="https://${SERVER_IP}:${port}"; fi
+    fi
+    echo "${url}${path}"
+}
+
 # Функция установки x-ui
 install_x-ui() {
     echo ""
@@ -101,23 +128,19 @@ install_x-ui() {
     local password=$(/usr/local/x-ui/x-ui setting -show true | grep -Eo 'password: .+' | awk '{print $2}')
     local webBasePath=$(/usr/local/x-ui/x-ui setting -show true | grep -Eo 'webBasePath: .+' | awk '{print $2}')
     local port=$(/usr/local/x-ui/x-ui setting -show true | grep -Eo 'port: .+' | awk '{print $2}')
-    local server_ip=$(curl -s https://api.ipify.org)
 
     echo ""
     echo "Логин: ${username}" # Убрали 🔹
     echo "Пароль: ${password}" # Убрали 🔹
     echo "Порт: ${port}" # Убрали 🔹
     echo "Корневой путь: ${webBasePath}" # Убрали 🔹
-    echo "Сервер: http://${server_ip}:${port}${webBasePath}" # Убрали 🌍
+    echo "Сервер: $(panel_url)"
 }
 
 # Показ адреса сервера
 show_server_address() {
     if [[ -d "/usr/local/x-ui" ]]; then
-        local webBasePath=$(/usr/local/x-ui/x-ui setting -show true | grep -Eo 'webBasePath: .+' | awk '{print $2}')
-        local port=$(/usr/local/x-ui/x-ui setting -show true | grep -Eo 'port: .+' | awk '{print $2}')
-        local server_ip=$(curl -s https://api.ipify.org)
-        echo "Сервер: http://${server_ip}:${port}${webBasePath}" # Убрали 🌍
+        echo "Сервер: $(panel_url)"
     else
         echo "❌ x-ui не установлен в системе."
     fi
@@ -174,6 +197,7 @@ uninstall_x-ui() {
 # Главное меню
 while true; do
     echo ""
+    if [[ -f /usr/local/x-ui/x-ui ]]; then get_server_ip; echo "Адрес панели 3X-UI: $(panel_url)"; fi
     echo "Выберите действие:" # Убрали 📌
     echo "1. Установить 3x-ui" # Убрали 1️⃣
     echo "2. Удалить 3x-ui" # Убрали 2️⃣

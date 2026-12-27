@@ -573,10 +573,18 @@ uninstall_lampa() {
     return 0
 }
 
+# Адрес без порта, если его включил ssl.sh (служба web-names), иначе пусто
+pretty_url() { grep -qxs "$1" /etc/web-names/names && echo "https://$1.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"; }
+
 # Функция показа адреса
 show_address_internal() {
     local port_to_show=$1
     local public_ip
+    if [[ -n "$(pretty_url lampa)" ]]; then
+        echo "Адрес сервера: $(pretty_url lampa)"
+        echo "   По этому адресу Lampa открывает TorrServer тоже только по https://. Прежний адрес http://IP:${port_to_show} продолжает работать."
+        return 0
+    fi
     # Пытаемся получить внешний IP. Используем -m 5 для таймаута в 5 секунд.
     public_ip=$(curl -s -m 5 ifconfig.me || curl -s -m 5 api.ipify.org || curl -s -m 5 icanhazip.com || echo "")
     if [[ -z "$public_ip" ]]; then
@@ -2305,6 +2313,15 @@ run_torrserver_script() {
 while true; do
     echo ""
     echo " ======== Меню Lampa ======== "
+    if [[ -f "$NGINX_CONF_FILE" ]]; then
+        LAMPA_URL=$(pretty_url lampa)
+        if [[ -z "$LAMPA_URL" ]]; then
+            LAMPA_IP="${LAMPA_IP:-$(curl -4 -s -m 5 https://api.ipify.org)}"
+            LAMPA_URL="http://${LAMPA_IP:-IP_СЕРВЕРА}:$(lampa_port)"
+        fi
+        echo " Адрес: ${LAMPA_URL}"
+        echo ""
+    fi
     echo " 1. Установить / Переустановить Lampa"
     echo " 2. Удалить Lampa (всё или по компонентам)"
     echo " 3. Показать адрес сервера Lampa"
