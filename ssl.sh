@@ -1464,7 +1464,7 @@ QB_INI="/home/qbittorrent/.config/qBittorrent/qBittorrent.conf"
 wn_get() { sed -n "s/^$1=//p" "${WN_DIR}/config" 2>/dev/null | head -n 1; }
 wn_on() { [[ -f "${WN_UNIT}" && -s "${WN_DIR}/names" ]]; }
 # Имя программы $1 в зоне DNS: для поддомена (srv.domain.dedyn.io) к нему добавляется сам поддомен
-wn_sub() { local z; z="${WN_ZONE:-$WN_DOMAIN}"; if [[ "${WN_DOMAIN}" == "$z" ]]; then echo "$1"; else echo "$1.${WN_DOMAIN%."$z"}"; fi; }
+wn_sub() { local z; z="${WN_ZONE:-$WN_DOMAIN}"; if [[ "${WN_DOMAIN}" == "$z" ]]; then echo "$1"; else echo "${1:+$1.}${WN_DOMAIN%."$z"}"; fi; }
 # Команда $2, которую acme.sh запускает после продления сертификата из папки $1 (в файле acme.sh она лежит в base64)
 acme_set_hook() {
     local f h
@@ -1788,12 +1788,25 @@ wn_desec_records() {
             && body=$(jq -c --arg n "$sub" '. + [{subname:$n,type:"AAAA",ttl:3600,records:[]}]' <<< "$body")
         WN_NAMES+=("$n")
     done
+    # Сам домен и * нужны AdGuard Home (DNS по имени, имена устройств). Создаём только на его сервере и только если их нет;
+    # существующие меняем, лишь когда они вели на прежний IP этого сервера
+    if [[ -f "${AGH_YAML}" ]]; then
+        for n in "" "*"; do
+            sub=$(wn_sub "$n")
+            cur=$(jq -r --arg n "$sub" '[.[] | select(.subname==$n and (.type=="A" or .type=="AAAA" or .type=="CNAME")) | .records[]] | join(", ")' <<< "$all")
+            if [[ -z "$cur" ]] || { [[ "$cur" != "${WN_IP}" && "$cur" == "$(wn_get IP)" ]]; }; then
+                body=$(jq -c --arg n "$sub" --arg ip "${WN_IP}" '. + [{subname:$n,type:"A",ttl:3600,records:[$ip]}]' <<< "$body")
+            elif [[ "$cur" != "${WN_IP}" ]]; then
+                LOGD "${n:+$n.}${WN_DOMAIN} ведёт на ${cur}, не меняю. Для DNS по имени в AdGuard Home здесь нужен адрес ${WN_IP}."
+            fi
+        done
+    fi
     [[ "$body" == "[]" ]] && return 0
     if ! wn_desec PUT "${WN_ZONE}/rrsets/" "$body"; then
         LOGE "deSEC не создал записи (код ${WN_CODE}): ${WN_BODY:0:300}"
         return 1
     fi
-    LOGI "Записи в deSEC созданы: $(jq -r '[.[] | select(.type=="A") | .subname] | join(", ")' <<< "$body") → ${WN_IP}"
+    LOGI "Записи в deSEC созданы: $(jq -r '[.[] | select(.type=="A") | if .subname=="" then "сам домен" else .subname end] | join(", ")' <<< "$body") → ${WN_IP}"
 }
 
 # Действующий сертификат acme.sh, который подходит поддоменам WN_DOMAIN: заполняет WN_SRC (папка) и WN_MAIN (имя в acme.sh)
