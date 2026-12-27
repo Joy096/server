@@ -70,6 +70,7 @@ ask_yes() {
 }
 
 # Порт, на котором Lampa слушает в nginx (пусто, если конфига нет)
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'      # цвета шапки меню
 lampa_port() {
     awk '$1=="listen" && $2 ~ /^[0-9]+;$/ {gsub(";","",$2); print $2; exit}' "$NGINX_CONF_FILE" 2>/dev/null
 }
@@ -576,13 +577,72 @@ uninstall_lampa() {
 # Адрес без порта, если его включил ssl.sh (служба web-names), иначе пусто
 pretty_url() { grep -qxs "$1" /etc/web-names/names && echo "https://$1.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"; }
 
+# Порт Lampa (http://) снаружи: open, closed или noufw (файрвол выключен, закрыть нечем)
+lampa_http_state() {
+    local st
+    st=$(LC_ALL=C ufw status 2>/dev/null)
+    if ! grep -q "^Status: active" <<< "$st"; then echo noufw
+    elif grep -qE "^$(lampa_port)(/tcp)?( \(v6\))?[[:space:]]+ALLOW" <<< "$st"; then echo open
+    else echo closed; fi
+}
+
+# Пункт 6. Сам http:// не закрывается: адрес без https:// обычно вписан в телевизоры, а пароля у Lampa нет
+toggle_http() {
+    local port
+    if [[ ! -f "$NGINX_CONF_FILE" ]]; then echo "ℹ️ Lampa не установлена (пункт 1)."; return 0; fi
+    port=$(lampa_port)
+    if [[ "$(lampa_http_state)" == noufw ]]; then
+        echo "⚠️ Файрвол UFW не установлен или выключен, закрыть порт ${port} нечем. Его включает server_setup.sh."
+    elif [[ "$(lampa_http_state)" == closed ]]; then
+        ufw allow "${port}/tcp" comment "Lampa HTTP" > /dev/null 2>&1
+        echo "✅ Вход по http:// открыт."
+        echo "   Если страница не открывается, откройте порт ${port} (TCP) в Security List Oracle."
+    elif [[ -z "$(pretty_url lampa)" ]]; then
+        echo "Закрыть http:// пока нельзя: другого адреса у Lampa нет."
+        echo "Сначала включите адреса без портов: скрипт ssl.sh, пункт 1 или 2."
+    else
+        echo "После закрытия Lampa откроется только по адресу $(pretty_url lampa)"
+        echo "   На телевизорах и телефонах, где вписан адрес http://, его нужно будет поменять."
+        ask_no "Закрыть вход по http://?" || { echo "Отменено."; return 0; }
+        ufw --force delete allow "${port}/tcp" > /dev/null 2>&1
+        ufw --force delete allow "${port}" > /dev/null 2>&1
+        if [[ "$(lampa_http_state)" == closed ]]; then echo "✅ Вход по http:// закрыт. Адрес: $(pretty_url lampa)"
+        else echo "❌ Порт ${port} закрыть не удалось. Посмотрите правила: sudo ufw status"; fi
+    fi
+}
+
+# Шапка: состояние Lampa, адреса, уведомления
+print_home() {
+    local st="${YELLOW}не установлена${NC}" https="-" http="-" nt="${YELLOW}не настроены${NC} (настроить: пункт 5)" url port hint="пункт 1 (установка)."
+    if [[ -f "$NGINX_CONF_FILE" ]]; then
+        port=$(lampa_port); url=$(pretty_url lampa)
+        if systemctl is-active --quiet nginx; then st="${GREEN}работает${NC} (порт ${port})"; else st="${RED}остановлена${NC} (служба nginx не запущена)"; fi
+        LAMPA_IP="${LAMPA_IP:-$(curl -4 -s -m 5 https://api.ipify.org)}"
+        if [[ -n "$url" ]]; then https="${GREEN}включён${NC} (${url})"; else https="${YELLOW}выключен${NC} (включить: скрипт ssl.sh)"; fi
+        if [[ "$(lampa_http_state)" == closed ]]; then http="${GREEN}закрыт${NC} (открыть: пункт 6)"
+        else http="${YELLOW}открыт${NC} (http://${LAMPA_IP:-IP_СЕРВЕРА}:${port}$([[ -n "$url" ]] && echo "; закрыть: пункт 6"))"; fi
+        hint="всё настроено, откройте адрес на телевизоре или телефоне."
+        systemctl is-active --quiet nginx || hint="запустить nginx: sudo systemctl start nginx"
+    fi
+    if notify_installed; then nt="${GREEN}настроены${NC} (пункт 5)"; fi
+    echo -e "\n${YELLOW}==================================================${NC}"
+    echo -e "${YELLOW}   Lampa (Oracle)${NC}"
+    echo -e "${YELLOW}==================================================${NC}"
+    echo -e "Lampa:          ${st}"
+    echo -e "HTTPS:          ${https}"
+    echo -e "HTTP:           ${http}"
+    echo -e "Уведомления:    ${nt}"
+    echo -e "Следующий шаг:  ${hint}"
+    echo -e "${YELLOW}==================================================${NC}"
+}
+
 # Функция показа адреса
 show_address_internal() {
     local port_to_show=$1
     local public_ip
     if [[ -n "$(pretty_url lampa)" ]]; then
         echo "Адрес сервера: $(pretty_url lampa)"
-        echo "   По этому адресу Lampa открывает TorrServer тоже только по https://. Прежний адрес http://IP:${port_to_show} продолжает работать."
+        echo "   По этому адресу Lampa открывает TorrServer тоже только по https://. $([[ "$(lampa_http_state)" == closed ]] && echo "Вход по http:// закрыт (пункт 6)." || echo "Прежний адрес http://IP:${port_to_show} продолжает работать.")"
         return 0
     fi
     # Пытаемся получить внешний IP. Используем -m 5 для таймаута в 5 секунд.
@@ -2311,25 +2371,19 @@ run_torrserver_script() {
 
 # --- Основная часть скрипта (Меню) ---
 while true; do
-    echo ""
-    echo " ======== Меню Lampa ======== "
-    if [[ -f "$NGINX_CONF_FILE" ]]; then
-        LAMPA_URL=$(pretty_url lampa)
-        if [[ -z "$LAMPA_URL" ]]; then
-            LAMPA_IP="${LAMPA_IP:-$(curl -4 -s -m 5 https://api.ipify.org)}"
-            LAMPA_URL="http://${LAMPA_IP:-IP_СЕРВЕРА}:$(lampa_port)"
-        fi
-        echo " Адрес: ${LAMPA_URL}"
-        echo ""
-    fi
-    echo " 1. Установить / Переустановить Lampa"
-    echo " 2. Удалить Lampa (всё или по компонентам)"
-    echo " 3. Показать адрес сервера Lampa"
-    echo " 4. Torrserver (Установка/Управление)"
-    echo " 5. Уведомления Lampa в Telegram (серии из колокольчика)"
-    echo " 0. Выход"
-    echo ""
-    read -p "Введите номер действия (0-5): " choice
+    print_home
+    echo "1. Установить / Переустановить Lampa"
+    echo "2. Удалить Lampa (всё или по компонентам)"
+    echo "3. Показать адрес сервера Lampa"
+    echo "4. Torrserver (Установка/Управление)"
+    echo "5. Уведомления Lampa в Telegram (серии из колокольчика)"
+    case "$([[ -f "$NGINX_CONF_FILE" ]] && lampa_http_state)" in
+        closed) echo "6. Вход по http://: закрыт (открыть)" ;;
+        "")     echo "6. Вход по http:// (открыть или закрыть)" ;;
+        *)      echo "6. Вход по http://: открыт (закрыть)" ;;
+    esac
+    echo "0. Выход"
+    read -rp "Выберите действие [0-6]: " choice || exit 0
     case $choice in
         1) install_lampa_simple ;; # Используем простую установку
         2) uninstall_lampa ;;
@@ -2338,6 +2392,7 @@ while true; do
            continue ;;
         5) notify_menu
            continue ;;
+        6) toggle_http ;;
         0) echo "Выход."
            echo ""
            exit 0 ;;

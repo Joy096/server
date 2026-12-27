@@ -451,7 +451,7 @@ if systemctl cat torrserver.service >/dev/null 2>&1; then
                         echo -e "\033[0;32m✅ TorrServer: HTTPS включён. Заходите по адресу: $(site_url torr "${TS_SSL_PORT}")\033[0m"
                         TS_HTTP_PORT=$(grep -oP '(?<=--port )\d+' "${TS_CONF}" | head -n 1)
                         TS_HTTP_PORT="${TS_HTTP_PORT:-8090}"
-                        echo "   Обычный HTTP продолжает работать как раньше, без шифрования: http://IP-сервера:${TS_HTTP_PORT}"
+                        echo "   Вход по http:// (порт ${TS_HTTP_PORT}) открыть или закрыть: torrserver.sh, пункт 3 → 9."
                         echo "   В приложениях (TS на телефоне/ТВ и др.) указывайте адрес сервера с https://"
                         ;;
                 esac
@@ -2346,7 +2346,6 @@ while true; do
     print_cert_status " "
     print_apps_summary
     if wn_on; then
-        echo -e " Адреса без портов: ${green}имя.$(wn_get DOMAIN)${plain}, сертификат до $(date -d "$(openssl x509 -enddate -noout -in "${WN_DIR}/fullchain.pem" 2>/dev/null | cut -d= -f2)" +%F 2>/dev/null) (список: пункт 5)"
         old_list=$(wn_old_domains); [[ -n "$old_list" ]] && echo -e " Старый домен: ${yellow}${old_list//$'\n'/, }${plain} (удалить: пункт 2 или 4)"
     else echo " Адреса без портов (torr.домен вместо домен:8091): выключены (включить: пункт 1 или 2)"; fi
     echo -e "${yellow}================================================================${plain}"

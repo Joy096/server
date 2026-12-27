@@ -888,27 +888,27 @@ fi
 
 # ---------------------------------------------------------------- МЕНЮ
 
-state_line() {
+print_home() {
+    local st="${YELLOW}не установлен${NC}" au="-" hint="пункт 1 (установка)."
     if is_installed; then
-        local au="ВЫКЛ"
-        autoupdate_on_now && au="ВКЛ"
-        if svc_active "$SVC_S" && svc_active "$SVC_R"; then
-            echo -e "Состояние: ${GREEN}установлено, версия $(conf_value VERSION), службы работают${NC}; автообновление: $au"
-        else
-            echo -e "Состояние: ${RED}установлено, но службы не работают${NC} (смотрите пункт 3); автообновление: $au"
-        fi
-    else
-        echo -e "Состояние: ${YELLOW}не установлено${NC}"
+        if svc_active "$SVC_S" && svc_active "$SVC_R"; then st="${GREEN}работает${NC} (версия $(conf_value VERSION))"; hint="данные для подключения: пункт 2."
+        else st="${RED}установлен, но службы не работают${NC}"; hint="посмотреть причину: пункт 3, перезапустить: пункт 4."; fi
+        if autoupdate_on_now; then au="${GREEN}включено${NC} (выключить: пункт 6)"; else au="${YELLOW}выключено${NC} (включить: пункт 6)"; fi
     fi
+    echo -e "\n${YELLOW}==================================================${NC}"
+    echo -e "${YELLOW}   RustDesk Server: удалённый доступ (Oracle)${NC}"
+    echo -e "${YELLOW}==================================================${NC}"
+    echo -e "RustDesk:       ${st}"
+    echo -e "Автообновление: ${au}"
+    echo -e "Следующий шаг:  ${hint}"
+    echo -e "${YELLOW}==================================================${NC}"
 }
 
 # освежаем копию скрипта для автообновления (если оно включено)
 if is_installed && autoupdate_on_now; then sync_self >/dev/null 2>&1; fi
 
 while true; do
-    echo -e "\n${YELLOW}===== RustDesk Server: свой сервер удалённого доступа =====${NC}"
-    describe_server
-    state_line
+    print_home
     echo "1. Установить / переустановить"
     echo "2. Данные для подключения (адрес, ключ, QR-код)"
     echo "3. Статус и журнал"
@@ -921,7 +921,7 @@ while true; do
     echo "10. Устройства"
     echo "11. Копия ключа: сохранить / восстановить"
     echo "0. Выход"
-    read -rp "Пункт: " c || exit 0
+    read -rp "Выберите действие [0-11]: " c || exit 0
     case "$c" in
         1) do_install ;;
         2) show_data ;;

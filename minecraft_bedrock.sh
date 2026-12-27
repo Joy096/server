@@ -3906,6 +3906,36 @@ panel_http_note() {
     [ -n "$(panel_get domain)" ] || warning "Сейчас адрес http://, без шифрования: пароль может увидеть тот, кто контролирует сеть (например, чужой Wi-Fi). Не используйте здесь пароль от других сайтов. Включить HTTPS: главное меню, пункт 4, затем пункт 3 (откроет ssl.sh)."
 }
 
+panel_http_open() { [ "$(panel_get http)" = on ]; }
+panel_http_url() { detect_public_ip; echo "http://${PUBLIC_IP:-$(hostname -I | cut -d' ' -f1)}:$(panel_get port)"; }
+# Когда включены адреса без портов, ssl.sh закрывает порт панели. На время входа по http:// он нужен
+panel_wn_port() { if grep -qsE "^(ufw|ipt) $(panel_get port)(/tcp)?$" /etc/web-names/closed; then panel_port "$1" "$(panel_get port)"; fi; }
+
+# Вход по http:// при включённом HTTPS: запасной, на случай если HTTPS сломался. ssl.sh закрывает его сам
+panel_toggle_http() {
+    if [ -z "$(panel_get domain)" ]; then
+        msg "HTTPS выключен, поэтому панель и так открывается по http://. После включения HTTPS (пункт 3) http:// закроется сам."
+        return 0
+    fi
+    if panel_http_open; then
+        if ! curl -sk -o /dev/null --max-time 10 "https://127.0.0.1:$(panel_get port)/"; then
+            error "HTTPS сейчас не работает, поэтому http:// оставлен: иначе панель не откроется совсем. Починить: пункт 3."
+            return 1
+        fi
+        panel_set http ""; panel_wn_port close
+        panel_restart && msg "✅ Вход по http:// закрыт. Адрес: $(panel_url)"
+        return
+    fi
+    # Прежняя версия панели этого входа не знает
+    if ! grep -q 'conf.get("http")' "$PANEL_DIR/panel.py"; then panel_files; fi
+    if ! grep -q 'conf.get("http")' "$PANEL_DIR/panel.py"; then error "Не удалось обновить панель. Проверьте интернет и попробуйте снова."; return 1; fi
+    panel_set http on; panel_wn_port open
+    panel_restart || return 1
+    msg "✅ Вход по http:// открыт: $(panel_http_url)"
+    msg "   Если страница не открывается, откройте порт $(panel_get port) (TCP) в Security List Oracle."
+    warning "По http:// пароль идёт без шифрования. Когда закончите, закройте вход этим же пунктом 8."
+}
+
 panel_restart() {
     local i
     systemctl restart "$PANEL_SERVICE"
@@ -3925,7 +3955,7 @@ panel_https() {
     old_domain=$(panel_get domain); old_dir=$(panel_get cert_dir)
     if [ "$d" = off ]; then
         [ -n "$old_domain" ] || return 0
-        panel_set domain ""; panel_restart && msg "✅ Панель Minecraft: HTTPS выключен, адрес $(panel_url)"
+        panel_set domain ""; panel_set http ""; panel_restart && msg "✅ Панель Minecraft: HTTPS выключен, адрес $(panel_url)"
         return
     fi
     if ! [[ "$d" =~ ^[A-Za-z0-9.-]+$ && -s "/root/my_cert/$d/fullchain.pem" && -s "/root/my_cert/$d/private.key" ]]; then error "Нет сертификата для домена '$d'."; return 1; fi
@@ -3934,6 +3964,8 @@ panel_https() {
     panel_set cert_dir "$d"
     if panel_restart && curl -sk -o /dev/null --max-time 10 "https://127.0.0.1:$(panel_get port)/"; then
         msg "✅ Панель Minecraft: HTTPS включён, адрес $(panel_url)"
+        # HTTPS в порядке: запасной вход по http:// больше не нужен
+        if panel_http_open; then panel_set http ""; panel_wn_port close; panel_restart && msg "Вход по http:// закрыт."; fi
         return 0
     fi
     panel_set domain "$old_domain"; panel_set cert_dir "$old_dir"; panel_restart
@@ -3992,6 +4024,9 @@ panel_menu() {
         echo "5. Перезапустить и обновить панель"
         echo "6. Журнал панели"
         echo "7. Удалить панель"
+        if [ -z "$(panel_get domain)" ]; then echo "8. Вход по http://: открыт (закроется сам, когда включите HTTPS)"
+        elif panel_http_open; then echo "8. Вход по http://: открыт (закрыть)"
+        else echo "8. Вход по http://: закрыт (открыть, если HTTPS сломался)"; fi
         echo "0. Назад"
         read -r -p "Опция: " choice
         case $choice in
@@ -3999,6 +4034,7 @@ panel_menu() {
             5) panel_files; panel_restart && msg "✅ Панель работает: $(panel_url)" ;;
             6) journalctl -u "$PANEL_SERVICE" -n 30 --no-pager ;;
             7) if ask_yn "Удалить веб-панель?" N; then panel_remove; fi ;;
+            8) panel_toggle_http ;;
             0) return 0 ;;
             *) msg "Неверно." ;;
         esac
@@ -4452,10 +4488,30 @@ ensure_units
 migrate_jobs
 offer_tuning
 
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'      # цвета шапки меню
+
+# Строки шапки про веб-панель
+panel_header() {
+    local st="${YELLOW}не установлена${NC} (установить: пункт 4)" https="-" http="-"
+    if panel_installed; then
+        if systemctl is-active --quiet "$PANEL_SERVICE"; then st="${GREEN}работает${NC} (порт $(panel_get port))"; else st="${RED}остановлена${NC} (запустить: пункт 4 → 5)"; fi
+        if [ -z "$(panel_get domain)" ]; then
+            https="${YELLOW}выключен${NC} (включить: пункт 4 → 3)"; http="${YELLOW}открыт${NC} ($(panel_http_url); закроется сам, когда включите HTTPS)"
+        else
+            https="${GREEN}включён${NC} ($(panel_url))"
+            if panel_http_open; then http="${YELLOW}открыт${NC} ($(panel_http_url), без шифрования; закрыть: пункт 4 → 8)"
+            else http="${GREEN}закрыт${NC} (открыть: пункт 4 → 8)"; fi
+        fi
+    fi
+    echo -e "Веб-панель:     ${st}"
+    echo -e "HTTPS:          ${https}"
+    echo -e "HTTP:           ${http}"
+}
+
 # Главный цикл меню
 while true; do
-    SERVER_STATUS_LINE="Статус: Мультисервер (активный не выбран)"
-    SERVER_ADDRESS_LINE=""
+    SERVER_STATUS_LINE="${YELLOW}не выбран${NC} (выбрать или создать: пункт 1)"
+    SERVER_ADDRESS_LINE="-"
 
     # Получаем данные активного сервера, если он выбран
     if [ -n "$ACTIVE_SERVER_ID" ]; then
@@ -4470,39 +4526,38 @@ while true; do
              display_name=$(get_property "server-name" "$DEFAULT_INSTALL_DIR/server.properties" "$ACTIVE_SERVER_ID")
          fi
 
-         status_icon="ОСТАНОВЛЕН 🔴"
+         status_icon="${RED}остановлен${NC}"
          if sudo systemctl is-active --quiet "$SERVICE_NAME"; then
-             status_icon="АКТИВЕН ✅"
+             status_icon="${GREEN}работает${NC}"
          fi
          
-         SERVER_STATUS_LINE="Сервер: $display_name (ID: $ACTIVE_SERVER_ID) | Версия: $current_v | $status_icon"
+         SERVER_STATUS_LINE="$status_icon ($display_name, ID: $ACTIVE_SERVER_ID, версия $current_v)"
          
          # Внешний адрес узнаём один раз за запуск
          detect_public_ip
          server_ip="${PUBLIC_IP:-$(hostname -I | cut -d' ' -f1)}"
          if [ -z "$server_ip" ]; then server_ip="127.0.0.1"; fi
          
-         SERVER_ADDRESS_LINE="Адрес: $server_ip:$SERVER_PORT"
+         SERVER_ADDRESS_LINE="$server_ip:$SERVER_PORT"
     fi
 
     # Отображаем главное меню
-    echo ""
-    echo "=========== Minecraft Bedrock Server Manager (Мультисервер) ==========="
-    echo "   $SERVER_STATUS_LINE"
-    if [ -n "$SERVER_ADDRESS_LINE" ]; then
-        echo "   $SERVER_ADDRESS_LINE"
-    fi
-    echo "======================================================================"
-    echo " 1. Управление серверами (Создание / Удаление / Выбор)"
-    echo " 2. Управление активным сервером (Старт, Настройки, Бэкап, Обновление)"
-    echo " 3. Системные инструменты (Миграция, Диагностика, Сброс)"
-    echo " 4. Веб-панель (управление из браузера): $(panel_state)"
-    echo " 0. Выход"
-    echo "======================================================================"
+    echo -e "\n${YELLOW}==================================================${NC}"
+    echo -e "${YELLOW}   Minecraft Bedrock (Oracle)${NC}"
+    echo -e "${YELLOW}==================================================${NC}"
+    echo -e "Сервер:         $SERVER_STATUS_LINE"
+    echo -e "Адрес для игры: $SERVER_ADDRESS_LINE"
+    panel_header
+    echo -e "${YELLOW}==================================================${NC}"
+    echo "1. Управление серверами (Создание / Удаление / Выбор)"
+    echo "2. Управление активным сервером (Старт, Настройки, Бэкап, Обновление)"
+    echo "3. Системные инструменты (Миграция, Диагностика, Сброс)"
+    echo "4. Веб-панель (управление из браузера)"
+    echo "0. Выход"
 
     # Сбрасываем choice перед запросом
     choice=""
-    read -p "Выберите опцию: " choice
+    read -rp "Выберите действие [0-4]: " choice || exit 0
 
     # Обработка выбора
     case $choice in

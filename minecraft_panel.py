@@ -238,7 +238,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.server.auth.user(c.value) if c else None
 
     def to_https(self):
-        if not self.server.tls or self.secure:
+        # http = on: запасной вход по http:// открыт в minecraft_bedrock.sh, пункт 4, затем 8
+        if not self.server.tls or self.secure or self.server.conf.get("http") == "on":
             return False
         host = f"{self.server.conf['domain']}:{self.server.server_port}"
         self.close_connection = True
@@ -422,7 +423,7 @@ def main():
         users.pop(sys.argv[2], None)
         return save_users(users)
     conf = load("config.json") or sys.exit("Нет настроек панели: установите её из меню minecraft_bedrock.sh, пункт 4")
-    print(f"Панель: порт {conf['port']}, {'https' if conf.get('domain') else 'http'}", flush=True)
+    print(f"Панель: порт {conf['port']}, {('https и http' if conf.get('http') == 'on' else 'https') if conf.get('domain') else 'http'}", flush=True)
     Server(conf).serve_forever()
 
 

@@ -11,6 +11,10 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+XUI="/usr/local/x-ui/x-ui"
+XUI_HTTP_MARK="/etc/x-ui/http_open"      # вход по http:// открыт пунктом 5: здесь пути к сертификату, чтобы вернуть его
+
 # Адрес без порта, если его включил ssl.sh (служба web-names), иначе пусто
 pretty_url() { grep -qxs "$1" /etc/web-names/names && echo "https://$1.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"; }
 
@@ -36,6 +40,105 @@ panel_url() {
         else get_server_ip; url="http://${SERVER_IP}:${port}"; [[ -n "$cert" ]] && url="https://${SERVER_IP}:${port}"; fi
     fi
     echo "${url}${path}"
+}
+
+# Когда включены адреса без портов, ssl.sh закрывает порт программы. На время входа по http:// он нужен: $1 = open или close, $2 = порт
+wn_port() {
+    local r wn=/etc/web-names/closed
+    for r in "$2/tcp" "$2"; do
+        grep -qxFs "ufw $r" "$wn" || continue
+        if [[ "$1" == open ]]; then ufw allow "$r" >/dev/null 2>&1; else ufw --force delete allow "$r" >/dev/null 2>&1; fi
+    done
+    grep -qxFs "ipt $2" "$wn" && /usr/local/lib/web-names/web-names.sh ipt "$1" "$2"
+    return 0
+}
+# nginx узнаёт, что программа перешла с https на http или обратно
+wn_renew() { [[ -x /usr/local/lib/web-names/web-names.sh && -s /etc/web-names/names ]] && /usr/local/lib/web-names/web-names.sh renew >/dev/null 2>&1; return 0; }
+
+xui_port() { "$XUI" setting -show true 2>/dev/null | grep -oiP '^\s*port\s*:\s*\K\d+' | head -n 1; }
+xui_cert() { [[ -f "$XUI" ]] && "$XUI" setting -getCert true 2>/dev/null | grep -oiP "^\s*$1\s*:\s*\K\S+" | head -n 1; }      # cert или key
+# Сертификат снят на время входа по http://
+xui_http_open() {
+    local c k
+    [[ -z "$(xui_cert cert)" ]] && read -r c k < <(cat "$XUI_HTTP_MARK" 2>/dev/null) && [[ -s "$c" && -s "$k" ]]
+}
+
+# Поставить сертификат ($1 и $2) или снять (без параметров) и дождаться ответа панели
+xui_set_cert() {
+    local i s=http port
+    port=$(xui_port)
+    if [[ -n "$1" ]]; then s=https; "$XUI" cert -webCert "$1" -webCertKey "$2" >/dev/null 2>&1; else "$XUI" cert -reset >/dev/null 2>&1; fi
+    systemctl restart x-ui
+    for i in $(seq 1 20); do
+        sleep 1
+        curl -sk -o /dev/null --max-time 3 "${s}://127.0.0.1:${port}/" && return 0
+    done
+    return 1
+}
+
+# Пункт 5. У панели один порт на http:// и https://, поэтому работает что-то одно.
+# ssl.sh ставит сертификат обратно сам при выпуске, продлении и синхронизации
+toggle_http() {
+    local cert key port
+    if [[ ! -f "$XUI" ]]; then echo "❌ 3X-UI не установлен."; return; fi
+    port=$(xui_port); cert=$(xui_cert cert); key=$(xui_cert key)
+    if xui_http_open; then
+        read -r cert key < "$XUI_HTTP_MARK"
+        if ! xui_set_cert "$cert" "$key"; then
+            xui_set_cert; wn_renew
+            echo -e "${RED}❌ Панель не ответила по https://, вход по http:// оставлен. Обновите сертификат: пункт 4.${NC}"
+            return 1
+        fi
+        rm -f "$XUI_HTTP_MARK"
+        wn_port close "$port"; wn_renew
+        echo -e "${GREEN}✅ Вход по http:// закрыт.${NC} Адрес: $(panel_url)"
+        return
+    fi
+    if [[ -z "$cert" || -z "$key" ]]; then
+        echo "HTTPS выключен, поэтому панель и так открывается по http://. После установки сертификата (пункт 4) http:// закроется сам."
+        return
+    fi
+    echo -e "${YELLOW}Пока открыт http://, ссылки подписок (если вы ими пользуетесь) тоже работают без HTTPS. Сами VPN-подключения прервутся на пару секунд.${NC}"
+    echo "$cert $key" > "$XUI_HTTP_MARK"
+    if ! xui_set_cert; then
+        xui_set_cert "$cert" "$key"; rm -f "$XUI_HTTP_MARK"
+        echo -e "${RED}❌ Панель не ответила по http://, прежние настройки возвращены.${NC}"
+        return 1
+    fi
+    wn_port open "$port"; wn_renew
+    get_server_ip
+    echo -e "${GREEN}✅ Вход по http:// открыт:${NC} http://${SERVER_IP}:${port}/$("$XUI" setting -show true 2>/dev/null | grep -oP 'webBasePath: /?\K\S*')"
+    echo "   Если страница не открывается, откройте порт ${port} (TCP) в Security List Oracle."
+    echo -e "${YELLOW}   По http:// пароль передаётся без шифрования. Когда закончите, закройте вход этим же пунктом 5.${NC}"
+}
+
+# Шапка: состояние панели, HTTPS и HTTP
+print_home() {
+    local st="${YELLOW}не установлен${NC}" https="-" http="-" port hint="пункт 1 (установка)."
+    if [[ -f "$XUI" ]]; then
+        port=$(xui_port)
+        if systemctl is-active --quiet x-ui; then st="${GREEN}работает${NC} (порт ${port})"; else st="${RED}остановлен${NC} (порт ${port})"; fi
+        [[ -n "$(xui_cert cert)" || -n "$(pretty_url xui)" ]] || get_server_ip
+        if [[ -n "$(xui_cert cert)" ]]; then
+            https="${GREEN}включён${NC} ($(panel_url))"; http="${GREEN}закрыт${NC} (открыть: пункт 5)"
+            hint="всё настроено, адрес панели: пункт 3."
+        elif xui_http_open; then
+            https="${YELLOW}выключен на время входа по http://${NC}"; [[ -n "$(pretty_url xui)" ]] && https="${GREEN}включён${NC} ($(panel_url))"
+            http="${YELLOW}открыт${NC} (порт ${port}, без шифрования; закрыть: пункт 5)"
+            hint="закрыть вход по http://: пункт 5."
+        else
+            https="${YELLOW}выключен${NC} (включить: пункт 4)"; http="${YELLOW}открыт${NC} ($(panel_url))"
+            hint="включить HTTPS: пункт 4."
+        fi
+    fi
+    echo -e "\n${YELLOW}==================================================${NC}"
+    echo -e "${YELLOW}   3X-UI (Oracle)${NC}"
+    echo -e "${YELLOW}==================================================${NC}"
+    echo -e "3X-UI:          ${st}"
+    echo -e "HTTPS:          ${https}"
+    echo -e "HTTP:           ${http}"
+    echo -e "Следующий шаг:  ${hint}"
+    echo -e "${YELLOW}==================================================${NC}"
 }
 
 # Функция установки x-ui
@@ -196,21 +299,22 @@ uninstall_x-ui() {
 
 # Главное меню
 while true; do
-    echo ""
-    if [[ -f /usr/local/x-ui/x-ui ]]; then get_server_ip; echo "Адрес панели 3X-UI: $(panel_url)"; fi
-    echo "Выберите действие:" # Убрали 📌
+    print_home
     echo "1. Установить 3x-ui" # Убрали 1️⃣
     echo "2. Удалить 3x-ui" # Убрали 2️⃣
     echo "3. Показать адрес сервера" # Убрали 3️⃣
     echo "4. Установить сертификат для x-ui" # Убрали 4️⃣
+    if [[ -n "$(xui_cert cert)" ]]; then echo "5. Вход по http://: закрыт (открыть, если HTTPS сломался)"
+    elif xui_http_open; then echo "5. Вход по http://: открыт (закрыть)"
+    else echo "5. Вход по http:// (закроется сам, когда включите HTTPS)"; fi
     echo "0. Выход" # Убрали 0️⃣
-    echo "=============================="
-    read -p "Введите номер действия (0-4): " choice # Убрали 👉, изменили диапазон
+    read -rp "Выберите действие [0-5]: " choice || exit 0
     case $choice in
         1) install_x-ui ;;
         2) uninstall_x-ui ;;
         3) show_server_address ;;
         4) wget -O ssl.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/ssl.sh && bash ssl.sh ;;
+        5) toggle_http ;;
         0) echo "Выход."; echo ""; exit ;; # Убрали 👋
         *) echo "❌ Некорректный ввод. Попробуйте снова." ;;
     esac

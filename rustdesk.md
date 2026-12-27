@@ -86,3 +86,5 @@ Vitalii хотел, чтобы устройства одного аккаунт�
 - Платный Server Pro, адресная книга/API-сервер (`lejianwen/rustdesk-api`, Rust-Book, CortenDesk) и сторонний форк сервера CortenDesk Server: Vitalii отказался.
 - Вход в аккаунт в клиентах (из-за ошибки `Failed to secure tcp` на официальном сервере).
 - Прокси SOCKS5/HTTP в клиенте RustDesk Vitalii не нужен (пояснили, что это для сетей с закрытым выходом).
+
+27.12.2026: шапка меню в едином стиле (`print_home`); веб-страницы у RustDesk нет, поэтому строк HTTPS и HTTP тоже нет.

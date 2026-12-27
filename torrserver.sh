@@ -1838,11 +1838,11 @@ print_home() {
     if ! ts_installed; then
         port="-"
     elif [[ "$pstate" == "closed" ]]; then
-        port="${GREEN}закрыт для интернета${NC} (открыть: пункт 3 → 9)"
+        port="${GREEN}закрыт${NC} (открыть: пункт 3 → 9)"
     elif [[ "$pstate" == "open" ]]; then
-        port="${YELLOW}открыт для интернета${NC} (закрыть: пункт 3 → 9)"
+        port="${YELLOW}открыт${NC} (порт ${WEB_PORT}, без шифрования; закрыть: пункт 3 → 9)"
     else
-        port="${RED}не защищён: файрвол UFW выключен${NC}"
+        port="${RED}открыт${NC} (порт ${WEB_PORT}; закрыть нельзя: файрвол UFW выключен)"
     fi
     if ! ts_installed; then
         au="-"
@@ -1870,7 +1870,7 @@ print_home() {
     echo -e "TorrServer:     ${ts}"
     echo -e "VPN:            ${vpn}"
     echo -e "HTTPS:          ${https}"
-    echo -e "Порт ${WEB_PORT}:      ${port}"
+    echo -e "HTTP:           ${port}"
     echo -e "Автообновление: ${au}"
     echo -e "Следующий шаг:  ${hint}"
     echo -e "${YELLOW}==================================================${NC}"
@@ -1972,9 +1972,9 @@ torrserver_menu() {
         fi
         detect_port
         case "$(http_port_state)" in
-            open)   echo "9. Закрыть порт ${WEB_PORT} (HTTP) для интернета (сейчас: открыт)" ;;
-            closed) echo "9. Открыть порт ${WEB_PORT} (HTTP) для интернета (сейчас: закрыт; нужен, если сломался HTTPS)" ;;
-            *)      echo "9. Порт ${WEB_PORT} (HTTP): файрвол UFW выключен, порт не защищён" ;;
+            open)   echo "9. Вход по http:// (порт ${WEB_PORT}): открыт (закрыть)" ;;
+            closed) echo "9. Вход по http:// (порт ${WEB_PORT}): закрыт (открыть, если HTTPS сломался)" ;;
+            *)      echo "9. Вход по http:// (порт ${WEB_PORT}): открыт, файрвол UFW выключен" ;;
         esac
         echo "0. Назад"
         read -rp "Выберите [0-9]: " c || return

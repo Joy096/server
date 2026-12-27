@@ -95,6 +95,9 @@ firewall() {
     rm -f "$tmp"
 }
 
+# Когда включены адреса без портов, ssl.sh закрывает порт страницы. На время входа по http:// он нужен
+wn_port() { if grep -qsE "^(ufw|ipt) $2(/tcp)?$" /etc/web-names/closed; then firewall "$1" "$2"; fi; }
+
 port_hint() {
     note "Если страница не открывается, откройте порт $1 в консоли Oracle:"
     echo "   Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules:"
@@ -286,7 +289,7 @@ set_https() {
     if restart && curl -sk -o /dev/null --max-time 10 "https://127.0.0.1:${port}/"; then
         ok "Веб-сервер: HTTPS включён, адрес $(url)"
         # HTTPS снова в порядке: http:// больше не нужен
-        if http_open && https_ok; then put "$port" "$domain" "$d"; restart && echo "Вход по http:// закрыт."; fi
+        if http_open && https_ok; then put "$port" "$domain" "$d"; wn_port close "$port"; restart && echo "Вход по http:// закрыт."; fi
         return 0
     fi
     put "$port" "$old_domain" "$old_dir" "$old_http"; restart
@@ -320,11 +323,13 @@ toggle_http() {
             return 1
         fi
         put "$(get PORT)" "$(get DOMAIN)" "$(get CERT_DIR)"
+        wn_port close "$(get PORT)"
         restart && ok "Вход по http:// закрыт. Адрес: $(url)"
         return
     fi
     put "$(get PORT)" "$(get DOMAIN)" "$(get CERT_DIR)" on
     restart || return 1
+    wn_port open "$(get PORT)"
     ok "Вход по http:// открыт: $(http_url)"
     echo "Вход там по логину и паролю, отпечаток по http:// не работает."
     note "По http:// пароль идёт без шифрования. Когда почините HTTPS, закройте http:// этим же пунктом 3."
@@ -366,8 +371,36 @@ if installed; then
     get_speedtest
 fi
 
+# Шапка: состояние, HTTPS и HTTP
+print_home() {
+    local st="${YELLOW}не установлен${NC}" https="-" http="-" port hint="пункт 1 (установка)."
+    if installed; then
+        port=$(get PORT)
+        if systemctl is-active --quiet "$SVC"; then st="${GREEN}работает${NC} (порт ${port})"; else st="${RED}остановлен${NC} (порт ${port})"; fi
+        if [[ -z "$(get DOMAIN)" ]]; then
+            https="${YELLOW}выключен${NC} (включить: пункт 2)"; http="${YELLOW}открыт${NC} ($(http_url); закроется сам, когда включите HTTPS)"
+            hint="включить HTTPS: пункт 2."
+        elif http_open; then
+            https="${GREEN}включён${NC} ($(url))"; http="${YELLOW}открыт${NC} ($(http_url), без шифрования; закрыть: пункт 3)"
+            hint="закрыть вход по http://: пункт 3."
+        else
+            https="${GREEN}включён${NC} ($(url))"; http="${GREEN}закрыт${NC} (открыть: пункт 3)"
+            hint="всё настроено, откройте адрес в браузере."
+        fi
+        systemctl is-active --quiet "$SVC" || hint="веб-сервер остановлен: пункт 5 (перезапустить)."
+    fi
+    echo -e "\n${YELLOW}==================================================${NC}"
+    echo -e "${YELLOW}   Веб-сервер: состояние сервера в браузере (Oracle)${NC}"
+    echo -e "${YELLOW}==================================================${NC}"
+    echo -e "Веб-сервер:     ${st}"
+    echo -e "HTTPS:          ${https}"
+    echo -e "HTTP:           ${http}"
+    echo -e "Следующий шаг:  ${hint}"
+    echo -e "${YELLOW}==================================================${NC}"
+}
+
 while true; do
-    echo -e "\n${YELLOW}=== Веб-сервер (состояние сервера в браузере): $(state) ===${NC}"
+    print_home
     if ! installed; then
         echo "Страница в браузере: процессор, память, диск, сеть, программы и проверка скорости. Менять сервер через неё нельзя."
         echo "1. Установить"
@@ -380,12 +413,10 @@ while true; do
         esac
         continue
     fi
-    echo "Адрес: $(url)"
-    http_open && echo "Запасной адрес: $(http_url)"
     echo "1. Сменить логин и пароль"
     echo "2. HTTPS и вход по отпечатку: $([[ -n "$(get DOMAIN)" ]] && echo "HTTPS включён" || echo "HTTPS выключен") (откроет ssl.sh)"
     if [[ -z "$(get DOMAIN)" ]]; then echo "3. Вход по http://: открыт (закроется сам, когда включите HTTPS)"
-    elif http_open; then echo "3. Вход по http://: открыт 🔴 (закрыть)"
+    elif http_open; then echo "3. Вход по http://: открыт (закрыть)"
     else echo "3. Вход по http://: закрыт (открыть, если HTTPS сломался)"; fi
     echo "4. Сменить порт"
     echo "5. Перезапустить"

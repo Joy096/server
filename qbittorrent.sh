@@ -954,6 +954,68 @@ setup_qbit_only() {
 # Адрес без порта, если его включил ssl.sh (служба web-names), иначе пусто
 pretty_url() { grep -qxs "$1" /etc/web-names/names && echo "https://$1.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"; }
 
+# Когда включены адреса без портов, ssl.sh закрывает порт программы. На время входа по http:// он нужен: $1 = open или close, $2 = порт
+wn_port() {
+    local r wn=/etc/web-names/closed
+    for r in "$2/tcp" "$2"; do
+        grep -qxFs "ufw $r" "$wn" || continue
+        if [[ "$1" == open ]]; then ufw allow "$r" >/dev/null 2>&1; else ufw --force delete allow "$r" >/dev/null 2>&1; fi
+    done
+    grep -qxFs "ipt $2" "$wn" && /usr/local/lib/web-names/web-names.sh ipt "$1" "$2"
+    return 0
+}
+# nginx узнаёт, что программа перешла с https на http или обратно
+wn_renew() { [[ -x /usr/local/lib/web-names/web-names.sh && -s /etc/web-names/names ]] && /usr/local/lib/web-names/web-names.sh renew >/dev/null 2>&1; return 0; }
+
+# HTTPS настроен через ssl.sh, но сейчас открыт запасной вход по http:// (порт у них общий, поэтому работает что-то одно)
+http_open() { [[ -s "${QB_CERT_DIR}/domain" && "$(web_scheme)" == http ]]; }
+
+qb_set_https() {  # true или false. Конфиг меняется только при остановленной службе
+    local was=0
+    systemctl is-active --quiet "$QB_SVC" && was=1
+    systemctl stop "$QB_SVC"
+    set_pref 'WebUI\HTTPS\Enabled' "$1"
+    (( was )) && systemctl start "$QB_SVC"
+    return 0
+}
+
+# Пункт 3 → 10. ssl.sh включает HTTPS обратно сам при выпуске, продлении и синхронизации сертификата
+toggle_http() {
+    qb_need_installed || return
+    local i to=false s=http
+    detect_port
+    if [[ ! -s "${QB_CERT_DIR}/domain" ]]; then
+        echo "HTTPS выключен, поэтому веб-интерфейс и так открывается по http://. После включения HTTPS (пункт 3 → 7) http:// закроется сам."
+        return
+    fi
+    systemctl is-active --quiet "$QB_SVC" || { echo -e "${RED}qBittorrent остановлен. Сначала запустите его: пункт 3 → 1.${NC}"; return; }
+    http_open && { to=true; s=https; }
+    echo "Перезапускаю qBittorrent, загрузки прервутся на несколько секунд..."
+    qb_set_https "$to"
+    for i in $(seq 1 40); do
+        [[ "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "${s}://127.0.0.1:${WEB_PORT}/" 2>/dev/null)" == 200 ]] && break
+        sleep 1
+    done
+    if [[ "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "${s}://127.0.0.1:${WEB_PORT}/" 2>/dev/null)" != 200 ]]; then
+        if [[ "$to" == true ]]; then qb_set_https false; else qb_set_https true; fi
+        wn_renew
+        echo -e "${RED}❌ Веб-интерфейс не ответил, прежние настройки возвращены. Журнал: journalctl -u ${QB_SVC} -n 30${NC}"
+        return 1
+    fi
+    if [[ "$to" == false ]]; then
+        wn_port open "$WEB_PORT"; wn_renew
+        echo -e "${GREEN}✅ Вход по http:// открыт:${NC} http://$(get_ip):${WEB_PORT}"
+        if [[ -n "$(pretty_url qbit)" ]]; then echo "   Адрес $(pretty_url qbit) тоже работает."
+        else echo "   Порт общий, поэтому адрес https:// с этим портом пока не открывается (в том числе в расширении для Chrome)."; fi
+        echo "   Если страница не открывается, откройте порт ${WEB_PORT} (TCP) в Security List Oracle."
+        echo -e "${YELLOW}   По http:// пароль передаётся без шифрования. Когда закончите, закройте вход этим же пунктом 3 → 10.${NC}"
+    else
+        wn_port close "$WEB_PORT"; wn_renew
+        echo -e "${GREEN}✅ Вход по http:// закрыт, HTTPS включён.${NC}"
+        show_address
+    fi
+}
+
 show_address() {
     qb_installed || { echo -e "${RED}qBittorrent не установлен.${NC}"; return; }
     detect_port
@@ -3711,7 +3773,7 @@ ask_https() {
 
 # Шапка: состояние qBittorrent, VPN и HTTPS и подсказка, что делать дальше
 print_home() {
-    local qb vpn https au nas hint tun prot dom
+    local qb vpn https http="-" au nas hint tun prot dom
     detect_port
     if ! qb_installed; then
         qb="${YELLOW}не установлен${NC}"
@@ -3734,6 +3796,13 @@ print_home() {
         https=$(pretty_url qbit); https="${GREEN}включён${NC} (${https:-https://${dom:-домен}:${WEB_PORT}})"
     else
         https="${YELLOW}выключен${NC} (включить: пункт 3 → 7)"
+        http_open && https="${YELLOW}выключен на время входа по http://${NC}"
+        http_open && [[ -n "$(pretty_url qbit)" ]] && https="${GREEN}включён${NC} ($(pretty_url qbit))"
+    fi
+    if qb_installed; then
+        if [[ "$(web_scheme)" == https ]]; then http="${GREEN}закрыт${NC} (открыть: пункт 3 → 10)"
+        elif http_open; then http="${YELLOW}открыт${NC} (порт ${WEB_PORT}, без шифрования; закрыть: пункт 3 → 10)"
+        else http="${YELLOW}открыт${NC} (порт ${WEB_PORT}; закроется сам, когда включите HTTPS)"; fi
     fi
     if ! qb_installed; then
         au="-"
@@ -3766,6 +3835,7 @@ print_home() {
     echo -e "qBittorrent:    ${qb}"
     echo -e "VPN:            ${vpn}"
     echo -e "HTTPS:          ${https}"
+    echo -e "HTTP:           ${http}"
     echo -e "Автообновление: ${au}"
     echo -e "Отправка на NAS: ${nas}"
     echo -e "Следующий шаг:  ${hint}"
@@ -3933,8 +4003,11 @@ qbit_menu() {
         else
             echo "9. Включить автообновление qBittorrent (каждую ночь в 2:40 по времени сервера)"
         fi
+        if [[ "$(web_scheme)" == https ]]; then echo "10. Вход по http://: закрыт (открыть, если HTTPS сломался)"
+        elif http_open; then echo "10. Вход по http://: открыт (закрыть)"
+        else echo "10. Вход по http://: открыт (закроется сам, когда включите HTTPS)"; fi
         echo "0. Назад"
-        read -rp "Выберите [0-9]: " c || return
+        read -rp "Выберите [0-10]: " c || return
         case "$c" in
             1) if systemctl is-active --quiet "$QB_SVC"; then qb_stop; else qb_start; fi ;;
             2) qb_restart ;;
@@ -3945,6 +4018,7 @@ qbit_menu() {
             7) run_ssl_script ;;
             8) run_update_now ;;
             9) if autoupdate_present; then disable_autoupdate; else enable_autoupdate; fi ;;
+            10) toggle_http ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
         esac

@@ -12,6 +12,8 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+
 # Функция для установки AdGuard Home
 install_adguard() {
   echo ""
@@ -821,27 +823,6 @@ get_server_ip() {
     SERVER_IP="${SERVER_IP:-IP_СЕРВЕРА}"
 }
 
-# Адрес страницы AdGuard Home по его настройкам
-show_address() {
-    local conf="/var/snap/adguard-home/current/AdGuardHome.yaml" url on name port http
-    [[ -d /var/snap/adguard-home ]] || return 0
-    url=$(pretty_url adguard)
-    if [[ -z "$url" && -f "$conf" ]]; then
-        read -r on name port < <(awk '/^tls:/{t=1;next} t&&/^[^[:space:]#]/{t=0} t{gsub(/"/,"")} t&&$1=="enabled:"{e=$2} t&&$1=="server_name:"{n=$2} t&&$1=="port_https:"{p=$2} END{print e, (n==""?"-":n), p}' "$conf")
-        if [[ "$on" == true && "$name" != - && "$port" != 0 ]]; then
-            url="https://${name}"; [[ "$port" == 443 ]] || url+=":${port}"
-        fi
-    fi
-    if [[ -z "$url" ]]; then
-        # Пока первая настройка не завершена, файла нет, а страница открыта на порту 3000
-        http=$(awk '/^http:/{t=1;next} t&&/^[^[:space:]#]/{t=0} t&&$1=="address:"{print $2; exit}' "$conf" 2>/dev/null)
-        http="${http##*:}"
-        get_server_ip
-        url="http://${SERVER_IP}:${http:-3000}"
-    fi
-    echo "Адрес AdGuard Home: ${url}"
-}
-
 # --- Вход по http:// ---
 # Когда включены адреса без портов (ssl.sh, служба web-names), страница доступна только внутри сервера, а наружу её отдаёт nginx по https://.
 # Здесь http:// можно открыть как запасной вход. DNS работает на других портах, его это не касается.
@@ -912,23 +893,52 @@ toggle_http() {
     echo "✅ Вход по http:// закрыт. Адрес: $(pretty_url adguard)"
 }
 
+# Шапка: состояние, адреса и HTTP по настройкам AdGuard Home
+print_home() {
+    local st="${YELLOW}не установлен${NC}" https="-" http="-" bk="-" name port addr url hint="пункт 1 (установка)."
+    if [[ -d /var/snap/adguard-home ]]; then
+        if systemctl is-active --quiet snap.adguard-home.adguard-home; then st="${GREEN}работает${NC}"; else st="${RED}остановлен${NC}"; fi
+        if [[ -x "$BACKUP_TOOL" ]]; then bk="$("$BACKUP_TOOL" auto-status) (настроить: пункт 4)"; else bk="${YELLOW}не настроена${NC} (настроить: пункт 4)"; fi
+        # Пока первая настройка не завершена, файла нет, а страница открыта на порту 3000
+        addr=$(http_addr); url=$(pretty_url adguard); name=$(tls_get server_name); port=$(tls_get port_https)
+        if [[ -z "$url" && "$(tls_get enabled)" == true && -n "$name" && "${port:-0}" != 0 ]]; then
+            url="https://${name}"; [[ "$port" == 443 ]] || url+=":${port}"
+        fi
+        if [[ -n "$url" ]]; then https="${GREEN}включён${NC} (${url})"; hint="всё настроено, откройте адрес в браузере."
+        else https="${YELLOW}выключен${NC} (включить: пункт 3)"; hint="включить HTTPS: пункт 3."; fi
+        if [[ "$addr" == 127.* ]]; then http="${GREEN}закрыт${NC} (открыть: пункт 5)"
+        else
+            get_server_ip
+            http="${YELLOW}открыт${NC} (http://${SERVER_IP}:${addr##*:}"; [[ -n "$addr" ]] || http+="3000"
+            if grep -qs '^adguard ' /etc/web-names/moved; then http+=", без шифрования; закрыть: пункт 5)"; hint="закрыть вход по http://: пункт 5."
+            else http+="; закроется сам с адресами без портов: пункт 3)"; fi
+        fi
+    fi
+    echo -e "\n${YELLOW}==================================================${NC}"
+    echo -e "${YELLOW}   AdGuard Home (Oracle)${NC}"
+    echo -e "${YELLOW}==================================================${NC}"
+    echo -e "AdGuard Home:   ${st}"
+    echo -e "HTTPS:          ${https}"
+    echo -e "HTTP:           ${http}"
+    echo -e "Автокопия:      ${bk}"
+    echo -e "Следующий шаг:  ${hint}"
+    echo -e "${YELLOW}==================================================${NC}"
+}
+
 # Меню
 while true; do
-    echo ""
-    show_address
-    echo "Выберите действие:"
+    print_home
     echo "1. Установка AdGuard Home"
     echo "2. Удаление AdGuard Home"
     echo "3. Установка сертификата для AdGuard Home"
     echo "4. Резервная копия настроек на Google Drive"
     case "$(http_addr)" in
-        127.*) echo "5. Вход по http://: закрыт (открыть)" ;;
+        127.*) echo "5. Вход по http://: закрыт (открыть, если HTTPS сломался)" ;;
         ?*)    echo "5. Вход по http://: открыт (закрыть)" ;;
         *)     echo "5. Вход по http:// (открыть или закрыть)" ;;
     esac
     echo "0. Выход"
-    echo ""
-    read -rp "Введите номер пункта и нажмите Enter: " choice || exit 0
+    read -rp "Выберите действие [0-5]: " choice || exit 0
 
     case $choice in
         1) install_adguard ;;

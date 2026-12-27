@@ -120,6 +120,9 @@ https_url() {
     echo "https://$(cat "${TLS_DIR}/domain" 2>/dev/null):${tp:-9118}"
 }
 
+# Вход по http:// при включённом HTTPS: открыт, если Jackett принимает подключения снаружи (External access)
+http_open() { [[ "$(jq -r '.AllowExternal' "$(cfg_file)" 2>/dev/null)" == "true" ]]; }
+
 get_ip() {
     local ip svc
     for svc in https://icanhazip.com https://api.ipify.org https://ifconfig.me; do
@@ -342,9 +345,9 @@ verify_login() {
 # Задаёт API key, пароль панели, External access и CORS одним действием.
 configure_basic() {
     local key pw hash ext=true
-    https_active && ext=false     # при включённом HTTPS обычный HTTP снаружи остаётся закрытым
     installed || { echo -e "${RED}Jackett не установлен.${NC}"; return 1; }
     [[ -f "$(cfg_file)" ]] || { echo -e "${RED}Нет $(cfg_file). Запустите службу один раз.${NC}"; return 1; }
+    https_active && ! http_open && ext=false     # вход по http:// закрыт: таким и остаётся
 
     echo -e "\n${YELLOW}⚙️ [НАСТРОЙКА] API key, пароль панели, External access, Allow CORS${NC}"
     ask_api_key;        key="$API_KEY"
@@ -377,7 +380,7 @@ show_summary() {
     echo
     echo -e "${GREEN}✅ Jackett установлен.${NC} Служба: $(systemctl is-active "$SVC")"
     if https_active; then
-        echo "   Адрес:   $(https_url)  (HTTPS включён, обычный HTTP снаружи закрыт)"
+        echo "   Адрес:   $(https_url)  (HTTPS включён$(http_open || echo ", обычный HTTP снаружи закрыт"))"
     else
         echo "   Адрес:   http://${ip}:${port}"
     fi
@@ -1633,7 +1636,7 @@ offer_https() {
 
 # Шапка: состояние Jackett, HTTPS (со ссылкой) и обходчика Cloudflare и подсказка, что делать дальше
 print_home() {
-    local jk https cf wu au="-" hint port cfg n pw
+    local jk https http="-" cf wu au="-" hint port cfg n pw
     if ! installed; then
         jk="${YELLOW}не установлен${NC}"; https="-"; cf="-"; wu="-"
     else
@@ -1657,6 +1660,9 @@ print_home() {
         else
             https="${YELLOW}выключен${NC} (включить: пункт 2 → 6)"
         fi
+        if ! https_active; then http="${YELLOW}открыт${NC} (порт ${port}; закроется сам, когда включите HTTPS)"
+        elif http_open; then http="${YELLOW}открыт${NC} (порт ${port}, без шифрования; закрыть: пункт 2 → 8)"
+        else http="${GREEN}закрыт${NC} (открыть: пункт 2 → 8)"; fi
         if command -v docker &>/dev/null && fs_container_exists; then
             if [[ "$(docker inspect -f '{{.State.Running}}' "$FS_NAME" 2>/dev/null)" == "true" ]]; then
                 cf="${GREEN}${FS_LABEL} работает${NC}"
@@ -1704,6 +1710,7 @@ print_home() {
     echo -e "${YELLOW}==================================================${NC}"
     echo -e "Jackett:        ${jk}"
     echo -e "HTTPS:          ${https}"
+    echo -e "HTTP:           ${http}"
     echo -e "Cloudflare:     ${cf}"
     echo -e "Автообновление: ${au}"
     echo -e "Фон. проверка:  ${wu}"
@@ -1770,6 +1777,44 @@ jk_restart() {
     fi
 }
 
+# Пункт 2 → 8. Вход по http:// при включённом HTTPS: запасной, на случай если HTTPS сломался.
+# ssl.sh закрывает его сам при выпуске, продлении и синхронизации сертификата
+toggle_http() {
+    jk_need_installed || return
+    local port was=0 to=true cfg
+    port=$(get_port); cfg=$(cfg_file)
+    if ! https_active; then
+        echo "HTTPS выключен, поэтому Jackett и так открывается по http://. После включения HTTPS (пункт 2 → 6) http:// закроется сам."
+        return
+    fi
+    http_open && to=false
+    if [[ "$to" == "true" && -z "$(jq -r '.AdminPassword // empty' "$cfg" 2>/dev/null)" ]]; then
+        echo -e "${RED}У панели нет пароля: открывать её в интернет нельзя. Сначала задайте пароль: пункт 2 → 4.${NC}"
+        return
+    fi
+    if [[ "$to" == "false" ]] && ! curl -sk -o /dev/null --max-time 5 "https://127.0.0.1:$(awk '$1=="listen"{print $2; exit}' "${TLS_DIR}/nginx.conf" 2>/dev/null)/"; then
+        echo -e "${RED}HTTPS сейчас не отвечает, поэтому http:// оставлен: иначе панель не откроется совсем. Починить: пункт 2 → 6.${NC}"
+        return
+    fi
+    systemctl is-active --quiet "$SVC" && was=1
+    systemctl stop "$SVC" 2>/dev/null      # Jackett перезаписывает настройки при выходе
+    edit_config --argjson e "$to" '.AllowExternal=$e' || { (( was )) && systemctl start "$SVC"; return 1; }
+    if command -v ufw &>/dev/null; then
+        if [[ "$to" == "true" ]]; then ufw allow "${port}/tcp" >/dev/null 2>&1; else ufw --force delete allow "${port}/tcp" >/dev/null 2>&1; fi
+    fi
+    if (( was )); then
+        systemctl start "$SVC"
+        wait_for_panel || echo -e "${YELLOW}⚠️ Панель пока не ответила. Проверьте позже: пункт 2 → 3.${NC}"
+    fi
+    if [[ "$to" == "true" ]]; then
+        echo -e "${GREEN}✅ Вход по http:// открыт:${NC} http://$(get_ip):${port}"
+        echo "   Если страница не открывается, откройте порт ${port} (TCP) в Security List Oracle."
+        echo -e "${YELLOW}   По http:// пароль передаётся без шифрования. Когда закончите, закройте вход этим же пунктом 2 → 8.${NC}"
+    else
+        echo -e "${GREEN}✅ Вход по http:// закрыт.${NC} Адрес: $(https_url)"
+    fi
+}
+
 # Адрес панели и API key (для Lampa, TorrServer и других программ)
 show_address() {
     jk_need_installed || return
@@ -1779,7 +1824,8 @@ show_address() {
     if https_active; then
         base=$(https_url)
         echo "Адрес панели:  ${base}"
-        echo "   (обычный HTTP снаружи закрыт; программы на самом сервере ходят по http://127.0.0.1:${port})"
+        if http_open; then echo "Запасной вход: http://$(get_ip):${port} (без шифрования; закрыть: пункт 2 → 8)"; fi
+        echo "   (программы на самом сервере ходят по http://127.0.0.1:${port})"
     else
         ip=$(get_ip)
         base="http://${ip}:${port}"
@@ -1881,8 +1927,11 @@ jackett_menu() {
         else
             echo "7. Включить фоновую проверку трекеров (для Lampa: «Только доступные»)"
         fi
+        if ! https_active; then echo "8. Вход по http://: открыт (закроется сам, когда включите HTTPS)"
+        elif http_open; then echo "8. Вход по http://: открыт (закрыть)"
+        else echo "8. Вход по http://: закрыт (открыть, если HTTPS сломался)"; fi
         echo "0. Назад"
-        read -rp "Выберите [0-7]: " c || return
+        read -rp "Выберите [0-8]: " c || return
         case "$c" in
             1) if systemctl is-active --quiet "$SVC"; then jk_stop; else jk_start; fi ;;
             2) jk_restart ;;
@@ -1891,6 +1940,7 @@ jackett_menu() {
             5) show_address ;;
             6) run_ssl_script ;;
             7) if warmup_active; then warmup_disable; else warmup_enable; fi ;;
+            8) toggle_http ;;
             0|"") return ;;
             *) echo -e "${RED}Неверный пункт.${NC}" ;;
         esac
