@@ -842,6 +842,56 @@ show_address() {
     echo "Адрес AdGuard Home: ${url}"
 }
 
+# --- Вход по http:// ---
+# Когда включены адреса без портов (ssl.sh, служба web-names), страница доступна только внутри сервера, а наружу её отдаёт nginx по https://.
+# Здесь http:// можно открыть как запасной вход. DNS работает на других портах, его это не касается.
+AGH_YAML="/var/snap/adguard-home/current/AdGuardHome.yaml"
+HTTP_OPEN_MARK="/var/snap/adguard-home/common/certs/http_open"      # по метке ssl.sh не закрывает http:// снова
+
+http_addr() { awk '/^http:/{t=1;next} t&&/^[^[:space:]#]/{t=0} t&&$1=="address:"{gsub(/"/,"",$2); print $2; exit}' "$AGH_YAML" 2>/dev/null; }
+
+# Меняет адрес http:// на $1. AdGuard Home не ответил: возвращает прежние настройки, иначе пропал бы DNS
+set_http_addr() {
+    local bak i port="${1##*:}"
+    bak=$(mktemp); cat "$AGH_YAML" > "$bak"
+    echo "Перезапускаю AdGuard Home, DNS прервётся на несколько секунд..."
+    snap stop adguard-home >/dev/null 2>&1
+    sed -i "/^http:/,/^[^[:space:]#]/ s|^\(  address: \).*|\1$1|" "$AGH_YAML"
+    snap start adguard-home >/dev/null 2>&1
+    for i in $(seq 1 30); do
+        if curl -s -o /dev/null --max-time 3 "http://127.0.0.1:${port}/"; then rm -f "$bak"; return 0; fi
+        sleep 1
+    done
+    snap stop adguard-home >/dev/null 2>&1; cat "$bak" > "$AGH_YAML"; snap start adguard-home >/dev/null 2>&1
+    rm -f "$bak"
+    echo "❌ AdGuard Home не ответил, прежние настройки возвращены."
+    return 1
+}
+
+toggle_http() {
+    local addr port
+    addr=$(http_addr); port="${addr##*:}"
+    if [[ ! "$port" =~ ^[0-9]+$ ]]; then echo "❌ AdGuard Home не установлен или его первая настройка не завершена."; return; fi
+    if [[ "$addr" == 127.* ]]; then
+        set_http_addr "0.0.0.0:${port}" || return
+        mkdir -p "$(dirname "$HTTP_OPEN_MARK")"; touch "$HTTP_OPEN_MARK"
+        command -v ufw >/dev/null 2>&1 && ufw allow "${port}/tcp" >/dev/null 2>&1
+        get_server_ip
+        echo "✅ Вход по http:// открыт: http://${SERVER_IP}:${port}"
+        echo "   Если страница не открывается, откройте порт ${port} (TCP) в Security List Oracle."
+        echo "⚠️ По http:// пароль передаётся без шифрования. Когда закончите, закройте вход этим же пунктом 5."
+        return
+    fi
+    if ! grep -qs '^adguard ' /etc/web-names/moved; then
+        echo "Закрыть http:// пока нельзя: страница стала бы недоступна снаружи совсем."
+        echo "Сначала включите адреса без портов: пункт 3, откроется ssl.sh (там пункт 1 или 2). После этого http:// закроется сам."
+        return
+    fi
+    set_http_addr "127.0.0.1:${port}" || return
+    rm -f "$HTTP_OPEN_MARK"
+    echo "✅ Вход по http:// закрыт. Адрес: $(pretty_url adguard)"
+}
+
 # Меню
 while true; do
     echo ""
@@ -851,15 +901,21 @@ while true; do
     echo "2. Удаление AdGuard Home"
     echo "3. Установка сертификата для AdGuard Home"
     echo "4. Резервная копия настроек на Google Drive"
+    case "$(http_addr)" in
+        127.*) echo "5. Вход по http://: закрыт (открыть)" ;;
+        ?*)    echo "5. Вход по http://: открыт (закрыть)" ;;
+        *)     echo "5. Вход по http:// (открыть или закрыть)" ;;
+    esac
     echo "0. Выход"
     echo ""
-    read -rp "Введите номер пункта и нажмите Enter: " choice
+    read -rp "Введите номер пункта и нажмите Enter: " choice || exit 0
 
     case $choice in
         1) install_adguard ;;
         2) uninstall_adguard ;;
         3) wget -O ssl.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/ssl.sh && bash ssl.sh ;;
         4) backup_menu ;;
+        5) toggle_http ;;
         0) echo "Выход."; echo ""; exit ;;
         *) echo "❌ Некорректный ввод. Попробуйте снова." ;;
     esac

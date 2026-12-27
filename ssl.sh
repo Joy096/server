@@ -227,7 +227,7 @@ if [ -d "/var/snap/adguard-home/" ]; then
             echo -e "\033[0;31m❌ AdGuard Home: порт ${AGH_PORT} уже занят другой программой, HTTPS не включён. Освободите порт и повторите пункт 2.\033[0m"
         else
             if [ "${AGH_PORT}" = "443" ]; then AGH_URL="https://${DOMAIN}"; else AGH_URL="https://${DOMAIN}:${AGH_PORT}"; fi
-            grep -q '^adguard ' /etc/web-names/moved 2>/dev/null && AGH_URL="https://${DOMAIN}"      # порт 443 обслуживает nginx (красивые адреса)
+            grep -q '^adguard ' /etc/web-names/moved 2>/dev/null && AGH_URL=$(site_url adguard 443)      # порт 443 обслуживает nginx (красивые адреса)
             # Копия настроек на случай неудачи: если AdGuard Home с HTTPS не заработает, вернём как было (иначе пропадёт и DNS)
             AGH_BAK=$(mktemp)
             cat "${AGH_CONFIG}" > "${AGH_BAK}"
@@ -259,7 +259,8 @@ if [ -d "/var/snap/adguard-home/" ]; then
                         : > "${AGH_MARK}"
                         log "AdGuard Home: HTTPS включён, адрес: ${AGH_URL}"
                         echo -e "\033[0;32m✅ AdGuard Home: HTTPS включён. Заходите по адресу: ${AGH_URL}\033[0m"
-                        echo "   Обычный HTTP продолжает работать как раньше."
+                        if grep -qE '^  address: "?127\.' "${AGH_CONFIG}"; then echo "   Вход по http:// закрыт. Открыть на время: adguard_home.sh, пункт 5."
+                        else echo "   Вход по http:// открыт. Он закроется, когда включены адреса без портов (или закройте: adguard_home.sh, пункт 5)."; fi
                         ;;
                 esac
             else
@@ -1124,7 +1125,7 @@ remove_adguard_https() {
         (( was )) && snap start adguard-home >/dev/null 2>&1
         LOGI "HTTPS в AdGuard Home выключен, веб-интерфейс снова работает по http://."
     fi
-    rm -f "${cert_dir}/fullchain.pem" "${cert_dir}/private.key" "${cert_dir}/ssl_sh_https"
+    rm -f "${cert_dir}/fullchain.pem" "${cert_dir}/private.key" "${cert_dir}/ssl_sh_https" "${cert_dir}/http_open"
     rmdir "${cert_dir}" 2>/dev/null
 }
 
@@ -1617,6 +1618,8 @@ HEAD
             # Со своим сертификатом: во время переезда программа ещё на старом домене
             path=/var/snap/nextcloud/current/certs/custom; [[ "$name" == adguard ]] && path=/var/snap/adguard-home/common/certs
             [[ -s "${path}/fullchain.pem" && -s "${path}/private.key" ]] && echo "        ssl_certificate ${path}/fullchain.pem; ssl_certificate_key ${path}/private.key;"
+            # Страница AdGuard Home открывается по одному адресу, а DNS (/dns-query) остаётся на домене
+            [[ "$name" == adguard ]] && grep -qxFs adguard "${WN}/names" && echo "        location ~ ^/(login\\.html)?\$ { return 302 https://adguard.${domain}\$request_uri; }"
             echo "        location / { proxy_pass ${up}; }"; echo "    }"
             def=""
         done <<< "$list"
@@ -1869,13 +1872,23 @@ wn_check_443() {
     else WN_HOLDER=$(ss -ltnpH 'sport = :443' 2>/dev/null | grep -oP 'users:\(\("\K[^"]+' | head -n 1); WN_HOLDER="${WN_HOLDER:-неизвестная программа}"; fi
 }
 
-# AdGuard Home: порт HTTPS $1. Если не ответил, прежние настройки возвращаются (иначе пропал бы DNS)
+# Адрес страницы AdGuard Home по http:// в его настройках (IP:порт)
+agh_http_get() { awk '/^http:/{t=1;next} t&&/^[^[:space:]#]/{t=0} t&&$1=="address:"{gsub(/"/,"",$2); print $2; exit}' "${AGH_YAML}" 2>/dev/null; }
+# Тот же порт, но только внутри сервера: http:// из интернета закрыт (HTTPS AdGuard Home открывает на том же адресе, снаружи его отдаёт nginx).
+# Пусто, если менять не нужно или вход по http:// открыли в adguard_home.sh, пункт 5
+agh_http_local() {
+    local a; a=$(agh_http_get)
+    [[ "$a" =~ :[0-9]+$ && "$a" != 127.* && ! -f /var/snap/adguard-home/common/certs/http_open ]] && echo "127.0.0.1:${a##*:}"
+}
+
+# AdGuard Home: порт HTTPS $1, адрес http:// $2 (пусто = прежний). Если не ответил, прежние настройки возвращаются (иначе пропал бы DNS)
 wn_agh_port() {
     local bak was=0 i code=""
     bak=$(mktemp); cat "${AGH_YAML}" > "$bak"
     snap services adguard-home 2>/dev/null | awk 'NR>1{print $3}' | grep -qx active && was=1
     snap stop adguard-home >/dev/null 2>&1
     agh_tls_set "${AGH_YAML}" "port_https=$1"
+    [[ -n "$2" ]] && sed -i "/^http:/,/^[^[:space:]#]/ s|^\(  address: \).*|\1$2|" "${AGH_YAML}"
     if (( was )); then
         snap start adguard-home >/dev/null 2>&1
         for i in $(seq 1 30); do
@@ -1902,8 +1915,9 @@ wn_move_holder() {
         adguard)
             p=$(wn_free_port 8443)
             LOGI "Переношу страницу AdGuard Home с порта 443 на ${p}, DNS прервётся на несколько секунд..."
-            wn_agh_port "$p" || return 1
-            echo "adguard ${p}" > "${WN_DIR}/moved" ;;
+            h=$(agh_http_get)
+            wn_agh_port "$p" "$(agh_http_local)" || return 1
+            echo "adguard ${p} ${h}" > "${WN_DIR}/moved" ;;
         nextcloud)
             p=$(wn_free_port 8444); h=$(snap get nextcloud ports.http 2>/dev/null || echo 80)
             LOGI "Переношу Nextcloud с порта 443 на ${p}..."
@@ -1922,7 +1936,9 @@ wn_return_holder() {
         adguard)
             [[ -f "${AGH_YAML}" && "$(agh_tls_get "${AGH_YAML}" port_https)" == "$p" ]] || return 0
             LOGI "Возвращаю AdGuard Home на порт 443, DNS прервётся на несколько секунд..."
-            wn_agh_port 443 ;;
+            [[ "${h:-127.}" == 127.* ]] && h=$(agh_http_get) && h="0.0.0.0:${h##*:}"
+            wn_agh_port 443 "$h"
+            rm -f /var/snap/adguard-home/common/certs/http_open ;;
         nextcloud) snap set nextcloud ports.https=443 ports.http="${h:-80}" ;;
     esac
 }
@@ -1978,6 +1994,8 @@ wn_show() {
             *) echo -e " ✅ ${title}: ${green}${url}${plain}"; unset 'WN_FAIL[-1]' ;;
         esac
     done < <("${WN_SCRIPT}" apps)
+    [[ "$(cat "${WN_DIR}/root" 2>/dev/null)" == adguard ]] && echo "    DNS на устройствах (DoH, DoT, «Частный DNS»): $(agh_tls_get "${AGH_YAML}" server_name)"
+    return 0
 }
 
 # Можно ли включить адреса: программы (WN_APPS) и порт 443 (WN_HOLDER). Ничего не меняет, при отказе печатает причину
@@ -2159,7 +2177,7 @@ wn_offer_old() {
         fi
         remove_domain_cert "$old"
     done 9<<< "$olds"
-    if (( done )); then
+    if [[ -n "${ports// /}" ]]; then
         if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then echo "   Порты закрыты в фаерволе сервера:${ports}. Закройте их и в Security List Oracle."
         else echo -e "${yellow}⚠️ Фаервол UFW выключен, закройте порты в Security List Oracle:${ports}${plain}"; fi
         echo "   Запасной вход, если адреса без портов сломаются (порты должны быть открыты и в Security List):"
@@ -2170,7 +2188,7 @@ wn_offer_old() {
 
 # Включить или обновить. Нужны WN_DOMAIN, WN_ZONE, WN_PROVIDER, WN_TOKEN и результат wn_preflight
 wn_enable() {
-    local names=("${WN_APPS[@]}") name title i missing=()
+    local names=("${WN_APPS[@]}") name title i p h missing=()
     if [[ -n "${WN_HOLDER}" ]]; then
         [[ "${WN_HOLDER}" == adguard ]] && title="AdGuard Home" || title="Nextcloud"
         echo ""
@@ -2216,6 +2234,13 @@ wn_enable() {
     [[ -f "${WN_DIR}/http80" ]] && wn_firewall open 80
 
     [[ -f "${WN_DIR}/closed" ]] && "${WN_SCRIPT}" ports close >/dev/null      # новая программа могла открыть свой порт
+
+    # Страницу перенесла прежняя версия скрипта, и http:// ещё открыт
+    if grep -qs '^adguard ' "${WN_DIR}/moved" && [[ -n "$(agh_http_local)" ]]; then
+        read -r title p < "${WN_DIR}/moved"; p="${p%% *}"; h=$(agh_http_get)
+        LOGI "Закрываю вход в AdGuard Home по http://, DNS прервётся на несколько секунд..."
+        wn_agh_port "$p" "$(agh_http_local)" && echo "adguard ${p} ${h}" > "${WN_DIR}/moved"
+    fi
 
     LOGI "Красивые адреса включены."
     wn_show
