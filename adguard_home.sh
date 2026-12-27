@@ -827,7 +827,7 @@ get_server_ip() {
 # Когда включены адреса без портов (ssl.sh, служба web-names), страница доступна только внутри сервера, а наружу её отдаёт nginx по https://.
 # Здесь http:// можно открыть как запасной вход. DNS работает на других портах, его это не касается.
 AGH_YAML="/var/snap/adguard-home/current/AdGuardHome.yaml"
-HTTP_OPEN_MARK="/var/snap/adguard-home/common/certs/http_open"      # по метке ssl.sh не закрывает http:// снова
+HTTP_OPEN_MARK="/var/snap/adguard-home/common/certs/http_open"      # по метке ssl.sh знает, что вернуть, когда закрывает http:// сам
 
 http_addr() { awk '/^http:/{t=1;next} t&&/^[^[:space:]#]/{t=0} t&&$1=="address:"{gsub(/"/,"",$2); print $2; exit}' "$AGH_YAML" 2>/dev/null; }
 
@@ -884,6 +884,7 @@ toggle_http() {
         echo "✅ Вход по http:// открыт: http://${SERVER_IP}:${opened}"
         echo "   Если страница не открывается, откройте порт ${opened} (TCP) в Security List Oracle."
         echo "⚠️ По http:// пароль передаётся без шифрования. Когда закончите, закройте вход этим же пунктом 5."
+        echo "   Если забудете, его закроет ssl.sh: при синхронизации (пункт 2) или продлении сертификата."
         return
     fi
     read -r orig opened rule force < <(cat "$HTTP_OPEN_MARK" 2>/dev/null)

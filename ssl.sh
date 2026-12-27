@@ -152,6 +152,8 @@ site_url() {
 }
 # Старый домен удалён, и порт закрыт нарочно: не открываем его снова
 port_closed() { grep -qxsE "ufw $1(/tcp)?" /etc/web-names/closed; }
+# Закрыли забытый вход по http://: ssl.sh скажет об этом в самом конце. $1 имя, $2 название, $3 адрес
+http_closed() { log "$2: вход по http:// закрыт."; echo "$1|$2|$3" >> /run/ssl_http_closed; }
 
 log "1. Установка сертификата в ${MY_CERT_DIR}"
 mkdir -p "${MY_CERT_DIR}"
@@ -221,6 +223,18 @@ if [ -d "/var/snap/adguard-home/" ]; then
         # Порт HTTPS: если уже был задан, оставляем, иначе 443
         AGH_PORT=$(agh_tls_get "${AGH_CONFIG}" port_https)
         case "${AGH_PORT}" in ""|*[!0-9]*|0) AGH_PORT=443 ;; esac
+        # Вход по http:// открыли в adguard_home.sh (пункт 5) и не закрыли: возвращаем страницу внутрь сервера, за nginx
+        AGH_OPEN="/var/snap/adguard-home/common/certs/http_open"      # обычный порт, открытый порт, ufw или -, прежнее перенаправление
+        AGH_LOCAL=""; AGH_EXTRA=""
+        if [ -f "${AGH_OPEN}" ] && grep -qs '^adguard ' /etc/web-names/moved && systemctl is-active --quiet web-names; then
+            read -r AGH_OP AGH_OPENED AGH_RULE AGH_FORCE < <(cat "${AGH_OPEN}")
+            [ -n "${AGH_OP}" ] || AGH_OP=$(awk '/^http:/{t=1;next} t&&/^[^[:space:]#]/{t=0} t&&$1=="address:"{gsub(/"/,"",$2); sub(/.*:/,"",$2); print $2; exit}' "${AGH_CONFIG}")
+            case "${AGH_OP}" in
+                ""|*[!0-9]*) ;;
+                *) AGH_LOCAL="127.0.0.1:${AGH_OP}"; AGH_PORT=$(awk '{print $2; exit}' /etc/web-names/moved)
+                   [ -n "${AGH_FORCE}" ] && AGH_EXTRA="force_https=${AGH_FORCE}" ;;
+            esac
+        fi
 
         if [ "${AGH_ON}" = "0" ] && ss -ltn 2>/dev/null | awk -v p=":${AGH_PORT}" '$4 ~ p"$" {f=1} END{exit !f}'; then
             log "AdGuard Home: порт ${AGH_PORT} занят другой программой, HTTPS не включаю."
@@ -236,6 +250,10 @@ if [ -d "/var/snap/adguard-home/" ]; then
             # Настройки меняем только при остановленной службе
             snap stop adguard-home >> "${LOG_FILE}" 2>&1
             agh_tls_set "${AGH_CONFIG}" "$(printf '%s\n' 'enabled=true' "server_name=\"${DOMAIN}\"" "port_https=${AGH_PORT}" 'certificate_chain=""' 'private_key=""' "certificate_path=\"${AGH_DIR}/fullchain.pem\"" "private_key_path=\"${AGH_DIR}/private.key\"")"
+            if [ -n "${AGH_LOCAL}" ]; then
+                sed -i "/^http:/,/^[^[:space:]#]/ s|^\(  address: \).*|\1${AGH_LOCAL}|" "${AGH_CONFIG}"
+                [ -n "${AGH_EXTRA}" ] && agh_tls_set "${AGH_CONFIG}" "${AGH_EXTRA}"
+            fi
             log "AdGuard Home: в ${AGH_CONFIG} включены параметры HTTPS (порт ${AGH_PORT})."
 
             if [ "${AGH_WAS}" = "1" ]; then
@@ -267,6 +285,12 @@ if [ -d "/var/snap/adguard-home/" ]; then
                 : > "${AGH_MARK}"
                 log "AdGuard Home сейчас остановлен: HTTPS применится при его следующем запуске."
                 echo "ℹ️ AdGuard Home сейчас остановлен. HTTPS применится при следующем запуске, адрес будет: ${AGH_URL}"
+            fi
+            # Настройки приняты (не возвращены из копии): убираем и порт, который открывал пункт 5
+            if [ -n "${AGH_LOCAL}" ] && grep -qF "address: ${AGH_LOCAL}" "${AGH_CONFIG}"; then
+                [ "${AGH_RULE}" = "ufw" ] && ufw --force delete allow "${AGH_OPENED}/tcp" >> "${LOG_FILE}" 2>&1
+                rm -f "${AGH_OPEN}"
+                http_closed adguard "AdGuard Home" "${AGH_URL}"
             fi
             rm -f "${AGH_BAK}"
         fi
@@ -451,7 +475,13 @@ if systemctl cat torrserver.service >/dev/null 2>&1; then
                         echo -e "\033[0;32m✅ TorrServer: HTTPS включён. Заходите по адресу: $(site_url torr "${TS_SSL_PORT}")\033[0m"
                         TS_HTTP_PORT=$(grep -oP '(?<=--port )\d+' "${TS_CONF}" | head -n 1)
                         TS_HTTP_PORT="${TS_HTTP_PORT:-8090}"
-                        echo "   Вход по http:// (порт ${TS_HTTP_PORT}) открыть или закрыть: torrserver.sh, пункт 3 → 9."
+                        # HTTPS отвечает: обычный HTTP снаружи закрываем (внутри сервера он работает как раньше)
+                        if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && ufw show added 2>/dev/null | grep -qE "^ufw allow ${TS_HTTP_PORT}(/tcp)?( |$)"; then
+                            ufw --force delete allow "${TS_HTTP_PORT}/tcp" >> "${LOG_FILE}" 2>&1
+                            ufw --force delete allow "${TS_HTTP_PORT}" >> "${LOG_FILE}" 2>&1
+                            [ -f /etc/torrserver-vpn.state ] && sed -i 's/^UFW_PORT_ADDED=.*/UFW_PORT_ADDED=/' /etc/torrserver-vpn.state
+                            http_closed torr "TorrServer" "$(site_url torr "${TS_SSL_PORT}")"
+                        fi
                         echo "   В приложениях (TS на телефоне/ТВ и др.) указывайте адрес сервера с https://"
                         ;;
                 esac
@@ -2337,6 +2367,24 @@ wn_disable() {
     [[ "$1" == quiet ]] || LOGI "Красивые адреса выключены, программы открываются по прежним адресам с портами."
 }
 
+# Предупреждение в самом конце: какой забытый вход по http:// закрыт (список пишет hook-скрипт, в том числе при автоматическом продлении)
+http_closed_note() {
+    local name title url
+    [[ -s /run/ssl_http_closed ]] || return 0
+    echo ""
+    while IFS='|' read -r name title url; do
+        # Адрес без порта мог включиться уже после закрытия
+        wn_on && grep -qxFs "$name" "${WN_DIR}/names" && url="https://${name}.$(wn_get DOMAIN)"
+        echo -e "${yellow}⚠️ ${title}: вход по http:// был открыт, теперь закрыт. Адрес: ${url}${plain}"
+        case "$name" in
+            torr) echo "   Если в Lampa или другом приложении TorrServer вписан с http://, поменяйте там адрес на этот, иначе оно не подключится."
+                  echo "   Открыть http:// снова: torrserver.sh, пункт 3 → 9." ;;
+            adguard) echo "   DNS работает как раньше. Открыть http:// снова: adguard_home.sh, пункт 5." ;;
+        esac
+    done < <(sort -u /run/ssl_http_closed)
+    rm -f /run/ssl_http_closed
+}
+
 # --- ГЛАВНОЕ МЕНЮ ---
 while true; do
     echo -e "\n${yellow}================================================================${plain}"
@@ -2366,4 +2414,5 @@ while true; do
         0) echo "Выход..."; exit 0 ;;
         *) echo -e "${red}⚠️ Неверный ввод! Пожалуйста, выберите от 0 до 5.${plain}" ;;
     esac
+    http_closed_note
 done
