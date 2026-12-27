@@ -723,8 +723,8 @@ jackett_https() {
         fi
     fi
 
-    log "Jackett: HTTPS включён, адрес: $(site_url jackett "${tls_port}")"
-    echo -e "\033[0;32m✅ Jackett: HTTPS включён. Заходите по адресу: $(site_url jackett "${tls_port}")\033[0m"
+    log "Jackett: HTTPS включён, адрес: https://${DOMAIN}:${tls_port}"
+    echo -e "\033[0;32m✅ Jackett: HTTPS включён. Заходите по адресу: https://${DOMAIN}:${tls_port}\033[0m"
     echo "   Если ссылка сразу не открылась, подождите 1-2 минуты и обновите страницу: Jackett после перезапуска запускается не сразу."
     return 0
 }
@@ -1481,7 +1481,7 @@ show_apps_status() {
 }
 
 # --- КРАСИВЫЕ АДРЕСА ---
-# Отдельный nginx (служба web-names) на порту 443 раздаёт программы по именам: https://jackett.домен вместо https://домен:9118.
+# Отдельный nginx (служба web-names) на порту 443 раздаёт программы по именам: https://minecraft.домен вместо https://домен:8088.
 # Включаются пунктами 1 и 2. Прежние адреса с портами закрываются: на том же домене сразу (wn_close_ports), при переезде вместе со старым доменом.
 # Каждый сервер знает только свои имена (/etc/web-names).
 WN_DIR="/etc/web-names"
@@ -1530,7 +1530,7 @@ num() { [[ "$1" =~ ^[0-9]+$ ]] && echo "$1" || echo "$2"; }
 unit() { systemctl cat "$1.service" >/dev/null 2>&1; }
 yaml() { awk -v b="$2:" -v k="$3:" '$0 ~ "^"b {t=1;next} t&&/^[^[:space:]#]/{t=0} t&&$1==k{$1=""; gsub(/["\047 ]/,""); print; exit}' "$1" 2>/dev/null; }
 
-# TorrServer и qBittorrent сюда не входят: Vitalii оставил им адреса с портами, чтобы провайдер не видел их имён
+# TorrServer, qBittorrent и Jackett сюда не входят: Vitalii оставил им адреса с портами, чтобы провайдер не видел их имён
 apps() {
     local f s p a h u d
     f="/var/snap/adguard-home/current/AdGuardHome.yaml"
@@ -1540,14 +1540,6 @@ apps() {
         if [[ "$(yaml "$f" tls enabled)" == true ]]; then a=$(num "$(yaml "$f" tls port_https)" 0); (( a )) && { s=https; p=$a; }; fi
         grep -qE '^users:[[:space:]]*\[\]' "$f" && d="нет логина и пароля"
         echo "adguard|AdGuard Home|${s}://${h}:${p}||${d}"
-    fi
-    if unit jackett; then
-        u=$(systemctl show -p User --value jackett 2>/dev/null)
-        f="$(getent passwd "${u:-root}" | cut -d: -f6)/.config/Jackett/ServerConfig.json"
-        if [[ -s "$f" ]]; then
-            d=""; [[ -n "$(jq -r '.AdminPassword // empty' "$f" 2>/dev/null)" ]] || d="нет пароля, задайте его в jackett.sh, пункт 4"
-            echo "jackett|Jackett|http://127.0.0.1:$(num "$(jq -r '.Port // empty' "$f" 2>/dev/null)" 9117)||${d}"
-        fi
     fi
     f="/etc/nginx/sites-enabled/lampa"
     if [[ -e "$f" ]]; then
@@ -1711,7 +1703,6 @@ ports() {
         [[ -n "$name" && -z "$bad" ]] && grep -qxF "$name" "${WN}/names" || continue
         case "$name" in
             adguard|nextcloud|lampa) continue ;;
-            jackett) p=$(awk '$1=="listen"{print $2; exit}' /etc/jackett-cert/nginx.conf 2>/dev/null) ;;
             *) p="${up##*:}" ;;
         esac
         [[ "$p" =~ ^[0-9]+$ && "$p" != 443 && "$p" != 80 ]] && list+=" $p"
@@ -2090,7 +2081,7 @@ wn_sync() {
         plugin=$(sed -n "s/^Le_ChallengeAlias='\([^',]*\).*/\1/p" "$HOME/.acme.sh/$1_ecc/$1.conf" 2>/dev/null | head -n 1)
         [[ -n "$plugin" && "$1" == *".$plugin" ]] && WN_ZONE="$plugin"
         echo "Программы могут открываться без портов: $(printf "%s.$1  " "${WN_APPS[@]}")"
-        echo "Прежние адреса с портами у этих программ закроются. TorrServer и qBittorrent останутся на адресах с портами."
+        echo "Прежние адреса с портами у этих программ закроются. TorrServer, qBittorrent и Jackett останутся на адресах с портами."
         wn_yes "Включить?" || { echo "Адреса с портами оставлены."; return 1; }
     fi
     WN_ZONE="${WN_ZONE:-$WN_DOMAIN}"; WN_TOKEN=$(wn_saved DEDYN_TOKEN)
@@ -2230,7 +2221,7 @@ wn_offer_old() {
     if [[ -z "$olds" ]]; then wn_close_ports; return; fi
     while read -r -u 9 old; do
         echo -e "${yellow}Старый домен ${old} ещё на сервере.${plain} Откройте новые адреса с телефона: они должны работать."
-        echo "   При удалении ${cur} останется, а порты программ для интернета закроются: вход только по адресам без портов (кроме TorrServer и qBittorrent)."
+        echo "   При удалении ${cur} останется, а порты программ для интернета закроются: вход только по адресам без портов (кроме TorrServer, qBittorrent и Jackett)."
         [[ -s "${WN_DIR}/root" ]] && echo "   Если на устройствах DNS (DoH, DoT) указан ${old}, сначала поменяйте его."
         read -p "Удалить ${old}, а ${cur} оставить? [y/N, Enter = N (нет)]: " a
         if [[ ! "$a" =~ ^[YyДд]$ ]]; then echo "Оставлен, работают оба. Удалить позже: пункт 2 или 4."; continue; fi
@@ -2282,8 +2273,8 @@ wn_enable() {
     wn_find_cert || wn_issue_cert || return 1
 
     printf 'DOMAIN=%s\nZONE=%s\nPROVIDER=%s\nIP=%s\nMAIN=%s\nSRC=%s\n' "${WN_DOMAIN}" "${WN_ZONE}" "${WN_PROVIDER}" "${WN_IP}" "${WN_MAIN}" "${WN_SRC}" > "${WN_DIR}/config"
-    # В прежней версии имена были и у TorrServer с qBittorrent: возвращаем им адреса с портами
-    grep -qsxE 'torr|qbit' "${WN_DIR}/names" && reopen=1
+    # В прежней версии имена были и у TorrServer, qBittorrent и Jackett: возвращаем им адреса с портами
+    grep -qsxE 'torr|qbit|jackett' "${WN_DIR}/names" && reopen=1
     printf '%s\n' "${names[@]}" > "${WN_DIR}/names"
     # Основной hook-скрипт тоже должен обновлять nginx (в прежних версиях этого шага нет)
     [[ -n "$(wn_hook_domain)" ]] && create_renew_hook "$(wn_hook_domain)" >/dev/null
@@ -2403,7 +2394,7 @@ while true; do
     print_apps_summary
     if wn_on; then
         old_list=$(wn_old_domains); [[ -n "$old_list" ]] && echo -e " Старый домен: ${yellow}${old_list//$'\n'/, }${plain} (удалить: пункт 2 или 4)"
-    else echo " Адреса без портов (jackett.домен вместо домен:9118): выключены (включить: пункт 1 или 2)"; fi
+    else echo " Адреса без портов (minecraft.домен вместо домен:8088): выключены (включить: пункт 1 или 2)"; fi
     echo -e "${yellow}================================================================${plain}"
     echo "1. Домен и сертификат: установить или переехать на новый домен"
     echo "2. Синхронизировать (новая программа, другой порт или IP, удаление старого домена)"
