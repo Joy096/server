@@ -2334,6 +2334,11 @@ wn_enable() {
         "${WN_SCRIPT}" renew
         for i in $(seq 1 15); do wn_nginx_up && break; sleep 1; done
     fi
+    # Страница веб-сервера прежней версии не знает нового адреса: на нём нельзя добавить отпечаток. Обновляем её сами
+    if [[ -n "${WEB_NAME}" ]] && ! grep -qs 'X-Site-Name' /usr/local/lib/monitoring/monitoring.py; then
+        bash /usr/local/lib/monitoring/monitoring.sh --install </dev/null >/dev/null 2>&1
+        grep -qs 'X-Site-Name' /usr/local/lib/monitoring/monitoring.py || echo -e "${yellow}⚠️ Страница веб-сервера не обновилась, отпечаток на новом адресе не добавить. Откройте main.sh, пункт 3.${plain}"
+    fi
     wn_firewall open 443
     [[ -f "${WN_DIR}/http80" ]] && wn_firewall open 80
     (( reopen )) && [[ -f "${WN_DIR}/closed" ]] && { "${WN_SCRIPT}" ports open; : > "${WN_DIR}/closed"; }

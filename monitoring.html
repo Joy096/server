@@ -314,7 +314,7 @@ let K=null;
 const settings=async()=>{K=await api('keys');const ok=canKey();$('#add').hidden=!ok;$('#serr').textContent='';
  $('#sinfo').textContent=ok?'Добавьте отпечаток на каждом устройстве один раз. Google и Apple переносят его на другие ваши устройства сами. Пароль продолжит работать.':
   hello.domain?`Откройте страницу по адресу ${hello.domain}, чтобы добавить отпечаток.`:'Отпечаток заработает после включения HTTPS: на сервере запустите monitoring.sh, пункт 2.';
- $('#keys').innerHTML=K.keys.map(k=>`<div class="key"><div>${esc(k.name)} <span>${new Date(k.added*1e3).toLocaleDateString('ru-UA')}</span></div><button class="link" data-del="${esc(k.id)}">Удалить</button></div>`).join('');if(!$('#set').open)$('#set').showModal()};
+ $('#keys').innerHTML=K.keys.map(k=>`<div class="key"><div>${esc(k.name)} <span>${new Date(k.added*1e3).toLocaleDateString('ru-UA')}${k.site&&k.site!==hello.domain?`, только для ${esc(k.site)}`:''}</span></div><button class="link" data-del="${esc(k.id)}">Удалить</button></div>`).join('');if(!$('#set').open)$('#set').showModal()};
 const safe=fn=>async()=>{try{await fn()}catch(x){if(x.code===401)return boot();$('#serr').textContent=x.name==='NotAllowedError'?'Добавление отменено.':x.name==='InvalidStateError'?'Это устройство уже добавлено.':said(x);if(!$('#set').open)$('#set').showModal()}};
 $('#gear').onclick=safe(settings);$('#close').onclick=()=>$('#set').close();
 $('#add').onclick=safe(async()=>{K=await api('keys');const c=await navigator.credentials.create({publicKey:{challenge:un(K.challenge),rp:{id:hello.domain,name:'Состояние сервера'},user:{id:un(K.uid),name:K.user,displayName:K.user},

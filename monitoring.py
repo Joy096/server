@@ -503,7 +503,7 @@ class Auth:
         with self.lock:
             if len(self.keys) >= 20 or any(k["id"] == cred for k in self.keys):
                 raise ValueError("ключ уже добавлен или их слишком много")
-            keys = [*self.keys, {"id": cred, "pem": pem, "name": str(d.get("name", ""))[:40] or "Устройство", "added": int(time.time())}]
+            keys = [*self.keys, {"id": cred, "pem": pem, "site": conf["domain"], "name": str(d.get("name", ""))[:40] or "Устройство", "added": int(time.time())}]
             save(self.file, keys)
             self.keys = keys
 
@@ -597,7 +597,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, self.server.page_gz if zipped else self.server.page, "text/html", **({"Content_Encoding": "gzip"} if zipped else {}))
         if path == "/api/hello":
             # До входа видно только это: включён ли HTTPS и добавлен ли хоть один отпечаток
-            return self.json({"logged": self.logged(), "domain": conf["domain"], "keys": len(auth.keys) > 0, "challenge": auth.challenge("get")})
+            return self.json({"logged": self.logged(), "domain": conf["domain"], "keys": any(k.get("site") == conf["domain"] for k in auth.keys), "challenge": auth.challenge("get")})
         if path == "/finder":
             return self.send(200, FINDER.encode(), "text/html", **{"Content-Security-Policy": FINDER_CSP})
         if not path.startswith("/api/"):
@@ -615,7 +615,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(self.server.speed.nearest())
         if path == "/api/keys":
             return self.json({"user": auth.name, "uid": b64(hashlib.sha256(auth.secret).digest()[:16]), "challenge": auth.challenge("add"),
-                              "keys": [{k: x[k] for k in ("id", "name", "added")} for x in auth.keys]})
+                              "keys": [{k: x.get(k, "") for k in ("id", "name", "added", "site")} for x in auth.keys]})
         self.error("Нет такой страницы", 404)
 
     def do_POST(self):
@@ -679,6 +679,10 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, conf):
         self.conf, self.auth, self.monitor, self.speed = conf, Auth(), Monitor(), Speed()
+        # Отпечаток работает только на своём адресе. У добавленных до красивых адресов он не записан: это основной домен
+        if conf["domain"] and any("site" not in k for k in self.auth.keys):
+            self.auth.keys = [{"site": conf["domain"], **k} for k in self.auth.keys]
+            save(self.auth.file, self.auth.keys)
         with open(PAGE, "rb") as f:
             self.page = f.read()
         self.page_gz = gzip.compress(self.page, 9)
