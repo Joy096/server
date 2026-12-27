@@ -1482,7 +1482,7 @@ show_apps_status() {
 
 # --- КРАСИВЫЕ АДРЕСА ---
 # Отдельный nginx (служба web-names) на порту 443 раздаёт программы по именам: https://torr.домен вместо https://домен:8091.
-# Включаются пунктами 1 и 2. Порты программ не меняются, прежние адреса работают, пока вы не удалите старый домен.
+# Включаются пунктами 1 и 2. Прежние адреса с портами закрываются: на том же домене сразу (wn_close_ports), при переезде вместе со старым доменом.
 # Каждый сервер знает только свои имена (/etc/web-names).
 WN_DIR="/etc/web-names"
 WN_SCRIPT="/usr/local/lib/web-names/web-names.sh"
@@ -2110,7 +2110,7 @@ wn_sync() {
         plugin=$(sed -n "s/^Le_ChallengeAlias='\([^',]*\).*/\1/p" "$HOME/.acme.sh/$1_ecc/$1.conf" 2>/dev/null | head -n 1)
         [[ -n "$plugin" && "$1" == *".$plugin" ]] && WN_ZONE="$plugin"
         echo "Программы могут открываться без портов: $(printf "%s.$1  " "${WN_APPS[@]}")"
-        echo "Прежние адреса продолжат работать."
+        echo "Прежние адреса с портами после этого закроются."
         wn_yes "Включить?" || { echo "Адреса с портами оставлены."; return 1; }
     fi
     WN_ZONE="${WN_ZONE:-$WN_DOMAIN}"; WN_TOKEN=$(wn_saved DEDYN_TOKEN)
@@ -2209,22 +2209,45 @@ remove_menu() {
 }
 
 # Удаление старого домена: $1 = домен, пусто = все старые. Предлагается, только когда все новые адреса отвечают и ведут на этот сервер
+# Прежние адреса с портами (домен:8091) на том же домене. Закрываем, только если новые открываются снаружи, иначе вход пропал бы совсем
+wn_close_ports() {
+    local cur ip n a ports
+    cur=$(wn_get DOMAIN); ip=$(wn_get IP); n=$(head -n 1 "${WN_DIR}/names")
+    # Запрос через внешний IP проходит и через Security List Oracle
+    if ! curl -s -o /dev/null --max-time 8 --resolve "${n}.${cur}:443:${ip}" "https://${n}.${cur}/" 2>/dev/null; then
+        echo -e "${yellow}Не могу проверить отсюда, открыт ли порт 443 в Security List Oracle.${plain} Откройте с телефона: https://${n}.${cur}"
+        read -p "Открывается? Закрыть прежние адреса с портами? [y/N, Enter = N (нет, оставить)]: " a
+        [[ "$a" =~ ^[YyДд]$ ]] || { echo "Прежние адреса с портами оставлены. Закрыть позже: пункт 2."; return 0; }
+    fi
+    ports=$("${WN_SCRIPT}" ports close)
+    [[ -n "${ports// /}" ]] || return 0
+    if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' || grep -q '^ipt ' "${WN_DIR}/closed"; then
+        echo -e "${yellow}Прежние адреса с портами больше не работают, закрыты порты:${ports}${plain}"
+    else
+        echo -e "${yellow}⚠️ Фаервол сервера выключен. Чтобы прежние адреса перестали работать, закройте порты в Security List Oracle:${ports}${plain}"
+    fi
+}
 wn_offer_old() {
-    local cur ip old olds n a done=0 ports missing=()
-    olds="${1:-$(wn_old_domains)}"; [[ -n "$olds" ]] || return 0
+    local cur ip old olds n a done=0 ports missing=() what
+    olds="${1:-$(wn_old_domains)}"
+    # Домен тот же: удалять нечего, закрываем только адреса с портами (один раз, дальше их держит закрытыми wn_enable)
+    if [[ -n "$olds" ]]; then what="Старый домен (${olds//$'\n'/, }) оставлен"
+    elif [[ -f "${WN_DIR}/closed" ]]; then return 0
+    else what="Прежние адреса с портами пока оставлены"; fi
     cur=$(wn_get DOMAIN); ip=$(wn_get IP)
     echo ""
     if (( ${#WN_FAIL[@]} )); then
-        LOGD "Старый домен (${olds//$'\n'/, }) оставлен: по новым адресам не отвечают ${WN_FAIL[*]}. Исправьте это и запустите пункт 2, он предложит удаление снова."
+        LOGD "${what}: по новым адресам не отвечают: $(printf '%s, ' "${WN_FAIL[@]}" | sed 's/, $//'). Исправьте это и повторите пункт 2."
         return 0
     fi
     while read -r n; do
         getent ahostsv4 "${n}.${cur}" | awk '{print $1}' | grep -qxF "$ip" || missing+=("$n")
     done < "${WN_DIR}/names"
     if (( ${#missing[@]} )); then
-        LOGD "Старый домен (${olds//$'\n'/, }) оставлен: новые имена ещё не ведут на этот сервер (${missing[*]}). Проверьте адреса в браузере и запустите пункт 2 через 10-15 минут, он предложит удаление снова."
+        LOGD "${what}: новые имена ещё не ведут на этот сервер (${missing[*]}). Проверьте адреса в браузере и повторите пункт 2 через 10-15 минут."
         return 0
     fi
+    if [[ -z "$olds" ]]; then wn_close_ports; return; fi
     while read -r -u 9 old; do
         echo -e "${yellow}Старый домен ${old} ещё на сервере.${plain} Откройте новые адреса с телефона: они должны работать."
         echo "   При удалении ${cur} останется, а порты программ для интернета закроются: вход только по адресам без портов."
