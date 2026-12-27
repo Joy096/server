@@ -82,7 +82,7 @@ nginx_other_users() {
         echo "  • HTTPS для Jackett (служба jackett-tls, конфиг /etc/jackett-cert/nginx.conf)"; found=1
     fi
     if [[ -f /etc/systemd/system/web-names.service ]]; then
-        echo "  • красивые адреса программ (служба web-names, ssl.sh, пункт 6)"; found=1
+        echo "  • красивые адреса программ (служба web-names, ssl.sh)"; found=1
     fi
     for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
         [[ -e "$f" ]] || continue

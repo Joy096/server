@@ -223,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
         self.json({"error": text}, code, Connection="close")
 
     def proxied(self, header):
-        """Заголовок от nginx с этого же сервера (красивые адреса, ssl.sh, пункт 6). Посторонним его подставить нельзя."""
+        """Заголовок от nginx с этого же сервера (красивые адреса, ssl.sh). Посторонним его подставить нельзя."""
         return self.headers.get(header, "") if self.client_address[0] == "127.0.0.1" else ""
 
     @property

@@ -3759,6 +3759,8 @@ panel_state() {
 }
 panel_url() {
     local domain scheme=http; domain=$(panel_get domain)
+    # Адрес без порта, если его включил ssl.sh (служба web-names)
+    if grep -qxs minecraft /etc/web-names/names; then echo "https://minecraft.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"; return; fi
     [ -n "$domain" ] && scheme=https
     detect_public_ip
     echo "$scheme://${domain:-${PUBLIC_IP:-$(hostname -I | cut -d' ' -f1)}}:$(panel_get port)"

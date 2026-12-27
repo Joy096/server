@@ -108,7 +108,7 @@ Oracle может забрать Always Free сервер, если 7 дней �
 3. если пакет в итоге остаётся, остальное удалять как обычно.
 Пакет удаляется только если его поставил сам скрипт (метка или запись в файле состояния). В списке «Найдено» перед общим подтверждением предупреждение тоже показывается.
 
-Что считается «использует nginx» (функция `nginx_other_users`, сейчас в `ssl.sh`, `jackett.sh`, `lampa.sh`; исключается то, что удаляется сейчас): сайт Lampa (`/etc/nginx/sites-enabled/lampa`), HTTPS Jackett (служба `jackett-tls`, `/etc/jackett-cert/nginx.conf`), красивые адреса (служба `web-names`, `ssl.sh`, пункт 6), любые другие файлы в `sites-enabled` (кроме `default`) и `conf.d/*.conf`, установленные пакеты с зависимостью от nginx (`apt-cache rdepends --installed nginx`, кроме `nginx*`/`libnginx*`), запущенная служба nginx. **Новая программа, которая использует системный nginx, должна добавить сюда и в эти функции свою строку** (во всех трёх скриптах).
+Что считается «использует nginx» (функция `nginx_other_users`, сейчас в `ssl.sh`, `jackett.sh`, `lampa.sh`; исключается то, что удаляется сейчас): сайт Lampa (`/etc/nginx/sites-enabled/lampa`), HTTPS Jackett (служба `jackett-tls`, `/etc/jackett-cert/nginx.conf`), красивые адреса (служба `web-names`, `ssl.sh`), любые другие файлы в `sites-enabled` (кроме `default`) и `conf.d/*.conf`, установленные пакеты с зависимостью от nginx (`apt-cache rdepends --installed nginx`, кроме `nginx*`/`libnginx*`), запущенная служба nginx. **Новая программа, которая использует системный nginx, должна добавить сюда и в эти функции свою строку** (во всех трёх скриптах).
 
 Образец (bash):
 ```

@@ -951,6 +951,9 @@ setup_qbit_only() {
 
 # ---------------------------------------------------------------- ВЕБ-ИНТЕРФЕЙС
 
+# Адрес без порта, если его включил ssl.sh (служба web-names), иначе пусто
+pretty_url() { grep -qxs "$1" /etc/web-names/names && echo "https://$1.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"; }
+
 show_address() {
     qb_installed || { echo -e "${RED}qBittorrent не установлен.${NC}"; return; }
     detect_port
@@ -961,8 +964,12 @@ show_address() {
     echo -e "\n${YELLOW}=== Веб-интерфейс qBittorrent ===${NC}"
     if [[ "$scheme" == "https" ]]; then
         dom=$(cat "${QB_CERT_DIR}/domain" 2>/dev/null)
-        echo "Адрес:  https://${dom:-ВАШ_ДОМЕН}:${WEB_PORT}"
-        echo "        (заходите по домену из сертификата; по IP https://${ip:-IP_СЕРВЕРА}:${WEB_PORT} тоже откроется, но браузер покажет предупреждение)"
+        if [[ -n "$(pretty_url qbit)" ]]; then
+            echo "Адрес:  $(pretty_url qbit)"
+        else
+            echo "Адрес:  https://${dom:-ВАШ_ДОМЕН}:${WEB_PORT}"
+            echo "        (заходите по домену из сертификата; по IP https://${ip:-IP_СЕРВЕРА}:${WEB_PORT} тоже откроется, но браузер покажет предупреждение)"
+        fi
     else
         echo "Адрес:  http://${ip:-IP_СЕРВЕРА}:${WEB_PORT}"
     fi
@@ -3724,7 +3731,7 @@ print_home() {
         https="-"
     elif [[ "$(web_scheme)" == "https" ]]; then
         dom=$(cat "${QB_CERT_DIR}/domain" 2>/dev/null)
-        https="${GREEN}включён${NC} (https://${dom:-домен}:${WEB_PORT})"
+        https=$(pretty_url qbit); https="${GREEN}включён${NC} (${https:-https://${dom:-домен}:${WEB_PORT}})"
     else
         https="${YELLOW}выключен${NC} (включить: пункт 3 → 7)"
     fi

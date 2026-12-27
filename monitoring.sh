@@ -54,8 +54,11 @@ https_ok() {
 }
 
 url() {
-    local domain; domain=$(get DOMAIN)
-    if [[ -n "$domain" ]]; then echo "https://${domain}:$(get PORT)"; else http_url; fi
+    local domain name; domain=$(get DOMAIN)
+    # Адрес без порта, если его включил ssl.sh (служба web-names)
+    name=$(grep -s '^monitor-' /etc/web-names/names)
+    if [[ -n "$name" ]]; then echo "https://${name}.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"
+    elif [[ -n "$domain" ]]; then echo "https://${domain}:$(get PORT)"; else http_url; fi
 }
 
 # Адрес http:// всегда с IP: работает, даже если сломался домен

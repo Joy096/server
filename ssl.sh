@@ -146,6 +146,12 @@ NEXTCLOUD_CERT_DIR="/var/snap/nextcloud/current/certs/custom/"
 ADGUARD_CERT_DIR="/var/snap/adguard-home/common/certs/"
 XUI_CERT_FILE="${MY_CERT_DIR}/fullchain.pem"
 XUI_KEY_FILE="${MY_CERT_DIR}/private.key"
+# Адрес программы для сообщений: красивый, если он включён (ssl.sh), иначе с портом. $1 имя, $2 порт
+site_url() {
+    if grep -qxs "$1" /etc/web-names/names; then echo "https://$1.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"; else echo "https://${DOMAIN}:$2"; fi
+}
+# Старый домен удалён, и порт закрыт нарочно: не открываем его снова
+port_closed() { grep -qxsE "ufw $1(/tcp)?" /etc/web-names/closed; }
 
 log "1. Установка сертификата в ${MY_CERT_DIR}"
 mkdir -p "${MY_CERT_DIR}"
@@ -328,8 +334,8 @@ if [ -f "/etc/systemd/system/qbittorrent.service" ] && id -u qbittorrent >/dev/n
                 sleep 1
             done
             if [ "${QB_CODE}" = "200" ]; then
-                log "qBittorrent: HTTPS включён, адрес: https://${DOMAIN}:${QB_PORT}"
-                echo -e "\033[0;32m✅ qBittorrent: HTTPS включён. Заходите по адресу: https://${DOMAIN}:${QB_PORT}\033[0m"
+                log "qBittorrent: HTTPS включён, адрес: $(site_url qbit "${QB_PORT}")"
+                echo -e "\033[0;32m✅ qBittorrent: HTTPS включён. Заходите по адресу: $(site_url qbit "${QB_PORT}")\033[0m"
                 echo "   (домен должен указывать на IP этого сервера; по IP страница тоже откроется, но браузер покажет предупреждение)"
             else
                 log "qBittorrent: HTTPS не ответил за 30 секунд. Смотрите: journalctl -u qbittorrent -n 30"
@@ -337,7 +343,7 @@ if [ -f "/etc/systemd/system/qbittorrent.service" ] && id -u qbittorrent >/dev/n
             fi
         else
             log "qBittorrent сейчас остановлен: HTTPS применится при его следующем запуске."
-            echo "ℹ️ qBittorrent сейчас остановлен. HTTPS применится при следующем запуске, адрес будет: https://${DOMAIN}:${QB_PORT}"
+            echo "ℹ️ qBittorrent сейчас остановлен. HTTPS применится при следующем запуске, адрес будет: $(site_url qbit "${QB_PORT}")"
         fi
     else
         log "qBittorrent: сертификат не удалось скопировать в ${QB_CERT_DIR}, HTTPS не включаю."
@@ -404,7 +410,7 @@ if systemctl cat torrserver.service >/dev/null 2>&1; then
             log "TorrServer: в ${TS_CONF} включены параметры HTTPS (порт ${TS_SSL_PORT})."
 
             # Порт в UFW (запоминаем, только если такого правила не было: при удалении закроем именно его)
-            if command -v ufw >/dev/null 2>&1; then
+            if command -v ufw >/dev/null 2>&1 && ! port_closed "${TS_SSL_PORT}"; then
                 if ! ufw show added 2>/dev/null | grep -qE "allow ${TS_SSL_PORT}/tcp"; then
                     if ufw allow "${TS_SSL_PORT}/tcp" >> "${LOG_FILE}" 2>&1; then
                         echo "${TS_SSL_PORT}" > "${TS_CERT_DIR}/ufw_port"
@@ -440,8 +446,8 @@ if systemctl cat torrserver.service >/dev/null 2>&1; then
                         echo -e "\033[0;31m❌ TorrServer запущен, но HTTPS не ответил за 30 секунд. Смотрите: journalctl -u torrserver -n 30\033[0m"
                         ;;
                     *)
-                        log "TorrServer: HTTPS включён, адрес: https://${DOMAIN}:${TS_SSL_PORT}"
-                        echo -e "\033[0;32m✅ TorrServer: HTTPS включён. Заходите по адресу: https://${DOMAIN}:${TS_SSL_PORT}\033[0m"
+                        log "TorrServer: HTTPS включён, адрес: $(site_url torr "${TS_SSL_PORT}")"
+                        echo -e "\033[0;32m✅ TorrServer: HTTPS включён. Заходите по адресу: $(site_url torr "${TS_SSL_PORT}")\033[0m"
                         TS_HTTP_PORT=$(grep -oP '(?<=--port )\d+' "${TS_CONF}" | head -n 1)
                         TS_HTTP_PORT="${TS_HTTP_PORT:-8090}"
                         echo "   Обычный HTTP продолжает работать как раньше, без шифрования: http://IP-сервера:${TS_HTTP_PORT}"
@@ -450,7 +456,7 @@ if systemctl cat torrserver.service >/dev/null 2>&1; then
                 esac
             else
                 log "TorrServer сейчас остановлен: HTTPS применится при его следующем запуске."
-                echo "ℹ️ TorrServer сейчас остановлен. HTTPS применится при следующем запуске, адрес будет: https://${DOMAIN}:${TS_SSL_PORT}"
+                echo "ℹ️ TorrServer сейчас остановлен. HTTPS применится при следующем запуске, адрес будет: $(site_url torr "${TS_SSL_PORT}")"
             fi
         else
             log "TorrServer: в ${TS_CONF} нет строки DAEMON_OPTIONS, HTTPS не включаю."
@@ -600,7 +606,7 @@ jackett_https() {
     fi
 
     # 5. Порт HTTPS в UFW (запоминаем, только если такого правила не было: при удалении закроем именно его)
-    if command -v ufw >/dev/null 2>&1; then
+    if command -v ufw >/dev/null 2>&1 && ! port_closed "${tls_port}"; then
         if ! ufw show added 2>/dev/null | grep -qxF "ufw allow ${tls_port}/tcp"; then
             if ufw allow "${tls_port}/tcp" >> "${LOG_FILE}" 2>&1; then
                 echo "${tls_port}" > "${cert_dir}/ufw_port"
@@ -690,8 +696,8 @@ jackett_https() {
         fi
     fi
 
-    log "Jackett: HTTPS включён, адрес: https://${DOMAIN}:${tls_port}"
-    echo -e "\033[0;32m✅ Jackett: HTTPS включён. Заходите по адресу: https://${DOMAIN}:${tls_port}\033[0m"
+    log "Jackett: HTTPS включён, адрес: $(site_url jackett "${tls_port}")"
+    echo -e "\033[0;32m✅ Jackett: HTTPS включён. Заходите по адресу: $(site_url jackett "${tls_port}")\033[0m"
     echo "   Если ссылка сразу не открылась, подождите 1-2 минуты и обновите страницу: Jackett после перезапуска запускается не сразу."
     return 0
 }
@@ -732,7 +738,7 @@ else
     log "9. Веб-сервер (состояние сервера) не найден, пропускаем."
 fi
 
-# Красивые адреса (ssl.sh, пункт 6): nginx берёт свежий сертификат и новые порты программ
+# Красивые адреса: nginx берёт свежий сертификат и новые порты программ
 if [ -x /usr/local/lib/web-names/web-names.sh ] && [ -s /etc/web-names/names ]; then
     log "10. Красивые адреса: обновляем сертификат и конфиг nginx..."
     /usr/local/lib/web-names/web-names.sh renew >> "${LOG_FILE}" 2>&1 || log "Красивые адреса: не удалось обновить. Смотрите: journalctl -u web-names -n 30"
@@ -746,20 +752,20 @@ EOF
 
 # --- Выбор провайдера и получение credentials ---
 select_dns_provider() {
-    local mode=$1  # "issue" или "sync"
+    local saved
 
     echo -e "${yellow}================================================================${plain}"
     echo -e "${yellow}       Выберите DNS-провайдера для выпуска сертификата:      ${plain}"
     echo -e "${yellow}================================================================${plain}"
     echo "1) Cloudflare (с поддержкой поддоменов *.domain)"
-    echo "2) DuckDNS (только основной домен)"
+    echo "2) DuckDNS"
     echo "3) deSEC (с поддержкой поддоменов *.domain)"
     echo "4) Dynu (с поддержкой поддоменов *.domain)"
     echo -e "${yellow}================================================================${plain}"
     read -p "Ваш выбор (1, 2, 3 или 4): " dns_choice
     echo ""
 
-    CHALLENGE_ALIAS=""
+    CHALLENGE_ALIAS=""; TARGET_DOMAIN=""
 
     if [ "$dns_choice" == "1" ]; then
         DNS_PLUGIN="dns_cf"
@@ -773,15 +779,19 @@ select_dns_provider() {
     elif [ "$dns_choice" == "2" ]; then
         DNS_PLUGIN="dns_duckdns"
         read -p "Введите ваш домен DuckDNS (например, vps.duckdns.org): " TARGET_DOMAIN
-        echo -e "Введите ваш DuckDNS Token:"
+        saved=$(wn_saved DuckDNS_Token)
+        echo -e "Введите ваш DuckDNS Token${saved:+ (Enter = взять сохранённый)}:"
         read -r DUCK_Token
+        DUCK_Token="${DUCK_Token:-$saved}"
         export DuckDNS_Token="${DUCK_Token}"
 
     elif [ "$dns_choice" == "3" ]; then
         DNS_PLUGIN="dns_desec"
         read -p "Введите ваш домен deSEC (например, domain.dedyn.io или subdomain.domain.dedyn.io): " TARGET_DOMAIN
-        echo -e "Введите ваш deSEC Token:"
+        saved=$(wn_saved DEDYN_TOKEN)
+        echo -e "Введите ваш deSEC Token${saved:+ (Enter = взять сохранённый)}:"
         read -r DEDYN_TOKEN
+        DEDYN_TOKEN="${DEDYN_TOKEN:-$saved}"
         export DEDYN_TOKEN="${DEDYN_TOKEN}"
 
         echo ""
@@ -901,63 +911,85 @@ print_cert_status() {
     (( found )) || echo "${ind}Сертификат пока не выпущен."
 }
 
-# Перед повторным выпуском: если сертификат уже есть, говорим об этом и спрашиваем.
-# Возвращает 0 (продолжать), если сертификатов нет или вы ответили y; иначе 1.
-confirm_reissue_if_cert_exists() {
-    local a
-    [[ -n "$(list_issued_certs)" ]] || return 0
-    echo ""
-    echo -e "${yellow}⚠️ На этом сервере уже есть выпущенный сертификат:${plain}"
-    print_cert_status
-    echo "   Повторный выпуск обычно не нужен: acme.sh сам обновляет сертификат примерно через 60 дней после выпуска"
-    echo "   (за ~30 дней до конца срока) и сам раскладывает его по программам."
-    echo "   У Let's Encrypt есть лимит на выпуск одинаковых сертификатов (около 5 в неделю)."
-    echo "   Если нужно только установить сертификат в новую программу, используйте пункт 2."
-    read -p "Всё равно выпустить сертификат заново? [y/N, Enter = N (нет)]: " a
-    [[ "$a" == "y" || "$a" == "Y" || "$a" == "д" || "$a" == "Д" ]]
-}
-
+# Пункт 1. На сервере уже есть другой домен: это переезд. Программы остаются на прежнем домене, пока вы не согласитесь его удалить
 ssl_cert_issue_and_deploy() {
-    confirm_reissue_if_cert_exists || { echo "Отменено. Ничего не изменено."; return; }
-    install_acme || { LOGE "Прерывание из-за ошибки установки acme.sh"; exit 1; }
-    echo ""
+    local names=0 move=0 old a rc dir
+    select_dns_provider || return
+    TARGET_DOMAIN=$(tr 'A-Z' 'a-z' <<< "${TARGET_DOMAIN}" | tr -d '[:space:]')
+    [[ "${TARGET_DOMAIN}" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { LOGE "Это не похоже на домен. Ничего не изменено."; return 1; }
+    [[ "${dns_choice}" == 2 && ! "${TARGET_DOMAIN}" =~ ^[a-z0-9-]+\.duckdns\.org$ ]] && { LOGE "Нужен домен вида имя.duckdns.org."; return 1; }
+    WN_DOMAIN="${TARGET_DOMAIN}"; WN_PROVIDER="${dns_choice}"; WN_ZONE="${CHALLENGE_ALIAS:-$TARGET_DOMAIN}"; WN_TOKEN="${DEDYN_TOKEN}"
 
-    select_dns_provider "issue" || return
-
-    create_renew_hook "${TARGET_DOMAIN}"
-
-    LOGI "Запрашиваем сертификат для ${TARGET_DOMAIN} через ${DNS_PLUGIN}..."
-    ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt
-
-    issue_certificate "${TARGET_DOMAIN}" "${HOOK_SCRIPT_PATH}" ""
-
-    if [[ $? -ne 0 ]]; then
-        LOGE "Ошибка выпуска сертификата"
-        exit 1
+    wn_preflight && names=1
+    old=$(wn_hook_domain); [[ -d "${CERT_BASE_DIR}/${old:-нет}" ]] || old=""
+    if [[ -n "${old}" && "${old}" != "${TARGET_DOMAIN}" ]]; then
+        echo ""
+        if (( names )); then
+            move=1
+            echo -e "${yellow}Переезд: ${old} → ${TARGET_DOMAIN}${plain}"
+            echo "   Сначала включу новые адреса. Прежние адреса с портами продолжат работать, старый домен удалим отдельно, когда вы согласитесь."
+        else
+            echo -e "${yellow}Красивые адреса включить нельзя (причина выше). Могу поставить ${TARGET_DOMAIN} в программы по-старому, с портами.${plain}"
+            echo "   Адреса на ${old} после этого будут показывать предупреждение браузера."
+            read -p "Поставить? [y/N, Enter = N (нет)]: " a
+            [[ "$a" =~ ^[YyДд]$ ]] || { echo "Отменено. Ничего не изменено."; return; }
+        fi
+    fi
+    if (( names )) && wn_on && [[ "$(wn_get DOMAIN)" != "${TARGET_DOMAIN}" ]]; then
+        echo -e "${yellow}⚠️ Адреса вида имя.$(wn_get DOMAIN) перестанут открываться сразу после включения новых.${plain}"
+        wn_yes "Продолжить?" || { echo "Отменено. Ничего не изменено."; return; }
     fi
 
-    ~/.acme.sh/acme.sh --upgrade --auto-upgrade
+    dir="$HOME/.acme.sh/${TARGET_DOMAIN}_ecc"
+    if [[ -s "${dir}/${TARGET_DOMAIN}.key" ]] && openssl x509 -in "${dir}/fullchain.cer" -noout -checkend 86400 >/dev/null 2>&1; then
+        LOGI "Сертификат для ${TARGET_DOMAIN} уже есть и действует, новый не выпускаю."
+    else
+        install_acme || { LOGE "Прерывание из-за ошибки установки acme.sh"; return 1; }
+        LOGI "Запрашиваем сертификат для ${TARGET_DOMAIN} через ${DNS_PLUGIN}. Это займёт несколько минут, не закрывайте окно..."
+        ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt
+        issue_certificate "${TARGET_DOMAIN}" "${HOOK_SCRIPT_PATH}" ""
+        rc=$?      # 2 = у acme.sh сертификат уже есть, выпуск не нужен
+        if (( rc != 0 && rc != 2 )); then
+            LOGE "Сертификат не выпущен, на сервере ничего не изменено. Причина выше и в журнале /root/.acme.sh/acme.sh.log"
+            return 1
+        fi
+        ~/.acme.sh/acme.sh --upgrade --auto-upgrade
+    fi
 
-    LOGI "Первичная установка сертификата во все обнаруженные службы..."
+    if (( move )); then
+        acme_set_hook "${dir}" "${WN_SCRIPT} renew"
+        if ! wn_enable; then
+            LOGE "Переезд не завершён, программы по-прежнему работают на ${old}."
+            echo "   Исправьте причину и повторите пункт 1 с тем же доменом: сертификат второй раз выпускаться не будет."
+            return 1
+        fi
+        wn_offer_old
+        return
+    fi
+    create_renew_hook "${TARGET_DOMAIN}"
+    acme_set_hook "${dir}" "${HOOK_SCRIPT_PATH}"
+    LOGI "Установка сертификата во все обнаруженные программы..."
     "${HOOK_SCRIPT_PATH}" "${TARGET_DOMAIN}"
-
-    echo -e "\n✅ ${green}Готово! Сертификат выпущен и автоматически развернут.${plain}"
+    LOGI "Готово! Сертификат установлен и продлевается сам."
+    if (( names )); then wn_enable && wn_offer_old; fi
 }
 
+# Пункт 2. Сертификат в новые программы, красивые адреса, удаление старого домена
 sync_certificates() {
+    local domain input_domain d
     LOGI "Синхронизация сертификатов с установленными приложениями..."
-    CERT_BASE_DIR="/root/my_cert"
-
-    if [[ ! -d "${CERT_BASE_DIR}" || -z "$(ls -A ${CERT_BASE_DIR})" ]]; then
+    if [[ -z "$(ls -A "${CERT_BASE_DIR}" 2>/dev/null)" ]]; then
         LOGE "Сертификаты еще не были выпущены. Сначала выполните пункт 1."
         return
     fi
 
-    local domain
     domain=$(ls -t "${CERT_BASE_DIR}" | head -n 1)
-
-    read -p "Введите домен для синхронизации [${domain}]: " input_domain
-    domain=${input_domain:-$domain}
+    if wn_on && d=$(wn_hook_domain) && [[ -d "${CERT_BASE_DIR}/${d:-нет}" ]]; then
+        domain="$d"
+    else
+        read -p "Введите домен для синхронизации [${domain}]: " input_domain
+        domain=${input_domain:-$domain}
+    fi
 
     if [[ -z "$domain" || ! -d "${CERT_BASE_DIR}/${domain}" ]]; then
         LOGE "Домен не найден. Убедитесь, что сертификат для этого домена был выпущен."
@@ -967,6 +999,8 @@ sync_certificates() {
     # Перевыпуск не нужен: сертификат уже выпущен, а acme.sh хранит только путь к hook-скрипту.
     # Достаточно заново создать hook (в нём список программ) и запустить его на существующем сертификате.
     if [[ ! -f ~/.acme.sh/acme.sh || ( ! -d ~/.acme.sh/${domain}_ecc && ! -d ~/.acme.sh/${domain} ) ]]; then
+        # Прежний домен потерян, а адреса без портов на новом работают: продолжаем с ними
+        if wn_on && [[ "$domain" != "$(wn_get DOMAIN)" ]]; then wn_sync; return; fi
         LOGE "acme.sh не знает домен ${domain} (нет его данных в ~/.acme.sh). Выпустите сертификат заново: пункт 1."
         return
     fi
@@ -978,6 +1012,7 @@ sync_certificates() {
     "${HOOK_SCRIPT_PATH}" "$domain"
 
     LOGI "Синхронизация завершена. Сертификат установлен во все обнаруженные службы."
+    wn_sync "$domain"
 }
 
 # Выключает HTTPS в qBittorrent и удаляет его копию сертификата (иначе qBittorrent остался бы с путями к удалённым файлам)
@@ -1104,7 +1139,7 @@ nginx_other_users() {
         echo "  • HTTPS для Jackett (служба jackett-tls, конфиг /etc/jackett-cert/nginx.conf)"; found=1
     fi
     if [[ "${skip}" != "web-names" && -f /etc/systemd/system/web-names.service ]]; then
-        echo "  • красивые адреса программ (служба web-names, ssl.sh, пункт 6)"; found=1
+        echo "  • красивые адреса программ (служба web-names, ssl.sh)"; found=1
     fi
     for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
         [[ -e "${f}" ]] || continue
@@ -1410,14 +1445,16 @@ show_apps_status() {
             *)       echo -e " ${pad}${st}${yellow}HTTPS: неизвестно${plain}" ;;
         esac
     done
+    if wn_on; then wn_show; fi
     echo ""
     echo "   Включить HTTPS в программе: пункт 2 (сертификат должен быть уже выпущен, пункт 1)."
     echo "   Если написано «не отвечает»: служба остановлена или порт занят, смотрите журнал программы (journalctl -u название_службы)."
 }
 
-# --- КРАСИВЫЕ АДРЕСА (пункт 6) ---
+# --- КРАСИВЫЕ АДРЕСА ---
 # Отдельный nginx (служба web-names) на порту 443 раздаёт программы по именам: https://torr.домен вместо https://домен:8091.
-# Программы, их порты и сертификаты не меняются, прежние адреса работают. Каждый сервер знает только свои имена (/etc/web-names).
+# Включаются пунктами 1 и 2. Порты программ не меняются, прежние адреса работают, пока вы не удалите старый домен.
+# Каждый сервер знает только свои имена (/etc/web-names).
 WN_DIR="/etc/web-names"
 WN_SCRIPT="/usr/local/lib/web-names/web-names.sh"
 WN_UNIT="/etc/systemd/system/web-names.service"
@@ -1426,6 +1463,16 @@ QB_INI="/home/qbittorrent/.config/qBittorrent/qBittorrent.conf"
 
 wn_get() { sed -n "s/^$1=//p" "${WN_DIR}/config" 2>/dev/null | head -n 1; }
 wn_on() { [[ -f "${WN_UNIT}" && -s "${WN_DIR}/names" ]]; }
+# Имя программы $1 в зоне DNS: для поддомена (srv.domain.dedyn.io) к нему добавляется сам поддомен
+wn_sub() { local z; z="${WN_ZONE:-$WN_DOMAIN}"; if [[ "${WN_DOMAIN}" == "$z" ]]; then echo "$1"; else echo "$1.${WN_DOMAIN%."$z"}"; fi; }
+# Команда $2, которую acme.sh запускает после продления сертификата из папки $1 (в файле acme.sh она лежит в base64)
+acme_set_hook() {
+    local f h
+    f="$1/$(basename "${1%_ecc}").conf"; h=$(printf '%s' "$2" | base64 -w0)
+    [[ -f "$f" ]] || return 0
+    sed -i '/^Le_RenewHook=/d' "$f"
+    echo "Le_RenewHook='__ACME_BASE64__START_${h}__ACME_BASE64__END_'" >> "$f"
+}
 wn_port_busy() { ss -ltnH "sport = :$1" 2>/dev/null | grep -q .; }
 wn_yes() {   # вопрос, Enter = да
     local a
@@ -1434,16 +1481,18 @@ wn_yes() {   # вопрос, Enter = да
 }
 
 # Программа на сервере: находит установленное, собирает конфиг nginx, обновляет сертификат.
-# Её вызывают служба web-names при запуске, продление сертификата и пункт 6.
+# Её вызывают служба web-names при запуске, продление сертификата и ssl.sh.
 wn_write_script() {
     mkdir -p "$(dirname "${WN_SCRIPT}")" "${WN_DIR}"
     chmod 700 "${WN_DIR}"
     cat > "${WN_SCRIPT}" <<'NAMES_EOF'
 #!/bin/bash
-# Красивые адреса: создаёт и вызывает ssl.sh (пункт 6). Править здесь бесполезно, файл перезаписывается.
+# Красивые адреса: создаёт и вызывает ssl.sh. Править здесь бесполезно, файл перезаписывается.
 #   apps   найденные программы: имя|название|адрес внутри сервера|путь|почему нельзя открыть
 #   gen    собрать /etc/web-names/nginx.conf
 #   renew  взять свежий сертификат, собрать конфиг и применить
+#   ports close | open   закрыть порты программ снаружи (после удаления старого домена) или временно открыть обратно
+#   ipt open | close порт   порт в iptables
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin"
 WN="/etc/web-names"
 get() { sed -n "s/^$1=//p" "${WN}/config" 2>/dev/null | head -n 1; }
@@ -1524,7 +1573,7 @@ gen() {
     {
         id -u www-data >/dev/null 2>&1 && echo "user www-data;"
         cat <<HEAD
-# Создан ssl.sh (пункт 6), перезаписывается сам
+# Создан ssl.sh, перезаписывается сам
 worker_processes 1;
 daemon off;
 pid /run/web-names.pid;
@@ -1565,6 +1614,9 @@ HEAD
         while IFS='|' read -r name title up path bad; do
             [[ -n "$name" && "$name" == "$root" && -n "$up" ]] || continue
             echo "    server {"; listen "${ssl}${def}"; echo "        server_name ${domain} *.${domain};"
+            # Со своим сертификатом: во время переезда программа ещё на старом домене
+            path=/var/snap/nextcloud/current/certs/custom; [[ "$name" == adguard ]] && path=/var/snap/adguard-home/common/certs
+            [[ -s "${path}/fullchain.pem" && -s "${path}/private.key" ]] && echo "        ssl_certificate ${path}/fullchain.pem; ssl_certificate_key ${path}/private.key;"
             echo "        location / { proxy_pass ${up}; }"; echo "    }"
             def=""
         done <<< "$list"
@@ -1595,7 +1647,54 @@ renew() {
     return 0
 }
 
-case "$1" in apps|gen|renew) "$1" ;; *) echo "Меню: ssl.sh, пункт 6"; exit 1 ;; esac
+# В образах Ubuntu от Oracle в iptables стоит свой запрет, одного UFW мало. Код 0: правило изменилось
+ipt() {
+    local f="/etc/iptables/rules.v4" rule=(INPUT -p tcp --dport "$2" -j ACCEPT) line="-A INPUT -p tcp -m tcp --dport $2 -j ACCEPT" n tmp
+    command -v iptables >/dev/null 2>&1 || return 1
+    if [[ "$1" == open ]]; then
+        n=$(iptables -L INPUT --line-numbers -n 2>/dev/null | awk '$2=="REJECT" || $2=="DROP" {print $1; exit}')
+        [[ -n "$n" ]] || return 1
+        iptables -C "${rule[@]}" 2>/dev/null && return 1
+        iptables -I INPUT "$n" "${rule[@]:1}" || return 1
+    else
+        iptables -C "${rule[@]}" 2>/dev/null || return 1
+        iptables -D "${rule[@]}"
+    fi
+    [[ -f "$f" ]] && tmp=$(mktemp) || return 0
+    awk -v l="$line" -v m="$1" '$0==l {next} m=="open" && !d && /^-A INPUT .*-j (REJECT|DROP)/ {print l; d=1} {print}' "$f" > "$tmp" && cat "$tmp" > "$f"
+    rm -f "$tmp"
+}
+
+# Закрытое запоминается в closed. AdGuard Home, Nextcloud и Lampa не трогаем: их порты могут быть нужны не только браузеру
+ports() {
+    local name title up path bad p r list=""
+    if [[ "$1" == open ]]; then
+        while read -r r p; do
+            if [[ "$r" == ufw ]]; then ufw allow "$p" >/dev/null 2>&1; else ipt open "$p"; fi
+        done < <(cat "${WN}/closed" 2>/dev/null)
+        return 0
+    fi
+    while IFS='|' read -r name title up path bad; do
+        [[ -n "$name" && -z "$bad" ]] && grep -qxF "$name" "${WN}/names" || continue
+        case "$name" in
+            adguard|nextcloud|lampa) continue ;;
+            jackett) p=$(awk '$1=="listen"{print $2; exit}' /etc/jackett-cert/nginx.conf 2>/dev/null) ;;
+            *) p="${up##*:}" ;;
+        esac
+        [[ "$p" =~ ^[0-9]+$ && "$p" != 443 && "$p" != 80 ]] && list+=" $p"
+    done < <(apps)
+    for p in $list; do
+        for r in "$p/tcp" "$p"; do
+            command -v ufw >/dev/null 2>&1 && ufw show added 2>/dev/null | grep -qE "^ufw allow ${r}( |$)" || continue
+            ufw --force delete allow "$r" >/dev/null 2>&1 && echo "ufw $r" >> "${WN}/closed"
+        done
+        ipt close "$p" && echo "ipt $p" >> "${WN}/closed"
+    done
+    touch "${WN}/closed"; sort -u -o "${WN}/closed" "${WN}/closed"
+    echo "$list"
+}
+
+case "$1" in apps|gen|renew|ports|ipt) "$@" ;; *) echo "Меню: ssl.sh"; exit 1 ;; esac
 NAMES_EOF
     chmod 755 "${WN_SCRIPT}"
 }
@@ -1621,28 +1720,19 @@ EOF
     systemctl enable web-names >/dev/null 2>&1
 }
 
-# Порт в фаерволе: $1 = open или close, $2 = порт. Открытое нами запоминаем, при выключении закроем только это.
-# Кроме UFW, правим iptables: в образах Ubuntu от Oracle там стоит свой запрет
+# Порт nginx в фаерволе: $1 = open или close, $2 = порт. Открытое нами запоминаем, при выключении закроем только это
 wn_firewall() {
-    local p="$2" f="/etc/iptables/rules.v4" rule=(INPUT -p tcp --dport "$2" -j ACCEPT) line="-A INPUT -p tcp -m tcp --dport $2 -j ACCEPT" n tmp
+    local p="$2"
     if [[ "$1" == open ]]; then
         if command -v ufw >/dev/null 2>&1 && ! ufw show added 2>/dev/null | grep -qE "^ufw allow ${p}(/tcp)?( |$)"; then
             ufw allow "${p}/tcp" comment "Красивые адреса" >/dev/null 2>&1 && echo "${p}" >> "${WN_DIR}/ufw_ports"
         fi
-        command -v iptables >/dev/null 2>&1 || return 0
-        n=$(iptables -L INPUT --line-numbers -n 2>/dev/null | awk '$2=="REJECT" || $2=="DROP" {print $1; exit}')
-        [[ -n "$n" ]] || return 0
-        iptables -C "${rule[@]}" 2>/dev/null && return 0
-        iptables -I INPUT "$n" "${rule[@]:1}" && echo "${p}" >> "${WN_DIR}/ipt_ports"
+        "${WN_SCRIPT}" ipt open "$p" && echo "${p}" >> "${WN_DIR}/ipt_ports"
     else
         grep -qx "${p}" "${WN_DIR}/ufw_ports" 2>/dev/null && ufw --force delete allow "${p}/tcp" >/dev/null 2>&1
-        grep -qx "${p}" "${WN_DIR}/ipt_ports" 2>/dev/null || return 0
-        iptables -D "${rule[@]}" 2>/dev/null
+        grep -qx "${p}" "${WN_DIR}/ipt_ports" 2>/dev/null && "${WN_SCRIPT}" ipt close "$p"
     fi
-    [[ -f "$f" ]] || return 0
-    tmp=$(mktemp) || return 1
-    awk -v l="$line" -v m="$1" '$0==l {next} m=="open" && !d && /^-A INPUT .*-j (REJECT|DROP)/ {print l; d=1} {print}' "$f" > "$tmp" && cat "$tmp" > "$f"
-    rm -f "$tmp"
+    return 0
 }
 
 wn_public_ip() {
@@ -1668,37 +1758,38 @@ wn_desec() {
 
 # Создаёт в deSEC записи A для имён $@ (IP в WN_IP). Имя ведёт на другой сервер: спрашивает. Свои имена кладёт в WN_NAMES
 wn_desec_records() {
-    local n cur a body="[]" all
+    local n sub cur a body="[]" all
     WN_NAMES=()
-    if ! wn_desec GET "${WN_DOMAIN}/rrsets/"; then
+    if ! wn_desec GET "${WN_ZONE}/rrsets/"; then
         case "${WN_CODE}" in
             401|403) LOGE "deSEC не принял токен." ;;
-            404) LOGE "В этом аккаунте deSEC нет домена ${WN_DOMAIN}. Нужен корневой домен, например domain.dedyn.io." ;;
+            404) LOGE "В этом аккаунте deSEC нет домена ${WN_ZONE}. Нужен корневой домен, например domain.dedyn.io." ;;
             *) LOGE "deSEC не ответил (код ${WN_CODE}). Попробуйте позже." ;;
         esac
         return 1
     fi
     all="${WN_BODY}"
     for n in "$@"; do
-        if jq -e --arg n "$n" 'any(.[]; .subname==$n and .type=="CNAME")' <<< "$all" >/dev/null; then
+        sub=$(wn_sub "$n")
+        if jq -e --arg n "$sub" 'any(.[]; .subname==$n and .type=="CNAME")' <<< "$all" >/dev/null; then
             LOGE "${n}.${WN_DOMAIN}: в deSEC уже есть запись CNAME, пропускаю. Удалите её в панели deSEC и повторите."
             continue
         fi
-        cur=$(jq -r --arg n "$n" '[.[] | select(.subname==$n and (.type=="A" or .type=="AAAA")) | .records[]] | join(", ")' <<< "$all")
+        cur=$(jq -r --arg n "$sub" '[.[] | select(.subname==$n and (.type=="A" or .type=="AAAA")) | .records[]] | join(", ")' <<< "$all")
         if [[ "$cur" == "${WN_IP}" ]]; then WN_NAMES+=("$n"); continue; fi
         if [[ -n "$cur" ]]; then
             echo -e "${yellow}⚠️ ${n}.${WN_DOMAIN} сейчас ведёт на другой сервер: ${cur}${plain}"
             read -p "   Перенести это имя на этот сервер (${WN_IP})? [y/N, Enter = N (нет, оставить)]: " a
             [[ "$a" =~ ^[YyДд]$ ]] || { LOGD "${n}: оставлено на другом сервере."; continue; }
         fi
-        body=$(jq -c --arg n "$n" --arg ip "${WN_IP}" '. + [{subname:$n,type:"A",ttl:3600,records:[$ip]}]' <<< "$body")
+        body=$(jq -c --arg n "$sub" --arg ip "${WN_IP}" '. + [{subname:$n,type:"A",ttl:3600,records:[$ip]}]' <<< "$body")
         # Прежний адрес IPv6 увёл бы часть посетителей на другой сервер
-        jq -e --arg n "$n" 'any(.[]; .subname==$n and .type=="AAAA")' <<< "$all" >/dev/null \
-            && body=$(jq -c --arg n "$n" '. + [{subname:$n,type:"AAAA",ttl:3600,records:[]}]' <<< "$body")
+        jq -e --arg n "$sub" 'any(.[]; .subname==$n and .type=="AAAA")' <<< "$all" >/dev/null \
+            && body=$(jq -c --arg n "$sub" '. + [{subname:$n,type:"AAAA",ttl:3600,records:[]}]' <<< "$body")
         WN_NAMES+=("$n")
     done
     [[ "$body" == "[]" ]] && return 0
-    if ! wn_desec PUT "${WN_DOMAIN}/rrsets/" "$body"; then
+    if ! wn_desec PUT "${WN_ZONE}/rrsets/" "$body"; then
         LOGE "deSEC не создал записи (код ${WN_CODE}): ${WN_BODY:0:300}"
         return 1
     fi
@@ -1723,38 +1814,22 @@ wn_find_cert() {
 # Домен, для которого создан основной hook-скрипт (пункты 1 и 2)
 wn_hook_domain() { sed -n 's/^DOMAIN="\(.*\)"$/\1/p' "${HOOK_SCRIPT_PATH}" 2>/dev/null | head -n 1; }
 
+# Сертификат на поддомены, если выпущенный им не подходит: у DuckDNS это всегда отдельный *.домен (там одна проверочная запись,
+# а домен вместе с * требует двух). Ключи провайдера acme.sh уже сохранил
 wn_issue_cert() {
-    local args=(-d "${WN_DOMAIN}" -d "*.${WN_DOMAIN}") sleep_s=60 hook="${WN_SCRIPT} renew" plugin plugin_in
+    local args=(-d "${WN_DOMAIN}" -d "*.${WN_DOMAIN}") sleep_s=60 plugin hook="${WN_SCRIPT} renew"
     case "${WN_PROVIDER}" in
-        1) plugin="dns_cf"
-           read -r -p "Введите Cloudflare Global API Key: " CF_Key
-           read -r -p "Введите ваш email, привязанный к Cloudflare: " CF_Email
-           export CF_Key CF_Email ;;
-        2) plugin="dns_duckdns"
-           # Только *.домен: DuckDNS хранит одну проверочную запись, а имена и сам домен вместе требуют двух
-           args=(-d "*.${WN_DOMAIN}")
-           DuckDNS_Token=$(wn_saved DuckDNS_Token)
-           read -r -p "Введите ваш DuckDNS Token${DuckDNS_Token:+ (Enter = взять сохранённый)}: " plugin_in
-           DuckDNS_Token="${plugin_in:-$DuckDNS_Token}"; export DuckDNS_Token ;;
-        3) plugin="dns_desec"; sleep_s=240; export DEDYN_TOKEN="${WN_TOKEN}" ;;
-        4) plugin="dns_dynu"
-           read -r -p "Введите ваш Dynu Client ID (OAuth2): " Dynu_ClientId
-           read -r -p "Введите ваш Dynu Secret (OAuth2): " Dynu_Secret
-           export Dynu_ClientId Dynu_Secret ;;
+        1) plugin=dns_cf ;;
+        2) plugin=dns_duckdns; args=(-d "*.${WN_DOMAIN}") ;;
+        3) plugin=dns_desec; sleep_s=240 ;;
+        4) plugin=dns_dynu ;;
     esac
-    [[ -f ~/.acme.sh/acme.sh ]] || install_acme || return 1
     [[ "${WN_PROVIDER}" != 2 && "$(wn_hook_domain)" == "${WN_DOMAIN}" ]] && hook="${HOOK_SCRIPT_PATH}"
-    LOGI "Выпускаю сертификат на все имена *.${WN_DOMAIN}. Это займёт несколько минут, не закрывайте окно..."
-    LOGD "Не выпускайте сертификат этого же домена на другом сервере одновременно: проверки помешают друг другу."
-    ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null
+    LOGI "Выпускаю сертификат на имена *.${WN_DOMAIN}. Это займёт несколько минут, не закрывайте окно..."
     ~/.acme.sh/acme.sh --issue --dns "$plugin" "${args[@]}" --ecc --dnssleep "$sleep_s" --renew-hook "$hook" --log
-    if ! wn_find_cert; then
-        LOGE "Сертификат для *.${WN_DOMAIN} не выпущен. Причина выше и в журнале /root/.acme.sh/acme.sh.log"
-        return 1
-    fi
-    [[ "$hook" == "${HOOK_SCRIPT_PATH}" ]] || touch "${WN_DIR}/own_cert"
-    ~/.acme.sh/acme.sh --upgrade --auto-upgrade >/dev/null 2>&1
-    LOGI "Сертификат выпущен, продлевается сам."
+    wn_find_cert && return 0
+    LOGE "Сертификат для *.${WN_DOMAIN} не выпущен. Причина выше и в журнале /root/.acme.sh/acme.sh.log"
+    return 1
 }
 
 wn_install_nginx() {
@@ -1871,66 +1946,145 @@ wn_nextcloud_name() {
     fi
 }
 
-# Список адресов с проверкой изнутри сервера: ответ программы и сертификат
+# Список адресов с проверкой изнутри сервера: ответ программы и сертификат. Не ответившие программы кладёт в WN_FAIL
 wn_show() {
     local domain name title up path bad code url
     domain=$(wn_get DOMAIN)
     echo ""
     echo " Красивые адреса этого сервера:"
+    WN_FAIL=()
     while IFS='|' read -r name title up path bad; do
         [[ -n "$name" ]] && grep -qxF "$name" "${WN_DIR}/names" 2>/dev/null || continue
+        WN_FAIL+=("$title")
         url="https://${name}.${domain}/${path}"
         if [[ -n "$bad" ]]; then echo -e " ❌ ${red}${title}: закрыт, ${bad}${plain}"; continue; fi
         code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 --resolve "${name}.${domain}:443:127.0.0.1" "$url" 2>/dev/null)
         case "$code" in
             ""|000) echo -e " ❌ ${red}${title}: ${url} (nginx не ответил или сертификат не подходит)${plain}" ;;
             502|503|504) echo -e " ❌ ${red}${title}: ${url} (программа остановлена)${plain}" ;;
-            *) echo -e " ✅ ${title}: ${green}${url}${plain}" ;;
+            *) echo -e " ✅ ${title}: ${green}${url}${plain}"; unset 'WN_FAIL[-1]' ;;
         esac
     done < <("${WN_SCRIPT}" apps)
 }
 
-# Включить или обновить. $1 = update: домен прежний, вопросов о нём нет
-wn_enable() {
-    local names=() name title up path bad i missing=() saved
-    WN_DOMAIN=""; WN_PROVIDER=""; WN_TOKEN=""
+# Можно ли включить адреса: программы (WN_APPS) и порт 443 (WN_HOLDER). Ничего не меняет, при отказе печатает причину
+wn_preflight() {
+    local name title up path bad had=0
+    WN_APPS=()
     if ! command -v jq >/dev/null 2>&1; then apt-get update >/dev/null 2>&1; apt-get install -y jq >/dev/null 2>&1; fi
-    command -v jq >/dev/null 2>&1 || { LOGE "Не удалось установить jq."; return 1; }
-    wn_check_443
-    case "${WN_HOLDER}" in
-        ""|adguard|nextcloud) ;;
-        *) LOGE "Порт 443 занят: ${WN_HOLDER}. Ничего не изменено."
-           echo "   Перенесите эту программу на другой порт (например, VPN в 3X-UI на 8443) и повторите пункт 6."
-           return 1 ;;
-    esac
+    command -v jq >/dev/null 2>&1 || { LOGE "Красивые адреса: не удалось установить jq."; return 1; }
+    [[ -d "${WN_DIR}" ]] && had=1
     wn_write_script
     while IFS='|' read -r name title up path bad; do
         [[ -n "$name" ]] || continue
-        if [[ -n "$bad" ]]; then LOGD "${title}: пропускаю, ${bad}."; else names+=("$name"); fi
+        if [[ -n "$bad" ]]; then LOGD "${title}: красивый адрес не даю, ${bad}."; else WN_APPS+=("$name"); fi
     done < <("${WN_SCRIPT}" apps)
-    if (( ${#names[@]} == 0 )); then LOGE "Подходящих программ на сервере не найдено."; wn_on || rm -rf "${WN_DIR}" "$(dirname "${WN_SCRIPT}")"; return 1; fi
+    wn_check_443
+    case "${WN_HOLDER}" in
+        ""|adguard|nextcloud) (( ${#WN_APPS[@]} )) && return 0
+            LOGD "Красивые адреса: подходящих программ на сервере пока нет. Установите программу и запустите пункт 2." ;;
+        *) LOGE "Красивые адреса: порт 443 занят (${WN_HOLDER})."
+           echo "   Перенесите эту программу на другой порт (например, VPN в 3X-UI на 8443) и запустите пункт 2." ;;
+    esac
+    (( had )) || rm -rf "${WN_DIR}" "$(dirname "${WN_SCRIPT}")"
+    return 1
+}
 
-    if [[ "$1" == update ]]; then
-        WN_DOMAIN=$(wn_get DOMAIN); WN_PROVIDER=$(wn_get PROVIDER)
+# Пункт 2: включить адреса на домене $1 или обновить уже включённые
+wn_sync() {
+    local plugin
+    echo ""
+    wn_preflight || return 1
+    if wn_on; then
+        WN_DOMAIN=$(wn_get DOMAIN); WN_PROVIDER=$(wn_get PROVIDER); WN_ZONE=$(wn_get ZONE)
     else
-        echo ""
-        echo "Программы на этом сервере получат адреса без портов: $(printf '%s.домен  ' "${names[@]}")"
-        echo "Прежние адреса с портами продолжат работать. Домен может быть общим для двух серверов или своим у каждого."
-        echo ""
-        echo "Где ваш домен?"
-        echo "1) Cloudflare"; echo "2) DuckDNS"; echo "3) deSEC (записи скрипт создаст сам)"; echo "4) Dynu"
-        read -p "Ваш выбор (1, 2, 3 или 4): " WN_PROVIDER
-        [[ "${WN_PROVIDER}" =~ ^[1-4]$ ]] || { LOGE "Неверный выбор. Ничего не изменено."; return 1; }
-        read -p "Введите корневой домен (например, domain.dedyn.io или vps.duckdns.org): " WN_DOMAIN
-        WN_DOMAIN=$(tr 'A-Z' 'a-z' <<< "${WN_DOMAIN}" | tr -d '[:space:]')
-        [[ "${WN_DOMAIN}" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { LOGE "Это не похоже на домен. Ничего не изменено."; return 1; }
-        [[ "${WN_PROVIDER}" == 2 && ! "${WN_DOMAIN}" =~ ^[a-z0-9-]+\.duckdns\.org$ ]] && { LOGE "Нужен домен вида имя.duckdns.org."; return 1; }
+        WN_DOMAIN="$1"; WN_ZONE="$1"
+        plugin=$(sed -n "s/^Le_Webroot='\([a-z_]*\).*/\1/p" "$HOME/.acme.sh/$1_ecc/$1.conf" "$HOME/.acme.sh/$1/$1.conf" 2>/dev/null | head -n 1)
+        case "$plugin" in
+            dns_cf) WN_PROVIDER=1 ;; dns_duckdns) WN_PROVIDER=2 ;; dns_desec) WN_PROVIDER=3 ;; dns_dynu) WN_PROVIDER=4 ;;
+            *) LOGD "Чтобы включить адреса без портов, запустите пункт 1 с этим же доменом."; return 1 ;;
+        esac
+        # Сертификат поддомена проверяется через корневой домен, записи тоже создаются в нём
+        plugin=$(sed -n "s/^Le_ChallengeAlias='\([^',]*\).*/\1/p" "$HOME/.acme.sh/$1_ecc/$1.conf" 2>/dev/null | head -n 1)
+        [[ -n "$plugin" && "$1" == *".$plugin" ]] && WN_ZONE="$plugin"
+        echo "Программы могут открываться без портов: $(printf "%s.$1  " "${WN_APPS[@]}")"
+        echo "Прежние адреса продолжат работать."
+        wn_yes "Включить?" || { echo "Адреса с портами оставлены."; return 1; }
     fi
-    if [[ "${WN_PROVIDER}" == 3 ]]; then
-        saved=$(wn_saved DEDYN_TOKEN)
-        if [[ "$1" == update && -n "$saved" ]]; then WN_TOKEN="$saved"
-        else read -r -p "Введите ваш deSEC Token${saved:+ (Enter = взять сохранённый)}: " WN_TOKEN; WN_TOKEN="${WN_TOKEN:-$saved}"; fi
+    WN_ZONE="${WN_ZONE:-$WN_DOMAIN}"; WN_TOKEN=$(wn_saved DEDYN_TOKEN)
+    if [[ "${WN_PROVIDER}" == 3 && -z "${WN_TOKEN}" ]]; then read -r -p "Введите ваш deSEC Token: " WN_TOKEN; fi
+    wn_enable || return 1
+    wn_offer_old
+}
+
+# Домены, чьи сертификаты остались на сервере, кроме того, на котором включены адреса
+wn_old_domains() {
+    local d n cur; cur=$(wn_get DOMAIN)
+    [[ -n "$cur" ]] || return 0
+    { ls "${CERT_BASE_DIR}" 2>/dev/null
+      for d in "$HOME"/.acme.sh/*/; do n=$(basename "$d"); n="${n%_ecc}"; [[ -f "${d}${n}.conf" ]] && echo "${n#\*.}"; done
+    } | sort -u | grep -vxF "$cur"
+}
+
+# Удаление старого домена: предлагается, только когда все новые адреса отвечают и ведут на этот сервер
+wn_offer_old() {
+    local cur ip old olds n a done=0 ports missing=()
+    olds=$(wn_old_domains); [[ -n "$olds" ]] || return 0
+    cur=$(wn_get DOMAIN); ip=$(wn_get IP)
+    echo ""
+    if (( ${#WN_FAIL[@]} )); then
+        LOGD "Старый домен (${olds//$'\n'/, }) оставлен: по новым адресам не отвечают ${WN_FAIL[*]}. Исправьте это и запустите пункт 2, он предложит удаление снова."
+        return 0
     fi
+    while read -r n; do
+        getent ahostsv4 "${n}.${cur}" | awk '{print $1}' | grep -qxF "$ip" || missing+=("$n")
+    done < "${WN_DIR}/names"
+    if (( ${#missing[@]} )); then
+        LOGD "Старый домен (${olds//$'\n'/, }) оставлен: новые имена ещё не ведут на этот сервер (${missing[*]}). Проверьте адреса в браузере и запустите пункт 2 через 10-15 минут, он предложит удаление снова."
+        return 0
+    fi
+    while read -r -u 9 old; do
+        echo -e "${yellow}Старый домен ${old} ещё на сервере.${plain} Откройте новые адреса с телефона: они должны работать."
+        echo "   При удалении ${cur} останется, а порты программ для интернета закроются: вход только по адресам без портов."
+        [[ -s "${WN_DIR}/root" ]] && echo "   Если на устройствах DNS (DoH, DoT) указан ${old}, сначала поменяйте его."
+        read -p "Удалить ${old}, а ${cur} оставить? [y/N, Enter = N (нет)]: " a
+        if [[ ! "$a" =~ ^[YyДд]$ ]]; then echo "Оставлен, работают оба. Удалить позже: пункт 2."; continue; fi
+        if (( ! done )); then
+            if [[ "$(wn_hook_domain)" != "$cur" ]]; then
+                LOGI "Ставлю в программы сертификат ${cur}..."
+                create_renew_hook "$cur"
+                "${HOOK_SCRIPT_PATH}" "$cur"
+            fi
+            wn_show
+            if [[ ! -s "${CERT_BASE_DIR}/${cur}/fullchain.pem" ]] || (( ${#WN_FAIL[@]} )); then
+                LOGE "После замены сертификата не всё отвечает, ${old} не удаляю. Повторить: пункт 2."
+                return 1
+            fi
+            acme_set_hook "$HOME/.acme.sh/${cur}_ecc" "${HOOK_SCRIPT_PATH}"
+            ports=$("${WN_SCRIPT}" ports close)
+            done=1
+        fi
+        for n in "$old" "*.${old}"; do
+            [[ -d "$HOME/.acme.sh/${n}_ecc" ]] && ~/.acme.sh/acme.sh --remove -d "$n" --ecc >/dev/null 2>&1
+            [[ -d "$HOME/.acme.sh/${n}" ]] && ~/.acme.sh/acme.sh --remove -d "$n" >/dev/null 2>&1
+            rm -rf "$HOME/.acme.sh/${n}_ecc" "$HOME/.acme.sh/${n}"
+        done
+        rm -rf "${CERT_BASE_DIR:?}/${old}"
+        LOGI "${old} удалён с сервера: сертификат и его продление."
+        echo "   Само имя удалите на сайте, где его создавали$([[ "$old" == *.duckdns.org ]] && echo ' (duckdns.org)'), если оно нигде больше не нужно."
+    done 9<<< "$olds"
+    if (( done )); then
+        if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then echo "   Порты закрыты в фаерволе сервера:${ports}. Закройте их и в Security List Oracle."
+        else echo -e "${yellow}⚠️ Фаервол UFW выключен, закройте порты в Security List Oracle:${ports}${plain}"; fi
+        echo "   Запасной вход, если адреса без портов сломаются (порты должны быть открыты и в Security List):"
+        echo "   sudo ${WN_SCRIPT} ports open    → https://имя.${cur}:порт"
+        echo "   sudo ${WN_SCRIPT} ports close   закрыть снова"
+    fi
+}
+
+# Включить или обновить. Нужны WN_DOMAIN, WN_ZONE, WN_PROVIDER, WN_TOKEN и результат wn_preflight
+wn_enable() {
+    local names=("${WN_APPS[@]}") name title i missing=()
     if [[ -n "${WN_HOLDER}" ]]; then
         [[ "${WN_HOLDER}" == adguard ]] && title="AdGuard Home" || title="Nextcloud"
         echo ""
@@ -1949,7 +2103,7 @@ wn_enable() {
     fi
     wn_find_cert || wn_issue_cert || return 1
 
-    printf 'DOMAIN=%s\nPROVIDER=%s\nIP=%s\nMAIN=%s\nSRC=%s\n' "${WN_DOMAIN}" "${WN_PROVIDER}" "${WN_IP}" "${WN_MAIN}" "${WN_SRC}" > "${WN_DIR}/config"
+    printf 'DOMAIN=%s\nZONE=%s\nPROVIDER=%s\nIP=%s\nMAIN=%s\nSRC=%s\n' "${WN_DOMAIN}" "${WN_ZONE}" "${WN_PROVIDER}" "${WN_IP}" "${WN_MAIN}" "${WN_SRC}" > "${WN_DIR}/config"
     printf '%s\n' "${names[@]}" > "${WN_DIR}/names"
     # Основной hook-скрипт тоже должен обновлять nginx (в прежних версиях этого шага нет)
     [[ -n "$(wn_hook_domain)" ]] && create_renew_hook "$(wn_hook_domain)" >/dev/null
@@ -1975,6 +2129,8 @@ wn_enable() {
     wn_firewall open 443
     [[ -f "${WN_DIR}/http80" ]] && wn_firewall open 80
 
+    [[ -f "${WN_DIR}/closed" ]] && "${WN_SCRIPT}" ports close >/dev/null      # новая программа могла открыть свой порт
+
     LOGI "Красивые адреса включены."
     wn_show
     echo ""
@@ -1994,15 +2150,16 @@ wn_enable() {
     echo "   Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules:"
     echo "   Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range 443"
     grep -q '^monitor-' "${WN_DIR}/names" && echo "   Отпечатки в веб-сервере привязаны к адресу: на новом войдите по паролю и добавьте устройство заново."
-    echo "   Установили новую программу, сменили порт или IP: пункт 6 → 1."
+    echo "   Установили новую программу, сменили порт или IP: пункт 2."
     return 0
 }
 
 # $1 = quiet: откат неудачного включения (записи в deSEC не трогаем)
 wn_disable() {
-    local p n body="[]"
+    local p n sub body="[]"
     [[ -d "${WN_DIR}" || -f "${WN_UNIT}" ]] || return 0
-    WN_DOMAIN=$(wn_get DOMAIN)
+    WN_DOMAIN=$(wn_get DOMAIN); WN_ZONE=$(wn_get ZONE)
+    [[ "$1" != quiet && -f "${WN_DIR}/closed" ]] && "${WN_SCRIPT}" ports open
     systemctl disable --now web-names >/dev/null 2>&1
     rm -f "${WN_UNIT}"; systemctl daemon-reload >/dev/null 2>&1
     wn_return_holder
@@ -2011,38 +2168,18 @@ wn_disable() {
     for p in $(sort -u "${WN_DIR}/ufw_ports" "${WN_DIR}/ipt_ports" 2>/dev/null); do wn_firewall close "$p"; done
 
     WN_TOKEN=$(wn_saved DEDYN_TOKEN)
-    if [[ "$1" != quiet && "$(wn_get PROVIDER)" == 3 && -n "${WN_TOKEN}" ]] && wn_desec GET "${WN_DOMAIN}/rrsets/"; then
+    if [[ "$1" != quiet && "$(wn_get PROVIDER)" == 3 && -n "${WN_TOKEN}" ]] && wn_desec GET "${WN_ZONE:-$WN_DOMAIN}/rrsets/"; then
         # Только имена этого сервера и только пока они ведут на него
         while read -r n; do
-            jq -e --arg n "$n" --arg ip "$(wn_get IP)" 'any(.[]; .subname==$n and .type=="A" and .records==[$ip])' <<< "${WN_BODY}" >/dev/null \
-                && body=$(jq -c --arg n "$n" '. + [{subname:$n,type:"A",ttl:3600,records:[]}]' <<< "$body")
+            sub=$(wn_sub "$n")
+            jq -e --arg n "$sub" --arg ip "$(wn_get IP)" 'any(.[]; .subname==$n and .type=="A" and .records==[$ip])' <<< "${WN_BODY}" >/dev/null \
+                && body=$(jq -c --arg n "$sub" '. + [{subname:$n,type:"A",ttl:3600,records:[]}]' <<< "$body")
         done < "${WN_DIR}/names"
-        [[ "$body" == "[]" ]] || { wn_desec PUT "${WN_DOMAIN}/rrsets/" "$body" && LOGI "Записи этого сервера в deSEC удалены."; }
-    fi
-    # Сертификат, выпущенный только для красивых адресов, больше не продлеваем
-    if [[ "$1" != quiet && -f "${WN_DIR}/own_cert" && "$(wn_hook_domain)" != "$(wn_get MAIN)" ]]; then
-        ~/.acme.sh/acme.sh --remove -d "$(wn_get MAIN)" --ecc >/dev/null 2>&1
-        p=$(wn_get SRC); [[ "$p" == "$HOME/.acme.sh/"?* ]] && rm -rf "$p"
+        [[ "$body" == "[]" ]] || { wn_desec PUT "${WN_ZONE:-$WN_DOMAIN}/rrsets/" "$body" && LOGI "Записи этого сервера в deSEC удалены."; }
     fi
     if [[ -f "${WN_DIR}/pkg_nginx_added" ]] && { [[ "$1" != quiet ]] || [[ -z "$(nginx_other_users web-names)" ]]; }; then purge_nginx_checked web-names; fi
     rm -rf "${WN_DIR}" "$(dirname "${WN_SCRIPT}")"
     [[ "$1" == quiet ]] || LOGI "Красивые адреса выключены, программы открываются по прежним адресам с портами."
-}
-
-wn_menu() {
-    local c
-    if ! wn_on; then wn_enable; return; fi
-    wn_show
-    echo ""
-    echo "1. Обновить (новая программа, другой порт или IP сервера)"
-    echo "2. Выключить красивые адреса"
-    echo "0. Назад"
-    read -p "Выберите [0-2]: " c
-    case "$c" in
-        1) wn_enable update ;;
-        2) read -p "Выключить? Адреса без портов перестанут открываться [y/N, Enter = N (нет)]: " c
-           if [[ "$c" =~ ^[YyДд]$ ]]; then wn_disable; else echo "Отменено."; fi ;;
-    esac
 }
 
 # --- ГЛАВНОЕ МЕНЮ ---
@@ -2053,25 +2190,26 @@ while true; do
     echo " Сертификаты на этом сервере:"
     print_cert_status " "
     print_apps_summary
-    if wn_on; then echo -e " Красивые адреса: ${green}включены${plain}, имя.$(wn_get DOMAIN) (список: пункт 6)"; else echo " Красивые адреса без портов: выключены (пункт 6)"; fi
+    if wn_on; then
+        echo -e " Адреса без портов: ${green}имя.$(wn_get DOMAIN)${plain}, сертификат до $(date -d "$(openssl x509 -enddate -noout -in "${WN_DIR}/fullchain.pem" 2>/dev/null | cut -d= -f2)" +%F 2>/dev/null) (список: пункт 5)"
+        old_list=$(wn_old_domains); [[ -n "$old_list" ]] && echo -e " Старый домен: ${yellow}${old_list//$'\n'/, }${plain} (удалить: пункт 2)"
+    else echo " Адреса без портов (torr.домен вместо домен:8091): выключены (включить: пункт 1 или 2)"; fi
     echo -e "${yellow}================================================================${plain}"
-    echo "1. Установить/Перевыпустить сертификат"
-    echo "2. Синхронизировать сертификаты с приложениями (после установки нового ПО)"
+    echo "1. Домен и сертификат: установить или переехать на новый домен"
+    echo "2. Синхронизировать (новая программа, другой порт или IP, удаление старого домена)"
     echo "3. Показать путь к файлам сертификата"
-    echo "4. Полностью удалить acme.sh, сертификаты и все настройки"
-    echo "5. Статус программ и HTTPS (где установлен сертификат)"
-    echo "6. Красивые адреса без портов (torr.домен вместо домен:8091)"
+    echo "4. Полностью удалить acme.sh, сертификаты, адреса и все настройки"
+    echo "5. Статус программ, HTTPS и список адресов"
     echo "0. Выйти"
     echo -e "${yellow}================================================================${plain}"
-    read -p "Введите номер действия (0-6): " choice || exit 0
+    read -p "Введите номер действия (0-5): " choice || exit 0
     case "$choice" in
         1) ssl_cert_issue_and_deploy ;;
         2) sync_certificates ;;
         3) show_cert_path ;;
         4) remove_acme ;;
         5) show_apps_status ;;
-        6) wn_menu ;;
         0) echo "Выход..."; exit 0 ;;
-        *) echo -e "${red}⚠️ Неверный ввод! Пожалуйста, выберите от 0 до 6.${plain}" ;;
+        *) echo -e "${red}⚠️ Неверный ввод! Пожалуйста, выберите от 0 до 5.${plain}" ;;
     esac
 done

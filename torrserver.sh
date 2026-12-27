@@ -1154,6 +1154,9 @@ http_port_close() {
     [[ "$(http_port_state)" == "closed" ]]
 }
 
+# Адрес без порта, если его включил ssl.sh (служба web-names), иначе пусто
+pretty_url() { grep -qxs "$1" /etc/web-names/names && echo "https://$1.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"; }
+
 # Сообщение в конце установки
 print_port_note() {
     if [[ "$(http_port_state)" == "closed" ]]; then
@@ -1185,7 +1188,8 @@ toggle_http_port() {
             fi
             if http_port_close; then
                 echo -e "${GREEN}🔒 Порт ${WEB_PORT} закрыт для интернета.${NC}"
-                [[ -n "$SSL_PORT" ]] && echo "   В приложениях (Lampa и другие) адрес TorrServer должен быть с https:// и портом ${SSL_PORT}."
+                if [[ -n "$(pretty_url torr)" ]]; then echo "   Адрес TorrServer для приложений (Lampa и другие): $(pretty_url torr)"
+                elif [[ -n "$SSL_PORT" ]]; then echo "   В приложениях (Lampa и другие) адрес TorrServer должен быть с https:// и портом ${SSL_PORT}."; fi
             else
                 echo -e "${RED}❌ Порт ${WEB_PORT} закрыть не удалось. Посмотрите правила: sudo ufw status${NC}"
             fi
@@ -1826,7 +1830,7 @@ print_home() {
         https="-"
     elif [[ -n "$SSL_PORT" ]]; then
         dom=$(cat "${CERT_DIR}/domain" 2>/dev/null)
-        https="${GREEN}включён${NC} (https://${dom:-домен}:${SSL_PORT})"
+        https=$(pretty_url torr); https="${GREEN}включён${NC} (${https:-https://${dom:-домен}:${SSL_PORT}})"
     else
         https="${YELLOW}выключен${NC} (включить: пункт 3 → 5)"
     fi

@@ -113,6 +113,8 @@ TLS_UNIT="/etc/systemd/system/jackett-tls.service"
 https_active() { [[ -f "${TLS_DIR}/domain" && -f "$TLS_UNIT" ]]; }
 https_url() {
     local tp
+    # Адрес без порта, если его включил ssl.sh (служба web-names)
+    if grep -qxs jackett /etc/web-names/names; then echo "https://jackett.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"; return; fi
     tp=$(awk '$1=="listen"{print $2; exit}' "${TLS_DIR}/nginx.conf" 2>/dev/null)
     [[ -n "$tp" ]] || tp=$(awk '$1=="accept"{print $3; exit}' "${TLS_DIR}/stunnel.conf" 2>/dev/null)   # прежняя версия, до nginx
     echo "https://$(cat "${TLS_DIR}/domain" 2>/dev/null):${tp:-9118}"
@@ -1275,7 +1277,7 @@ nginx_other_users() {
         echo "  • Lampa (сайт /etc/nginx/sites-enabled/lampa)"; found=1
     fi
     if [[ -f /etc/systemd/system/web-names.service ]]; then
-        echo "  • красивые адреса программ (служба web-names, ssl.sh, пункт 6)"; found=1
+        echo "  • красивые адреса программ (служба web-names, ssl.sh)"; found=1
     fi
     for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
         [[ -e "$f" ]] || continue
