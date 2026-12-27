@@ -2017,19 +2017,99 @@ wn_sync() {
     wn_offer_old
 }
 
-# Домены, чьи сертификаты остались на сервере, кроме того, на котором включены адреса
-wn_old_domains() {
-    local d n cur; cur=$(wn_get DOMAIN)
-    [[ -n "$cur" ]] || return 0
-    { ls "${CERT_BASE_DIR}" 2>/dev/null
+# Все домены, чьи сертификаты есть на сервере
+all_domains() {
+    local d n
+    { wn_get DOMAIN
+      ls "${CERT_BASE_DIR}" 2>/dev/null
       for d in "$HOME"/.acme.sh/*/; do n=$(basename "$d"); n="${n%_ecc}"; [[ -f "${d}${n}.conf" ]] && echo "${n#\*.}"; done
-    } | sort -u | grep -vxF "$cur"
+    } | sort -u | grep .
 }
 
-# Удаление старого домена: предлагается, только когда все новые адреса отвечают и ведут на этот сервер
+# То же, кроме домена, на котором включены адреса без портов
+wn_old_domains() {
+    local cur; cur=$(wn_get DOMAIN)
+    [[ -n "$cur" ]] || return 0
+    all_domains | grep -vxF "$cur"
+}
+
+# Удаляет сертификат домена $1 и его продление
+remove_domain_cert() {
+    local n
+    for n in "$1" "*.$1"; do
+        [[ -d "$HOME/.acme.sh/${n}_ecc" ]] && ~/.acme.sh/acme.sh --remove -d "$n" --ecc >/dev/null 2>&1
+        [[ -d "$HOME/.acme.sh/${n}" ]] && ~/.acme.sh/acme.sh --remove -d "$n" >/dev/null 2>&1
+        rm -rf "$HOME/.acme.sh/${n}_ecc" "$HOME/.acme.sh/${n}"
+    done
+    rm -rf "${CERT_BASE_DIR:?}/$1"
+    LOGI "$1 удалён с сервера: сертификат и его продление."
+    echo "   Само имя удалите на сайте, где его создавали$([[ "$1" == *.duckdns.org ]] && echo ' (duckdns.org)'), если его не использует другой ваш сервер."
+}
+
+# Удалить только домен $1, программы остаются на другом
+remove_one_domain() {
+    local x="$1" keep d a
+    if wn_on && [[ "$x" != "$(wn_get DOMAIN)" ]]; then
+        wn_show
+        wn_offer_old "$x"
+        return
+    fi
+    # Куда перейдут программы: домен, на котором они уже стоят, иначе первый с действующим сертификатом
+    for d in $(wn_hook_domain) $(all_domains); do
+        [[ "$d" != "$x" ]] && openssl x509 -in "$HOME/.acme.sh/${d}_ecc/fullchain.cer" -noout -checkend 86400 >/dev/null 2>&1 && { keep="$d"; break; }
+    done
+    if [[ -z "$keep" ]]; then
+        LOGE "У других доменов нет действующего сертификата, программы остались бы без HTTPS. ${x} не удаляю."
+        echo "   Сначала добавьте новый домен (пункт 1) или удалите всё."
+        return 1
+    fi
+    echo -e "${yellow}Удаляю ${x}, программы останутся на ${keep}, по адресам с портами.${plain}"
+    wn_on && echo "   Адреса без портов (имя.${x}) выключатся. Включить их на ${keep}: пункт 2."
+    [[ -f "${WN_DIR}/closed" ]] && echo "   Порты программ снова откроются в фаерволе сервера. Проверьте, что они открыты и в Security List Oracle."
+    read -p "Удалить ${x}? [y/N, Enter = N (нет)]: " a
+    [[ "$a" =~ ^[YyДд]$ ]] || { echo "Отменено. Ничего не изменено."; return; }
+    wn_disable
+    if [[ "$(wn_hook_domain)" != "$keep" ]]; then
+        LOGI "Ставлю в программы сертификат ${keep}..."
+        create_renew_hook "$keep"
+        acme_set_hook "$HOME/.acme.sh/${keep}_ecc" "${HOOK_SCRIPT_PATH}"
+        "${HOOK_SCRIPT_PATH}" "$keep"
+        if [[ ! -s "${CERT_BASE_DIR}/${keep}/fullchain.pem" ]]; then
+            LOGE "Сертификат ${keep} не установился, ${x} не удаляю. Подробности: /root/acme_renew.log"
+            return 1
+        fi
+    fi
+    remove_domain_cert "$x"
+}
+
+# Пункт 4
+remove_menu() {
+    local list=() i c mark
+    mapfile -t list < <(all_domains)
+    echo ""
+    echo "Что удалить?"
+    if (( ${#list[@]} > 1 )); then
+        for i in "${!list[@]}"; do
+            mark=""
+            [[ "${list[i]}" == "$(wn_get DOMAIN)" ]] && mark=" (на нём адреса без портов)"
+            echo "$((i + 1)). Только домен ${list[i]}${mark}"
+        done
+        c=$(( ${#list[@]} + 1 ))
+    else c=1; fi
+    echo "${c}. Всё: acme.sh, сертификаты всех доменов, HTTPS в программах, адреса без портов"
+    echo "0. Назад"
+    read -p "Выберите [0-${c}]: " i
+    [[ "$i" =~ ^[0-9]{1,2}$ ]] && (( 10#$i >= 1 && 10#$i <= c )) || { echo "Ничего не удалено."; return; }
+    i=$((10#$i))
+    if (( i < c )); then remove_one_domain "${list[i-1]}"; return; fi
+    read -p "Удалить всё? Программы вернутся на http:// [y/N, Enter = N (нет)]: " i
+    if [[ "$i" =~ ^[YyДд]$ ]]; then remove_acme; else echo "Отменено. Ничего не изменено."; fi
+}
+
+# Удаление старого домена: $1 = домен, пусто = все старые. Предлагается, только когда все новые адреса отвечают и ведут на этот сервер
 wn_offer_old() {
     local cur ip old olds n a done=0 ports missing=()
-    olds=$(wn_old_domains); [[ -n "$olds" ]] || return 0
+    olds="${1:-$(wn_old_domains)}"; [[ -n "$olds" ]] || return 0
     cur=$(wn_get DOMAIN); ip=$(wn_get IP)
     echo ""
     if (( ${#WN_FAIL[@]} )); then
@@ -2048,7 +2128,7 @@ wn_offer_old() {
         echo "   При удалении ${cur} останется, а порты программ для интернета закроются: вход только по адресам без портов."
         [[ -s "${WN_DIR}/root" ]] && echo "   Если на устройствах DNS (DoH, DoT) указан ${old}, сначала поменяйте его."
         read -p "Удалить ${old}, а ${cur} оставить? [y/N, Enter = N (нет)]: " a
-        if [[ ! "$a" =~ ^[YyДд]$ ]]; then echo "Оставлен, работают оба. Удалить позже: пункт 2."; continue; fi
+        if [[ ! "$a" =~ ^[YyДд]$ ]]; then echo "Оставлен, работают оба. Удалить позже: пункт 2 или 4."; continue; fi
         if (( ! done )); then
             if [[ "$(wn_hook_domain)" != "$cur" ]]; then
                 LOGI "Ставлю в программы сертификат ${cur}..."
@@ -2064,14 +2144,7 @@ wn_offer_old() {
             ports=$("${WN_SCRIPT}" ports close)
             done=1
         fi
-        for n in "$old" "*.${old}"; do
-            [[ -d "$HOME/.acme.sh/${n}_ecc" ]] && ~/.acme.sh/acme.sh --remove -d "$n" --ecc >/dev/null 2>&1
-            [[ -d "$HOME/.acme.sh/${n}" ]] && ~/.acme.sh/acme.sh --remove -d "$n" >/dev/null 2>&1
-            rm -rf "$HOME/.acme.sh/${n}_ecc" "$HOME/.acme.sh/${n}"
-        done
-        rm -rf "${CERT_BASE_DIR:?}/${old}"
-        LOGI "${old} удалён с сервера: сертификат и его продление."
-        echo "   Само имя удалите на сайте, где его создавали$([[ "$old" == *.duckdns.org ]] && echo ' (duckdns.org)'), если оно нигде больше не нужно."
+        remove_domain_cert "$old"
     done 9<<< "$olds"
     if (( done )); then
         if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then echo "   Порты закрыты в фаерволе сервера:${ports}. Закройте их и в Security List Oracle."
@@ -2192,13 +2265,13 @@ while true; do
     print_apps_summary
     if wn_on; then
         echo -e " Адреса без портов: ${green}имя.$(wn_get DOMAIN)${plain}, сертификат до $(date -d "$(openssl x509 -enddate -noout -in "${WN_DIR}/fullchain.pem" 2>/dev/null | cut -d= -f2)" +%F 2>/dev/null) (список: пункт 5)"
-        old_list=$(wn_old_domains); [[ -n "$old_list" ]] && echo -e " Старый домен: ${yellow}${old_list//$'\n'/, }${plain} (удалить: пункт 2)"
+        old_list=$(wn_old_domains); [[ -n "$old_list" ]] && echo -e " Старый домен: ${yellow}${old_list//$'\n'/, }${plain} (удалить: пункт 2 или 4)"
     else echo " Адреса без портов (torr.домен вместо домен:8091): выключены (включить: пункт 1 или 2)"; fi
     echo -e "${yellow}================================================================${plain}"
     echo "1. Домен и сертификат: установить или переехать на новый домен"
     echo "2. Синхронизировать (новая программа, другой порт или IP, удаление старого домена)"
     echo "3. Показать путь к файлам сертификата"
-    echo "4. Полностью удалить acme.sh, сертификаты, адреса и все настройки"
+    echo "4. Удалить: один домен или всё"
     echo "5. Статус программ, HTTPS и список адресов"
     echo "0. Выйти"
     echo -e "${yellow}================================================================${plain}"
@@ -2207,7 +2280,7 @@ while true; do
         1) ssl_cert_issue_and_deploy ;;
         2) sync_certificates ;;
         3) show_cert_path ;;
-        4) remove_acme ;;
+        4) remove_menu ;;
         5) show_apps_status ;;
         0) echo "Выход..."; exit 0 ;;
         *) echo -e "${red}⚠️ Неверный ввод! Пожалуйста, выберите от 0 до 5.${plain}" ;;
