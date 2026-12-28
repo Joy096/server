@@ -4,7 +4,7 @@
 Ставится и настраивается скриптом monitoring.sh. Работает от отдельного пользователя без прав,
 ничего на сервере не меняет. Нужен только стандартный Python (подпись отпечатка проверяет openssl).
 """
-import base64, glob, gzip, hashlib, hmac, http.cookies, json, os, re, secrets, signal, socket, ssl, subprocess, sys, tempfile, threading, time
+import base64, glob, gzip, hashlib, hmac, http.client, http.cookies, json, os, re, secrets, signal, socket, ssl, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = os.environ.get("MONITORING_CONF", "/etc/monitoring")
@@ -107,6 +107,25 @@ class Monitor:
         self.prev = (time.monotonic(), cpu_times(), net_bytes())
         time.sleep(0.3)
         self.sample()
+
+    def naming(self):
+        """Имя сервера из консоли Oracle, как в адресе от ssl.sh. Переименовали: обновится за 10 минут. Не Oracle: остаётся имя системы."""
+        while True:
+            name = ""
+            try:
+                c = http.client.HTTPConnection("169.254.169.254", timeout=3)
+                try:
+                    c.request("GET", "/opc/v2/instance/displayName", headers={"Authorization": "Bearer Oracle"})
+                    r = c.getresponse()
+                    if r.status == 200:
+                        name = r.read(1000).decode("utf-8", "ignore").strip()[:60]
+                finally:
+                    c.close()
+            except (OSError, http.client.HTTPException):
+                pass
+            if name:
+                self.host = name
+            time.sleep(600 if name else 60)
 
     def sample(self):
         at, cpu, net = time.monotonic(), cpu_times(), net_bytes()
@@ -737,6 +756,7 @@ def main():
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     server = Server(conf)
     threading.Thread(target=server.monitor.run, daemon=True).start()
+    threading.Thread(target=server.monitor.naming, daemon=True).start()
     print(f"Веб-сервер: порт {port}, {('https и http' if conf['http'] else 'https') if domain else 'http'}", flush=True)
     server.serve_forever()
 
