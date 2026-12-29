@@ -13,7 +13,7 @@
 #
 #  Без меню:  --nightly             ночное обновление и копия (вызывает таймер)
 #             --web-https ДОМЕН|off HTTPS веб-версии (вызывает ssl.sh)
-#             --web-prep            свежий сертификат и список серверов (вызывает служба outline-web при запуске)
+#             --web-prep            свежий сертификат и адрес Outline (вызывает служба outline-web при запуске)
 # =====================================================================
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -54,7 +54,7 @@ AUTO=0; QUIET=()
 BASE_URL="${SERVER_BASE_URL:-https://raw.githubusercontent.com/Joy096/server/refs/heads/main}"
 RELEASES="${OUTLINE_WEB_RELEASES:-https://github.com/Joy096/server/releases/download}"
 WEB_DIR="/usr/local/lib/outline-web"     # программа и страница
-WEB_CONF="/etc/outline-web"              # порт, домен, логин, копия сертификата, список серверов
+WEB_CONF="/etc/outline-web"              # порт, домен, логин, копия сертификата, адрес управления Outline
 WEB_STATE="/var/lib/outline-web"         # отпечатки
 WEB_SVC="outline-web"
 WEB_UNIT="$UNIT_DIR/$WEB_SVC.service"
@@ -891,7 +891,7 @@ web_port_hint() {
     echo "   Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range $1"
 }
 
-# Перед каждым запуском службы: копия сертификата (папка /root странице недоступна) и список серверов Outline
+# Перед каждым запуском службы: копия сертификата (папка /root странице недоступна) и адрес управления Outline
 web_prep() {
     local domain src; domain=$(web_get DOMAIN); src="$CERTS/$(web_get CERT_DIR)"
     if [[ -z "$domain" ]]; then rm -f "$WEB_CONF/cert.pem" "$WEB_CONF/key.pem"
@@ -900,14 +900,7 @@ web_prep() {
         install -m 640 -g "$WEB_USER" "$src/private.key" "$WEB_CONF/key.pem"
     fi
     # Свой Outline спрашиваем через 127.0.0.1: так не нужен открытый порт управления
-    ( umask 077; api_json | sed -E 's#("apiUrl":"https://)[^:/"]+:#\1127.0.0.1:#' | python3 -I -c '
-import json, sys
-own = sys.stdin.read().strip()
-try:
-    extra = json.load(open(sys.argv[1]))
-except (OSError, ValueError):
-    extra = []
-json.dump(([json.loads(own)] if own else []) + extra, sys.stdout)' "$WEB_CONF/extra.json" > "$WEB_CONF/servers.new" ) || return 1
+    ( umask 077; echo "[$(api_json | sed -E 's#("apiUrl":"https://)[^:/"]+:#\1127.0.0.1:#')]" > "$WEB_CONF/servers.new" ) || return 1
     chown root:"$WEB_USER" "$WEB_CONF/servers.new" && chmod 640 "$WEB_CONF/servers.new" && mv "$WEB_CONF/servers.new" "$WEB_CONF/servers.json"
 }
 
@@ -1136,37 +1129,6 @@ web_change_port() {
     if grep -qxsF outline /etc/web-names/names; then /usr/local/lib/web-names/web-names.sh renew >/dev/null 2>&1; fi
 }
 
-# Другие серверы Outline (например Micro) на той же странице
-web_servers() {
-    local list line n
-    mapfile -t list < <(python3 -I -c 'import json,sys
-for s in json.load(open(sys.argv[1])): print(s["apiUrl"].split("/")[2])' "$WEB_CONF/extra.json" 2>/dev/null)
-    echo ""
-    echo "Outline с этого сервера виден на странице всегда."
-    if (( ${#list[@]} )); then
-        echo "Другие серверы:"
-        for n in "${!list[@]}"; do echo "  $((n + 1)). ${list[$n]}"; done
-        echo "Чтобы убрать сервер со страницы, введите его номер (сам сервер и ключи останутся)."
-    fi
-    echo "Чтобы добавить сервер, вставьте его строку {\"apiUrl\":...}: на том сервере outline_vpn.sh, пункт 4."
-    read -rp "Номер или строка [Enter = отмена]: " line || return 1
-    [[ -n "$line" ]] || { echo "Отменено."; return 0; }
-    if [[ "$line" =~ ^[0-9]+$ ]]; then
-        (( line >= 1 && line <= ${#list[@]} )) || { err "Нет такого номера."; return 1; }
-    else
-        line=$(python3 -I "$WEB_DIR/outline_web.py" --check <<< "$line") || return 1
-    fi
-    ( umask 077; python3 -I -c 'import json,sys
-f, x = sys.argv[1], sys.stdin.read().strip()
-try: d = json.load(open(f))
-except OSError: d = []
-if x.isdigit(): del d[int(x) - 1]
-else:
-    s = json.loads(x); d = [y for y in d if y["apiUrl"] != s["apiUrl"]] + [s]
-json.dump(d, open(f + ".new", "w"))' "$WEB_CONF/extra.json" <<< "$line" ) && mv "$WEB_CONF/extra.json.new" "$WEB_CONF/extra.json" || { err "Не удалось сохранить список."; return 1; }
-    web_restart && echo -e "${GREEN}✅ Готово. Обновите страницу в браузере.${NC}"
-}
-
 web_remove() {
     local port; port=$(web_get PORT)
     systemctl disable --now "$WEB_SVC" &>/dev/null
@@ -1191,29 +1153,27 @@ web_menu() {
         else http="закрыт (открыть, если HTTPS сломался)"; fi
         echo ""
         echo "Outline Manager $(web_version) в браузере: $(web_url)"
-        systemctl is-active --quiet "$WEB_SVC" || err "Страница остановлена: пункт 6 перезапустит."
+        systemctl is-active --quiet "$WEB_SVC" || err "Страница остановлена: пункт 5 перезапустит."
         echo "1. Сменить логин и пароль"
         echo "2. HTTPS и вход по отпечатку: $([[ -n "$(web_get DOMAIN)" ]] && echo "включён" || echo "выключен") (откроет ssl.sh)"
         echo "3. Вход по http://: $http"
-        echo "4. Другие серверы Outline на этой странице"
-        echo "5. Сменить порт"
-        echo "6. Обновить и перезапустить"
-        echo "7. Журнал (входы и ошибки)"
-        echo "8. Удалить веб-версию"
-        read -rp "Пункт [0-8, Enter = назад]: " c || return 0
+        echo "4. Сменить порт"
+        echo "5. Обновить и перезапустить"
+        echo "6. Журнал (входы и ошибки)"
+        echo "7. Удалить веб-версию"
+        read -rp "Пункт [0-7, Enter = назад]: " c || return 0
         case "$c" in
             1) echo "Все устройства выйдут, отпечатки удалятся: их нужно будет добавить заново."
                web_login && web_restart && echo -e "${GREEN}✅ Логин и пароль сохранены.${NC}" ;;
             2) web_run_ssl ;;
             3) web_toggle_http ;;
-            4) web_servers ;;
-            5) web_change_port ;;
-            6) web_write_unit; web_update; web_restart && echo -e "${GREEN}✅ Работает: $(web_url)${NC}" ;;
-            7) journalctl -u "$WEB_SVC" -n 40 --no-pager ;;
-            8) read -rp "Удалить веб-версию? [y/N, Enter = N (нет)]: " a
+            4) web_change_port ;;
+            5) web_write_unit; web_update; web_restart && echo -e "${GREEN}✅ Работает: $(web_url)${NC}" ;;
+            6) journalctl -u "$WEB_SVC" -n 40 --no-pager ;;
+            7) read -rp "Удалить веб-версию? [y/N, Enter = N (нет)]: " a
                [[ "$a" == [yYдД] ]] && { web_remove; return; } ;;
             0|"") return ;;
-            *) echo "⚠️ Неправильный выбор, введите число от 0 до 8." ;;
+            *) echo "⚠️ Неправильный выбор, введите число от 0 до 7." ;;
         esac
     done
 }

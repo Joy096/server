@@ -186,29 +186,6 @@ def outline(server, method, path, body=None, kind=None):
         c.close()
 
 
-def parse_server(text):
-    """Строка для Outline Manager: {"apiUrl":"https://...","certSha256":"..."}"""
-    d = json.loads(text)
-    url, pin = d["apiUrl"].rstrip("/"), d["certSha256"]
-    if not re.fullmatch(r"https://[\w.-]+:\d{1,5}/[\w-]+", url) or not re.fullmatch(r"[0-9A-Fa-f]{64}", pin):
-        raise ValueError("не похоже на строку apiUrl")
-    return {"apiUrl": url, "certSha256": pin}
-
-
-def check_server():
-    """--check: строка на входе, на выходе она же в чистом виде, если сервер ответил."""
-    try:
-        server = parse_server(sys.stdin.read())
-    except (ValueError, KeyError, TypeError, AttributeError):
-        sys.exit("❌ Это не строка для Outline Manager. Она начинается с {\"apiUrl\": и заканчивается на }.")
-    try:
-        if outline(server, "GET", "/server")[0] != 200:
-            raise OSError("сервер ответил ошибкой")
-    except (OSError, http.client.HTTPException) as e:
-        sys.exit(f"❌ Сервер Outline не отвечает: {e}")
-    print(json.dumps(server))
-
-
 # --- Страница ---
 
 # Выполняется до официальной программы: отдаёт ей список серверов и добавляет кнопку входа и отпечатков
@@ -450,8 +427,6 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--passwd":
         problem = set_password(sys.argv[2], sys.stdin.read())
         sys.exit("❌ " + problem if problem else 0)
-    if sys.argv[1:] == ["--check"]:
-        return check_server()
     try:
         c = dict(x.split("=", 1) for x in read(os.path.join(CONF, "config")).split())
         port, domain = int(c["PORT"]), c.get("DOMAIN", "")
@@ -460,7 +435,7 @@ def main():
     conf = {"port": port, "domain": domain, "http": c.get("HTTP") == "on", "origin": f"https://{domain}" + ("" if port == 443 else f":{port}")}
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     server = Server(conf)
-    print(f"Outline Manager: порт {port}, {('https и http' if conf['http'] else 'https') if domain else 'http'}, серверов Outline: {len(server.outlines)}", flush=True)
+    print(f"Outline Manager: порт {port}, {('https и http' if conf['http'] else 'https') if domain else 'http'}", flush=True)
     server.serve_forever()
 
 
