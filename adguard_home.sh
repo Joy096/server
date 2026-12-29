@@ -45,24 +45,81 @@ install_adguard() {
     echo ""
     echo "Устанавливаем AdGuard Home..."
     snap install adguard-home
+    if [[ ! -d /var/snap/adguard-home ]]; then echo "❌ AdGuard Home не установился. Сообщение об ошибке выше."; return; fi
 
-    # Открываем необходимые порты в UFW
+    # Порты 53 и 784 не открываем: открытый DNS используют для атак, а 784 устарел
     echo ""
     echo "Настраиваем брандмауэр..."
-    ufw allow 3000
-    ufw allow 53
-    ufw allow 853
-    ufw allow 784
-    echo "✅ Брандмауэр настроен."
+    fw_open 853
+    echo "✅ Порт 853 (DNS over TLS) открыт. Порт 53 снаружи не открываем."
 
-    # Отображаем внешний IP для доступа к веб-панели
+    first_setup || return
+
+    # Панель после мастера обычно на порту 80: пока нет HTTPS, без этого порта в неё не зайти
+    local addr port added=0
+    addr=$(http_addr); port="${addr##*:}"
+    if ! https_on && [[ "$port" =~ ^[0-9]+$ && "$addr" != 127.* ]]; then
+        [[ -z "$(fw_rules "$port")" ]] && added=1      # закроем потом, только если порт открыли мы
+        fw_open "$port"
+    fi
+    if https_on; then
+        echo "✅ HTTPS уже включён."
+    else
+        echo ""
+        echo "Теперь нужно включить HTTPS: без него DNS over TLS и DNS over HTTPS не работают."
+        echo "Понадобится домен, который ведёт на этот сервер."
+        if ask_yes "Включить HTTPS сейчас?"; then run_ssl; fi
+    fi
+    # Порт 80 при адресах без портов нужен nginx
+    if https_on && (( added )) && ! [[ "$port" == 80 && -n "$(pretty_url adguard)" ]]; then
+        fw_close "$port"
+        echo "✅ Временно открытый порт панели ${port} закрыт."
+    fi
+    close_wizard_port
+
     echo ""
-    echo "Установка завершена! Перейдите в веб-панель для настройки:"
-    echo "http://$(curl -s ifconfig.me):3000"
+    if https_on; then echo "✅ Установка завершена."
+    else
+        get_server_ip
+        echo "⚠️ AdGuard Home установлен, но HTTPS не включён, поэтому DNS снаружи пока не работает. Включите HTTPS: пункт 3."
+        echo "   Панель: http://${SERVER_IP}:${port}"
+    fi
+    dns_info
+    offer_close_53 || oracle_hint
+}
+
+# Ждёт, пока Vitalii пройдёт мастер первой настройки в браузере. Файл настроек появляется только в конце мастера
+first_setup() {
+    local a
+    [[ -f "$AGH_YAML" ]] && return 0
+    fw_open 3000
+    get_server_ip
+    echo ""
+    echo -e "${YELLOW}Первая настройка AdGuard Home (в браузере)${NC}"
+    echo "1. Откройте страницу: http://${SERVER_IP}:3000"
+    echo "   Если она не открывается, временно откройте порт 3000 (TCP) в консоли Oracle:"
+    echo "   Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules:"
+    echo "   Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range 3000"
+    echo "2. Нажмите кнопку начала настройки."
+    echo "3. Веб-интерфейс: все интерфейсы, порт 80. Если страница пишет, что порт занят, укажите 3000."
+    echo "   DNS-сервер: все интерфейсы, порт 53 (снаружи он останется закрытым)."
+    echo "4. Придумайте логин и пароль."
+    echo "5. Дойдите до последней страницы мастера и вернитесь сюда."
+    echo ""
+    while true; do
+        if ! read -rp "Мастер пройден? [Enter = проверить и продолжить, 0 = прервать]: " a || [[ "$a" == 0 ]]; then
+            echo "⚠️ Первая настройка не завершена, порт 3000 оставлен открытым. Чтобы продолжить, выберите пункт 1 ещё раз."
+            return 1
+        fi
+        [[ -f "$AGH_YAML" ]] && break
+        echo "❌ Мастер ещё не завершён: настройки не сохранены. Дойдите в браузере до последней страницы и нажмите Enter."
+    done
+    echo "✅ Первая настройка завершена."
 }
 
 # Функция для удаления AdGuard Home
 uninstall_adguard() {
+    local port
     echo ""
     echo "Удаляем AdGuard Home..."
     snap remove adguard-home
@@ -71,11 +128,9 @@ uninstall_adguard() {
     # Закрываем порты в UFW
     echo ""
     echo "Закрываем порты в брандмауэре..."
-    ufw delete allow 3000
-    ufw delete allow 53
-    ufw delete allow 853
-    ufw delete allow 784
-    echo "✅ Порты закрыты."
+    for port in 3000 53 853 784; do fw_close "$port"; done
+    echo "✅ Порты 3000, 53, 853 и 784 закрыты."
+    echo "   Уберите правила для этих портов и в консоли Oracle (Security List), если они там есть."
 
     echo ""
     echo "Восстанавливаем настройки systemd-resolved..."
@@ -894,9 +949,154 @@ toggle_http() {
     echo "✅ Вход по http:// закрыт. Адрес: $(pretty_url adguard)"
 }
 
+# --- Фаервол и порт 53 ---
+# Кроме UFW, проверяем iptables: в образах Ubuntu от Oracle там отдельные правила
+IPT_DIR="/etc/iptables"
+
+ask_yes() { local a; read -rp "$1 [Y/n, Enter = Y (да)]: " a || return 1; [[ ! "$a" =~ ^[NnНн] ]]; }
+
+# Правила, которые открывают порт $1 для всех: «ufw правило», «iptables правило», «ip6tables правило».
+# Правила для отдельных адресов и внутренних сетей (lo, Docker, WireGuard) не считаем
+fw_rules() {
+    local t
+    command -v ufw >/dev/null 2>&1 && ufw show added 2>/dev/null | sed "s/ comment '.*//" \
+        | grep -E '^ufw (allow|limit) ' | grep -vE ' from [0-9a-f]*[.:]| on (lo|docker|br-|wg|virbr)| out ' | grep -E "[ ,]$1([ ,/]|$)"
+    for t in iptables ip6tables; do
+        command -v "$t" >/dev/null 2>&1 && "$t" -S INPUT 2>/dev/null | ipt_filter "$1" | sed "s/^/$t /"
+    done
+}
+ipt_filter() { grep -E '^-A INPUT .*-j ACCEPT' | grep -vE ' -s | -i (lo|docker|br-|wg|virbr)' | grep -E " --dports? ([0-9:]+,)*$1(,[0-9:]+)* "; }
+
+# Открыть TCP-порт $1. Код 0: правило добавлено сейчас, 1: порт уже был открыт
+fw_open() {
+    local n tmp added=1 line="-A INPUT -p tcp -m tcp --dport $1 -j ACCEPT"
+    if command -v ufw >/dev/null 2>&1 && ! ufw show added 2>/dev/null | grep -qE "^ufw allow $1(/tcp)?( |$)"; then
+        ufw allow "$1/tcp" >/dev/null 2>&1 && added=0
+    fi
+    command -v iptables >/dev/null 2>&1 || return $added
+    n=$(iptables -L INPUT --line-numbers -n 2>/dev/null | awk '$2=="REJECT" || $2=="DROP" {print $1; exit}')
+    if [[ -n "$n" ]] && ! iptables -C INPUT -p tcp --dport "$1" -j ACCEPT 2>/dev/null; then
+        iptables -I INPUT "$n" -p tcp --dport "$1" -j ACCEPT && added=0
+        # Чтобы пережило перезагрузку: добавляем только свою строку
+        if [[ -f "$IPT_DIR/rules.v4" ]] && tmp=$(mktemp); then
+            awk -v l="$line" '$0==l {next} !d && /^-A INPUT .*-j (REJECT|DROP)/ {print l; d=1} {print}' "$IPT_DIR/rules.v4" > "$tmp" && cat "$tmp" > "$IPT_DIR/rules.v4"
+            rm -f "$tmp"
+        fi
+    fi
+    return $added
+}
+
+# Закрыть порт $1 (TCP и UDP). Правила сразу для нескольких портов не трогаем: вместе с ними закрылось бы лишнее
+fw_close() {
+    local tool rule f tmp
+    while read -r tool rule; do
+        [[ "$rule" == *[0-9],[0-9]* ]] && continue
+        if [[ "$tool" == ufw ]]; then xargs ufw --force delete <<< "$rule" >/dev/null 2>&1
+        else xargs "$tool" -D <<< "${rule#-A }" >/dev/null 2>&1; fi
+    done < <(fw_rules "$1")
+    for f in "$IPT_DIR/rules.v4" "$IPT_DIR/rules.v6"; do
+        [[ -f "$f" ]] && tmp=$(mktemp) || continue
+        ipt_filter "$1" < "$f" | grep -v -- '--dports' > "$tmp"
+        if [[ -s "$tmp" ]]; then grep -vxFf "$tmp" "$f" > "$tmp.new"; cat "$tmp.new" > "$f"; fi
+        rm -f "$tmp" "$tmp.new"
+    done
+}
+
+# Есть ли на сервере запрет по умолчанию (включённый UFW или запрет в iptables)
+fw_active() {
+    LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && return 0
+    iptables -S INPUT 2>/dev/null | grep -qE '^-P INPUT DROP|^-A INPUT -j (REJECT|DROP)'
+}
+
+# Порт 3000 нужен только мастеру. Оставляем, если на нём панель без HTTPS, вход по http:// из пункта 5 или другая программа
+close_wizard_port() {
+    local port; port=$(http_addr); port="${port##*:}"
+    [[ -f "$AGH_YAML" && ! -f "$HTTP_OPEN_MARK" && -n "$(fw_rules 3000)" ]] || return 0
+    if [[ "$port" == 3000 ]]; then https_on || return 0; elif port_busy 3000; then return 0; fi
+    fw_close 3000
+    echo "✅ Порт 3000 закрыт: он был нужен только для первой настройки."
+}
+
+https_on() { [[ "$(tls_get enabled)" == true && -n "$(tls_get server_name)" && "$(tls_get port_https)" =~ ^[1-9] ]]; }
+
+run_ssl() {
+    echo ""
+    echo "Сейчас откроется ssl.sh. Сертификата ещё нет: выберите там пункт 1. Уже выпущен: пункт 2."
+    echo "Когда закончите, выберите там 0 (Выйти), и вы вернётесь сюда."
+    wget -O ssl.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/ssl.sh && bash ssl.sh
+    if https_on; then fw_open 443; fi      # страница и DNS over HTTPS
+}
+
+# Как подключать устройства
+dns_info() {
+    local name="ваш домен" port=443
+    if https_on; then
+        name=$(tls_get server_name)
+        grep -qs '^adguard ' /etc/web-names/moved || port=$(tls_get port_https)      # иначе снаружи 443 у nginx
+    fi
+    [[ "$port" == 443 ]] && port="" || port=":$port"
+    echo ""
+    echo -e "${YELLOW}Как подключить устройства${NC}"
+    if [[ -n "$(fw_rules 53)" ]] || ! fw_active; then echo "DNS по IP-адресу использовать не нужно: открытый порт 53 опасен для сервера."
+    else echo "AdGuard Home не работает как DNS по IP-адресу: порт 53 закрыт для защиты сервера."; fi
+    echo "Используйте:"
+    echo " • DNS over TLS (Android: «Частный DNS», имя: ${name})"
+    echo " • DNS over HTTPS (https://${name}${port}/dns-query)"
+    https_on || echo "Оба способа работают только после включения HTTPS (пункт 3)."
+}
+
+oracle_hint() {
+    echo ""
+    echo -e "${YELLOW}Проверьте порты в консоли Oracle${NC}"
+    echo "Networking → Virtual cloud networks → ваша сеть → Security → Security List → Ingress Rules"
+    echo " • удалите правила для порта 53 (TCP и UDP), а также 784 и 3000, если они есть"
+    echo " • оставьте 853 (TCP) и 443 (TCP), если их нет, добавьте"
+}
+
+# Если порт 53 открыт для всех, предлагает закрыть. Без ответа «да» ничего не меняет.
+# Код 0: закрыт сейчас (подсказка про консоль Oracle уже показана)
+offer_close_53() {
+    local left
+    [[ -d /var/snap/adguard-home ]] || return 1
+    if [[ -z "$(fw_rules 53)" ]]; then
+        fw_active || echo -e "\n${RED}⚠️ Фаервол на сервере выключен, порт 53 ничем не закрыт.${NC} Включить: server_setup.sh (базовая настройка сервера)."
+        return 1
+    fi
+    echo ""
+    echo -e "${RED}⚠️ Порт 53 (DNS) открыт для всех.${NC}"
+    echo "Открытый DNS используют для атак на других, и Oracle может заблокировать аккаунт."
+    echo "Устройства, где DNS вписан по IP этого сервера, после закрытия перестанут открывать сайты. Проверьте до закрытия:"
+    echo " • телефон: в «Частный DNS» указано имя сервера, а не «Автоматически»"
+    echo " • FRITZ!Box: в полях обычных DNS-серверов нет IP этого сервера (если есть, замените, например, на 9.9.9.9)"
+    echo " • ни на одном устройстве IP этого сервера не вписан как DNS"
+    https_on || echo -e "${YELLOW}⚠️ HTTPS в AdGuard Home не включён: после закрытия DNS снаружи не будет работать совсем. Лучше сначала пункт 3.${NC}"
+    [[ -n "$(fw_rules 784)" ]] && echo "Заодно закроется порт 784: он устарел."
+    if ! ask_yes "Закрыть порт 53 снаружи?"; then
+        echo "Порт 53 оставлен открытым. Закрыть позже: пункт 6."
+        return 1
+    fi
+    fw_close 53; fw_close 784; close_wizard_port
+    left=$(fw_rules 53)
+    if [[ -n "$left" ]]; then
+        echo -e "${RED}❌ Порт 53 ещё открыт. Эти правила уберите вручную (в них есть и другие порты):${NC}"
+        echo "$left"
+        return 1
+    fi
+    fw_active || echo -e "${RED}⚠️ Правила убраны, но фаервол на сервере выключен, поэтому порт 53 ничем не закрыт.${NC} Включить: server_setup.sh."
+    fw_active && echo "✅ Порт 53 снаружи закрыт (UFW и iptables)."
+    if getent ahostsv4 github.com >/dev/null 2>&1; then echo "✅ DNS внутри сервера работает."
+    else echo "⚠️ Сам сервер сейчас не находит адреса сайтов. Проверьте службу: snap logs adguard-home -n 30"; fi
+    get_server_ip
+    echo ""
+    echo "Проверка: с мобильного интернета (не через домашний Wi-Fi) выполните"
+    echo "   nslookup google.com ${SERVER_IP}"
+    echo "Ответа быть не должно. Затем проверьте, что сайты открываются на телефоне и дома через Wi-Fi."
+    oracle_hint
+}
+
 # Шапка: состояние, адреса и HTTP по настройкам AdGuard Home
 print_home() {
-    local st="${YELLOW}не установлен${NC}" https="-" http="-" bk="-" name port addr url hint="пункт 1 (установка)."
+    local st="${YELLOW}не установлен${NC}" https="-" http="-" bk="-" dns="-" name port addr url hint="пункт 1 (установка)."
     if [[ -d /var/snap/adguard-home ]]; then
         if systemctl is-active --quiet snap.adguard-home.adguard-home; then st="${GREEN}работает${NC}"; else st="${RED}остановлен${NC}"; fi
         if [[ -x "$BACKUP_TOOL" ]]; then bk="$("$BACKUP_TOOL" auto-status) (настроить: пункт 4)"; else bk="${YELLOW}не настроена${NC} (настроить: пункт 4)"; fi
@@ -909,11 +1109,17 @@ print_home() {
         else https="${YELLOW}выключен${NC} (включить: пункт 3)"; hint="включить HTTPS: пункт 3."; fi
         if [[ "$addr" == 127.* ]]; then http="${GREEN}закрыт${NC} (открыть: пункт 5)"
         else
-            get_server_ip
-            http="${YELLOW}открыт${NC} (http://${SERVER_IP}:${addr##*:}"; [[ -n "$addr" ]] || http+="3000"
-            if grep -qs '^adguard ' /etc/web-names/moved; then http+=", без шифрования; закрыть: пункт 5)"; hint="закрыть вход по http://: пункт 5."
-            else http+="; закроется сам с адресами без портов: пункт 3)"; fi
+            get_server_ip; port="${addr##*:}"
+            if fw_active && [[ -z "$(fw_rules "${port:-3000}")" ]]; then http="${GREEN}закрыт фаерволом${NC} (порт ${port:-3000})"
+            else
+                http="${YELLOW}открыт${NC} (http://${SERVER_IP}:${addr##*:}"; [[ -n "$addr" ]] || http+="3000"
+                if grep -qs '^adguard ' /etc/web-names/moved; then http+=", без шифрования; закрыть: пункт 5)"; hint="закрыть вход по http://: пункт 5."
+                else http+="; закроется сам с адресами без портов: пункт 3)"; fi
+            fi
         fi
+        if [[ -n "$(fw_rules 53)" ]]; then dns="${RED}открыт для всех${NC} (закрыть: пункт 6)"; hint="закрыть порт 53: пункт 6."
+        elif fw_active; then dns="${GREEN}закрыт снаружи${NC}"
+        else dns="${RED}не закрыт, фаервол выключен${NC} (подробнее: пункт 6)"; fi
     fi
     echo -e "\n${YELLOW}==================================================${NC}"
     echo -e "${YELLOW}   AdGuard Home${NC}"
@@ -921,12 +1127,14 @@ print_home() {
     echo -e "AdGuard Home:   ${st}"
     echo -e "HTTPS:          ${https}"
     echo -e "HTTP:           ${http}"
+    echo -e "Порт 53 (DNS):  ${dns}"
     echo -e "Автокопия:      ${bk}"
     echo -e "Следующий шаг:  ${hint}"
     echo -e "${YELLOW}==================================================${NC}"
 }
 
 # Меню
+offer_close_53
 while true; do
     print_home
     echo "1. Установка AdGuard Home"
@@ -938,15 +1146,17 @@ while true; do
         ?*)    echo "5. Вход по http://: открыт (закрыть)" ;;
         *)     echo "5. Вход по http:// (открыть или закрыть)" ;;
     esac
+    echo "6. Подключение устройств и порт 53"
     echo "0. Выход"
-    read -rp "Выберите действие [0-5]: " choice || exit 0
+    read -rp "Выберите действие [0-6]: " choice || exit 0
 
     case $choice in
         1) install_adguard ;;
         2) uninstall_adguard ;;
-        3) wget -O ssl.sh https://raw.githubusercontent.com/Joy096/server/refs/heads/main/ssl.sh && bash ssl.sh ;;
+        3) run_ssl; if https_on; then close_wizard_port; dns_info; fi ;;
         4) backup_menu ;;
         5) toggle_http ;;
+        6) dns_info; offer_close_53 || oracle_hint ;;
         0) echo "Выход."; echo ""; exit ;;
         *) echo "❌ Некорректный ввод. Попробуйте снова." ;;
     esac
