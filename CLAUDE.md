@@ -24,7 +24,7 @@
 | `minecraft_bedrock.sh` | `minecraft_bedrock.md` | серверы Minecraft Bedrock: установка, настройки, копии (и на Google Диск), обновление, автоматическая оптимизация под Micro и Ampere, веб-панель (`minecraft_panel.py`, `minecraft_panel.html`), перенос мира с планшета вместе с вещами (`minecraft_world.py`) |
 | `main.sh` | `main.md` | общее меню, запускает любой скрипт репозитория по номеру (свежая версия с GitHub) |
 
-Прочие файлы в корне (`hysteria.sh`, `x-ui.sh`, `aapanel_update.sh`, `tg_monitoring_group_bot.sh`, `usb_chromeos_*.sh`, `de_liku_bot/`, `tabletki.txt`) без описаний; без просьбы Vitalii их не трогать.
+Прочие файлы в корне (`hysteria.sh`, `x-ui.sh`, `aapanel_update.sh`, `tg_monitoring_group_bot.sh`, `usb_chromeos_*.sh`, `de_liku_bot/`) без описаний; без просьбы Vitalii их не трогать.
 
 TorrServer и qBittorrent делят один туннель WireGuard и не должны ломать друг друга: у них разные таблицы и приоритеты правил (100/90/100/110 и 101/91/101/111).
 
