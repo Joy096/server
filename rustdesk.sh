@@ -888,6 +888,13 @@ fi
 
 # ---------------------------------------------------------------- МЕНЮ
 
+# Предупреждение, если на сервере нет никакого запрета по умолчанию (ни UFW, ни iptables). Когда всё в порядке, молчит
+fw_warn() {
+    LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && return 0
+    iptables -S INPUT 2>/dev/null | grep -qE '^-P INPUT DROP|^-A INPUT -j (REJECT|DROP)' && return 0
+    echo -e "${RED}⚠️ Фаервол на сервере выключен.${NC} Включить: server_setup.sh (базовая настройка сервера)."
+}
+
 print_home() {
     local st="${YELLOW}не установлен${NC}" au="-" hint="пункт 1 (установка)."
     if is_installed; then
@@ -901,6 +908,7 @@ print_home() {
     echo -e "RustDesk:       ${st}"
     echo -e "Автообновление: ${au}"
     echo -e "Следующий шаг:  ${hint}"
+    fw_warn
     echo -e "${YELLOW}==================================================${NC}"
 }
 

@@ -85,7 +85,7 @@ install_adguard() {
         echo "   Панель: http://${SERVER_IP}:${port}"
     fi
     dns_info
-    offer_close_53 || oracle_hint
+    offer_close_53
 }
 
 # Ждёт, пока Vitalii пройдёт мастер первой настройки в браузере. Файл настроек появляется только в конце мастера
@@ -97,9 +97,6 @@ first_setup() {
     echo ""
     echo -e "${YELLOW}Первая настройка AdGuard Home (в браузере)${NC}"
     echo "1. Откройте страницу: http://${SERVER_IP}:3000"
-    echo "   Если она не открывается, временно откройте порт 3000 (TCP) в консоли Oracle:"
-    echo "   Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules:"
-    echo "   Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range 3000"
     echo "2. Нажмите кнопку начала настройки."
     echo "3. Веб-интерфейс: все интерфейсы, порт 80. Если страница пишет, что порт занят, укажите 3000."
     echo "   DNS-сервер: все интерфейсы, порт 53 (снаружи он останется закрытым)."
@@ -130,7 +127,6 @@ uninstall_adguard() {
     echo "Закрываем порты в брандмауэре..."
     for port in 3000 53 853 784; do fw_close "$port"; done
     echo "✅ Порты 3000, 53, 853 и 784 закрыты."
-    echo "   Уберите правила для этих портов и в консоли Oracle (Security List), если они там есть."
 
     echo ""
     echo "Восстанавливаем настройки systemd-resolved..."
@@ -937,7 +933,6 @@ toggle_http() {
         mkdir -p "$(dirname "$HTTP_OPEN_MARK")"; echo "${port} ${opened} ${rule} ${force}" > "$HTTP_OPEN_MARK"
         get_server_ip
         echo "✅ Вход по http:// открыт: http://${SERVER_IP}:${opened}"
-        echo "   Если страница не открывается, откройте порт ${opened} (TCP) в Security List Oracle."
         echo "⚠️ По http:// пароль передаётся без шифрования. Когда закончите, закройте вход этим же пунктом 5."
         echo "   Если забудете, его закроет ssl.sh: при синхронизации (пункт 2) или продлении сертификата."
         return
@@ -1045,16 +1040,8 @@ dns_info() {
     https_on || echo "Оба способа работают только после включения HTTPS (пункт 3)."
 }
 
-oracle_hint() {
-    echo ""
-    echo -e "${YELLOW}Проверьте порты в консоли Oracle${NC}"
-    echo "Networking → Virtual cloud networks → ваша сеть → Security → Security List → Ingress Rules"
-    echo " • удалите правила для порта 53 (TCP и UDP), а также 784 и 3000, если они есть"
-    echo " • оставьте 853 (TCP) и 443 (TCP), если их нет, добавьте"
-}
-
 # Если порт 53 открыт для всех, предлагает закрыть. Без ответа «да» ничего не меняет.
-# Код 0: закрыт сейчас (подсказка про консоль Oracle уже показана)
+# Код 0: закрыт сейчас
 offer_close_53() {
     local left
     [[ -d /var/snap/adguard-home ]] || return 1
@@ -1091,7 +1078,6 @@ offer_close_53() {
     echo "Проверка: с мобильного интернета (не через домашний Wi-Fi) выполните"
     echo "   nslookup google.com ${SERVER_IP}"
     echo "Ответа быть не должно. Затем проверьте, что сайты открываются на телефоне и дома через Wi-Fi."
-    oracle_hint
 }
 
 # Шапка: состояние, адреса и HTTP по настройкам AdGuard Home
@@ -1156,7 +1142,7 @@ while true; do
         3) run_ssl; if https_on; then close_wizard_port; dns_info; fi ;;
         4) backup_menu ;;
         5) toggle_http ;;
-        6) dns_info; offer_close_53 || oracle_hint ;;
+        6) dns_info; offer_close_53 ;;
         0) echo "Выход."; echo ""; exit ;;
         *) echo "❌ Некорректный ввод. Попробуйте снова." ;;
     esac

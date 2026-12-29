@@ -1121,7 +1121,7 @@ remove_torrserver_https() {
     uport=$(cat "${ts_cert_dir}/ufw_port" 2>/dev/null)
     if [[ -n "${uport}" ]] && command -v ufw >/dev/null 2>&1; then
         ufw --force delete allow "${uport}/tcp" >/dev/null 2>&1
-        LOGD "Порт ${uport}/tcp в UFW закрыт. В Security List / NSG Oracle Cloud его закройте вручную."
+        LOGD "Порт ${uport}/tcp в UFW закрыт."
     fi
     rm -rf "${ts_cert_dir}"
 }
@@ -1259,12 +1259,12 @@ remove_jackett_https() {
         uport=$(cat "${cert_dir}/ufw_port" 2>/dev/null)
         if [[ -n "${uport}" ]]; then
             ufw --force delete allow "${uport}/tcp" >/dev/null 2>&1
-            LOGD "Порт ${uport}/tcp в UFW закрыт. В Security List / NSG Oracle Cloud его закройте вручную."
+            LOGD "Порт ${uport}/tcp в UFW закрыт."
         fi
         cport=$(cat "${cert_dir}/ufw_closed_port" 2>/dev/null)
         if [[ -n "${cport}" ]] && systemctl cat jackett.service >/dev/null 2>&1; then
             ufw allow "${cport}/tcp" >/dev/null 2>&1
-            LOGD "Порт ${cport}/tcp в UFW открыт обратно (как было до HTTPS). В Security List / NSG Oracle Cloud откройте его вручную, если нужен доступ по HTTP."
+            LOGD "Порт ${cport}/tcp в UFW открыт обратно (как было до HTTPS)."
         fi
     fi
 
@@ -2201,7 +2201,7 @@ remove_one_domain() {
     fi
     echo -e "${yellow}Удаляю ${x}, программы останутся на ${keep}, по адресам с портами.${plain}"
     wn_on && echo "   Адреса без портов (имя.${x}) выключатся. Включить их на ${keep}: пункт 2."
-    [[ -f "${WN_DIR}/closed" ]] && echo "   Порты программ снова откроются в фаерволе сервера. Проверьте, что они открыты и в Security List Oracle."
+    [[ -f "${WN_DIR}/closed" ]] && echo "   Порты программ снова откроются в фаерволе сервера."
     read -p "Удалить ${x}? [y/N, Enter = N (нет)]: " a
     [[ "$a" =~ ^[YyДд]$ ]] || { echo "Отменено. Ничего не изменено."; return; }
     wn_disable
@@ -2247,9 +2247,9 @@ remove_menu() {
 wn_close_ports() {
     local cur ip n a ports
     cur=$(wn_get DOMAIN); ip=$(wn_get IP); n=$(head -n 1 "${WN_DIR}/names")
-    # Запрос через внешний IP проходит и через Security List Oracle
+    # Проверяем через внешний IP: так же, как зайдёт браузер
     if ! curl -s -o /dev/null --max-time 8 --resolve "${n}.${cur}:443:${ip}" "https://${n}.${cur}/" 2>/dev/null; then
-        echo -e "${yellow}Не могу проверить отсюда, открыт ли порт 443 в Security List Oracle.${plain} Откройте с телефона: https://${n}.${cur}"
+        echo -e "${yellow}Не могу проверить отсюда, открываются ли новые адреса из интернета.${plain} Откройте с телефона: https://${n}.${cur}"
         read -p "Открывается? Закрыть прежние адреса с портами? [y/N, Enter = N (нет, оставить)]: " a
         [[ "$a" =~ ^[YyДд]$ ]] || { echo "Прежние адреса с портами оставлены. Закрыть позже: пункт 2."; return 0; }
     fi
@@ -2258,7 +2258,7 @@ wn_close_ports() {
     if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' || grep -q '^ipt ' "${WN_DIR}/closed"; then
         echo -e "${yellow}Прежние адреса с портами больше не работают, закрыты порты:${ports}${plain}"
     else
-        echo -e "${yellow}⚠️ Фаервол сервера выключен. Чтобы прежние адреса перестали работать, закройте порты в Security List Oracle:${ports}${plain}"
+        echo -e "${yellow}⚠️ Фаервол сервера выключен, поэтому прежние адреса с портами ещё открываются. Включить его: server_setup.sh (базовая настройка сервера).${plain}"
     fi
 }
 wn_offer_old() {
@@ -2306,9 +2306,9 @@ wn_offer_old() {
         remove_domain_cert "$old"
     done 9<<< "$olds"
     if [[ -n "${ports// /}" ]]; then
-        if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then echo "   Порты закрыты в фаерволе сервера:${ports}. Закройте их и в Security List Oracle."
-        else echo -e "${yellow}⚠️ Фаервол UFW выключен, закройте порты в Security List Oracle:${ports}${plain}"; fi
-        echo "   Запасной вход, если адреса без портов сломаются (порты должны быть открыты и в Security List):"
+        if LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then echo "   Порты закрыты в фаерволе сервера:${ports}."
+        else echo -e "${yellow}⚠️ Фаервол сервера выключен, поэтому адреса с портами ещё открываются. Включить его: server_setup.sh (базовая настройка сервера).${plain}"; fi
+        echo "   Запасной вход, если адреса без портов сломаются:"
         echo "   sudo ${WN_SCRIPT} ports open    → https://имя.${cur}:порт"
         echo "   sudo ${WN_SCRIPT} ports close   закрыть снова"
     fi
@@ -2455,6 +2455,13 @@ http_closed_note() {
     echo -e "${yellow}Вход по http:// закрыт для: ${p%, }${plain}"
 }
 
+# Предупреждение, если на сервере нет никакого запрета по умолчанию (ни UFW, ни iptables). Когда всё в порядке, молчит
+fw_warn() {
+    LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && return 0
+    iptables -S INPUT 2>/dev/null | grep -qE '^-P INPUT DROP|^-A INPUT -j (REJECT|DROP)' && return 0
+    echo -e "${red}⚠️ Фаервол на сервере выключен.${plain} Включить: server_setup.sh (базовая настройка сервера)."
+}
+
 # --- ГЛАВНОЕ МЕНЮ ---
 while true; do
     echo -e "\n${yellow}================================================================${plain}"
@@ -2466,6 +2473,7 @@ while true; do
     if wn_on; then
         old_list=$(wn_old_domains); [[ -n "$old_list" ]] && echo -e " Старый домен: ${yellow}${old_list//$'\n'/, }${plain} (удалить: пункт 2 или 4)"
     else echo " Адреса без портов (minecraft.домен вместо домен:8088): выключены (включить: пункт 1 или 2)"; fi
+    fw_warn
     echo -e "${yellow}================================================================${plain}"
     echo "1. Домен и сертификат: установить или переехать на новый домен"
     echo "2. Синхронизировать (новая программа, другой порт или IP, удаление старого домена)"

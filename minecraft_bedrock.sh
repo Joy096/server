@@ -2704,8 +2704,6 @@ create_new_server() {
     msg "Установка нового сервера '$server_display_name' (ID: $server_id)..."
     add_server "$server_id" "$server_display_name" "$server_port" "$local_zip" || return 1
 
-    (SERVER_PORT="$server_port"; oracle_port_hint)
-
     # Предлагаем сделать его активным
     read -p "Сделать '$server_display_name' активным сервером сейчас? (yes/no): " ACTIVATE_NEW
     if [[ "$ACTIVATE_NEW" == "yes" ]]; then
@@ -3471,10 +3469,6 @@ wipe_all_servers() {
     return 0
 }
 
-oracle_port_hint() {
-    msg "Для Oracle Cloud порт нужно открыть ещё и в консоли: Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules. Нужны ДВА правила, в обоих Source CIDR 0.0.0.0/0 и Destination Port Range $SERVER_PORT: одно с IP Protocol TCP, второе с UDP."
-}
-
 troubleshoot_server() {
     local props="$DEFAULT_INSTALL_DIR/server.properties" ip pid p4 p6 dir out rc proto fix=false run="./bedrock_server"
     if [ -z "$ACTIVE_SERVER_ID" ]; then error "Активный сервер не выбран."; return 1; fi
@@ -3495,7 +3489,6 @@ troubleshoot_server() {
         done
     fi
     if $fix && ask_yn "Открыть?" Y; then open_firewall_port "$SERVER_PORT"; fi
-    oracle_port_hint
 
     msg "2. Настройки server.properties"
     if [ -f "$props" ]; then
@@ -3825,10 +3818,6 @@ panel_ask_port() {
     PICKED="$port"
 }
 
-panel_port_hint() {
-    msg "В Oracle Cloud откройте порт и в консоли: Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules: Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range $1."
-}
-
 # Добавить пользователя или сменить пароль
 panel_user_add() {
     local name pass pass2
@@ -3898,7 +3887,6 @@ UNIT
     panel_port open "$port"
     panel_restart || return 1
     msg "✅ Веб-панель установлена. Откройте в браузере: $(panel_url)"
-    panel_port_hint "$port"
     panel_http_note
 }
 
@@ -3932,7 +3920,6 @@ panel_toggle_http() {
     panel_set http on; panel_wn_port open
     panel_restart || return 1
     msg "✅ Вход по http:// открыт: $(panel_http_url)"
-    msg "   Если страница не открывается, откройте порт $(panel_get port) (TCP) в Security List Oracle."
     warning "По http:// пароль идёт без шифрования. Когда закончите, закройте вход этим же пунктом 8."
 }
 
@@ -3991,7 +3978,6 @@ panel_change_port() {
     panel_ask_port "$old" || return 1
     panel_set port "$PICKED"; panel_port close "$old"; panel_port open "$PICKED"
     panel_restart && msg "✅ Адрес панели: $(panel_url)"
-    panel_port_hint "$PICKED"
 }
 
 panel_remove() {
@@ -4490,6 +4476,13 @@ offer_tuning
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'      # цвета шапки меню
 
+# Предупреждение, если на сервере нет никакого запрета по умолчанию (ни UFW, ни iptables). Когда всё в порядке, молчит
+fw_warn() {
+    LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && return 0
+    iptables -S INPUT 2>/dev/null | grep -qE '^-P INPUT DROP|^-A INPUT -j (REJECT|DROP)' && return 0
+    echo -e "${RED}⚠️ Фаервол на сервере выключен.${NC} Включить: server_setup.sh (базовая настройка сервера)."
+}
+
 # Строки шапки про веб-панель
 panel_header() {
     local st="${YELLOW}не установлена${NC} (установить: пункт 4)" https="-" http="-"
@@ -4548,6 +4541,7 @@ while true; do
     echo -e "Сервер:         $SERVER_STATUS_LINE"
     echo -e "Адрес для игры: $SERVER_ADDRESS_LINE"
     panel_header
+    fw_warn
     echo -e "${YELLOW}==================================================${NC}"
     echo "1. Управление серверами (Создание / Удаление / Выбор)"
     echo "2. Управление активным сервером (Старт, Настройки, Бэкап, Обновление)"

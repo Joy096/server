@@ -165,12 +165,9 @@ open_ports() {
     [[ -n "$ap" ]] && port_open "$ap" tcp
     for p in $(key_ports); do port_open "$p" tcp; port_open "$p" udp; done
     echo ""
-    warn "Откройте эти порты и в консоли Oracle, иначе подключиться не получится:"
+    echo "Порты в фаерволе сервера открыты:"
     echo "   • ${ap:-?} TCP (управление через Outline Manager)"
     for p in $(key_ports); do echo "   • $p TCP и $p UDP (подключение к VPN)"; done
-    echo "   Куда зайти: cloud.oracle.com → Networking → Virtual cloud networks → ваша сеть →"
-    echo "   Security → Security List → Add Ingress Rules. Source CIDR: 0.0.0.0/0,"
-    echo "   Destination Port Range: номер порта. Для каждой строки выше своё правило."
 }
 
 # ---------------------------------------------------------------- образ
@@ -851,7 +848,6 @@ uninstall_outline() {
     rm -f "$OLD_CONFIG" "$CONF" "$SELF" "$LOG" "$UNIT_DIR/$UNIT.service" "$UNIT_DIR/$UNIT.timer"
     systemctl daemon-reload &>/dev/null
     echo "✅ Outline VPN удалён."
-    [[ -n "$ap$kp" ]] && echo "   Не забудьте убрать правила в Security List Oracle: порты" $ap $kp
 }
 
 # ---------------------------------------------------------------- Outline Manager в браузере
@@ -884,12 +880,6 @@ web_https_ok() {
 
 # Когда включены адреса без портов, ssl.sh закрывает порт страницы. На время входа по http:// он нужен
 web_wn_port() { if grep -qsE "^(ufw|ipt) $2(/tcp)?$" /etc/web-names/closed; then fw "$1" "$2" tcp; fi; }
-
-web_port_hint() {
-    warn "Если страница не открывается, откройте порт $1 TCP в консоли Oracle:"
-    echo "   Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules:"
-    echo "   Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range $1"
-}
 
 # Перед каждым запуском службы: копия сертификата (папка /root странице недоступна) и адрес управления Outline
 web_prep() {
@@ -1042,7 +1032,6 @@ web_install() {
     if ! web_restart; then web_remove quiet; err "Веб-версия не установлена."; return 1; fi
     echo -e "${GREEN}✅ Веб-версия установлена: Outline Manager $(web_version). Новые версии ставятся сами каждую ночь.${NC}"
     web_show
-    web_port_hint "$p"
     echo ""
     warn "Сейчас адрес http://, без шифрования: пароль и ключи VPN можно перехватить, например в чужом Wi-Fi."
     echo "Для HTTPS и входа по отпечатку нужен домен. Нет домена: ответьте n, страница останется на http:// с логином и паролем."
@@ -1125,7 +1114,6 @@ web_change_port() {
     web_put "$new" "$(web_get DOMAIN)" "$(web_get CERT_DIR)" "$(web_get HTTP)"
     fw close "$old" tcp; fw open "$new" tcp
     web_restart && echo -e "${GREEN}✅ Порт изменён. Адрес: $(web_url)${NC}"
-    web_port_hint "$new"
     if grep -qxsF outline /etc/web-names/names; then /usr/local/lib/web-names/web-names.sh renew >/dev/null 2>&1; fi
 }
 
@@ -1194,11 +1182,19 @@ flock -n 9 || { err "Скрипт Outline уже запущен (в другом
 # Ночное задание работает из копии скрипта: обновляем её
 [[ -f "$SELF" ]] && install -m 755 "$SCRIPT_PATH" "$SELF"
 
+# Предупреждение, если на сервере нет никакого запрета по умолчанию (ни UFW, ни iptables). Когда всё в порядке, молчит
+fw_warn() {
+    LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && return 0
+    iptables -S INPUT 2>/dev/null | grep -qE '^-P INPUT DROP|^-A INPUT -j (REJECT|DROP)' && return 0
+    echo -e "${RED}⚠️ Фаервол на сервере выключен.${NC} Включить: server_setup.sh (базовая настройка сервера)."
+}
+
 while true; do
     echo ""
     echo "=============================="
     echo "   Outline VPN"
     echo "=============================="
+    fw_warn
     echo "1. Установка Outline VPN"
     echo "2. Удаление Outline VPN"
     echo "3. Генерация ссылки-приглашения на подключение"

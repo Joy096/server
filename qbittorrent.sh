@@ -920,7 +920,6 @@ setup_full() {
     echo -e "\n${YELLOW}=== Установка qBittorrent ===${NC}"
     install_qbittorrent_core || return 1
     fix_qbit_binding || return 1
-    echo -e "${YELLOW}Не забудьте открыть порт ${WEB_PORT}/tcp в Security List / NSG в консоли Oracle Cloud.${NC}"
     enable_autoupdate
     show_address
 }
@@ -944,7 +943,6 @@ setup_qbit_only() {
             ufw_allow_tracked "${lp}/udp"
         fi
     fi
-    echo -e "${YELLOW}Не забудьте открыть порт ${WEB_PORT}/tcp (и порт для пиров) в Security List / NSG в консоли Oracle Cloud.${NC}"
     enable_autoupdate
     show_address
 }
@@ -1007,7 +1005,6 @@ toggle_http() {
         echo -e "${GREEN}✅ Вход по http:// открыт:${NC} http://$(get_ip):${WEB_PORT}"
         if [[ -n "$(pretty_url qbit)" ]]; then echo "   Адрес $(pretty_url qbit) тоже работает."
         else echo "   Порт общий, поэтому адрес https:// с этим портом пока не открывается (в том числе в расширении для Chrome)."; fi
-        echo "   Если страница не открывается, откройте порт ${WEB_PORT} (TCP) в Security List Oracle."
         echo -e "${YELLOW}   По http:// пароль передаётся без шифрования. Когда закончите, закройте вход этим же пунктом 3 → 10.${NC}"
     else
         wn_port close "$WEB_PORT"; wn_renew
@@ -1653,8 +1650,7 @@ uninstall_menu() {
         echo -e "\n${GREEN}✅ Выбранное удалено. Оставшееся можно удалить повторно через этот же пункт.${NC}"
     fi
 
-    echo -e "${YELLOW}Не забудьте вручную:${NC}"
-    (( d_f || d_s )) && echo "  • закрыть порт ${WEB_PORT} в Oracle Cloud (Security List / NSG), если открывали"
+    { (( d_v && !was_shared )) || [[ -d /root/torrents ]]; } && echo -e "${YELLOW}Не забудьте вручную:${NC}"
     (( d_v && !was_shared )) && echo "  • отозвать (удалить) ключ/устройство в кабинете VPN-провайдера"
     [[ -d /root/torrents ]] && echo "  • копии приватных торрентов в /root/torrents скрипт не удаляет"
 }
@@ -3762,13 +3758,20 @@ ask_https() {
     detect_port
     local a
     echo -e "\n${YELLOW}=== HTTPS для веб-интерфейса ===${NC}"
-    echo "Нужен домен, который указывает на этот сервер, и открытый порт ${WEB_PORT}/tcp в Oracle Cloud (Security List / NSG)."
+    echo "Нужен домен, который указывает на этот сервер."
     read -rp "Настроить HTTPS сейчас? [Y/n, Enter = Y (да)]: " a
     if [[ "$a" == "n" || "$a" == "N" ]]; then
         echo "Пропущено. Настроить позже: пункт 3 → 7."
     else
         run_ssl_script
     fi
+}
+
+# Предупреждение, если на сервере нет никакого запрета по умолчанию (ни UFW, ни iptables). Когда всё в порядке, молчит
+fw_warn() {
+    LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && return 0
+    iptables -S INPUT 2>/dev/null | grep -qE '^-P INPUT DROP|^-A INPUT -j (REJECT|DROP)' && return 0
+    echo -e "${RED}⚠️ Фаервол на сервере выключен.${NC} Включить: server_setup.sh (базовая настройка сервера)."
 }
 
 # Шапка: состояние qBittorrent, VPN и HTTPS и подсказка, что делать дальше
@@ -3839,6 +3842,7 @@ print_home() {
     echo -e "Автообновление: ${au}"
     echo -e "Отправка на NAS: ${nas}"
     echo -e "Следующий шаг:  ${hint}"
+    fw_warn
     echo -e "${YELLOW}==================================================${NC}"
 }
 

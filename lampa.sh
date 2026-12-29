@@ -596,7 +596,6 @@ toggle_http() {
     elif [[ "$(lampa_http_state)" == closed ]]; then
         ufw allow "${port}/tcp" comment "Lampa HTTP" > /dev/null 2>&1
         echo "✅ Вход по http:// открыт."
-        echo "   Если страница не открывается, откройте порт ${port} (TCP) в Security List Oracle."
     elif [[ -z "$(pretty_url lampa)" ]]; then
         echo "Закрыть http:// пока нельзя: другого адреса у Lampa нет."
         echo "Сначала включите адреса без портов: скрипт ssl.sh, пункт 1 или 2."
@@ -609,6 +608,13 @@ toggle_http() {
         if [[ "$(lampa_http_state)" == closed ]]; then echo "✅ Вход по http:// закрыт. Адрес: $(pretty_url lampa)"
         else echo "❌ Порт ${port} закрыть не удалось. Посмотрите правила: sudo ufw status"; fi
     fi
+}
+
+# Предупреждение, если на сервере нет никакого запрета по умолчанию (ни UFW, ни iptables). Когда всё в порядке, молчит
+fw_warn() {
+    LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && return 0
+    iptables -S INPUT 2>/dev/null | grep -qE '^-P INPUT DROP|^-A INPUT -j (REJECT|DROP)' && return 0
+    echo -e "${RED}⚠️ Фаервол на сервере выключен.${NC} Включить: server_setup.sh (базовая настройка сервера)."
 }
 
 # Шапка: состояние Lampa, адреса, уведомления
@@ -633,6 +639,7 @@ print_home() {
     echo -e "HTTP:           ${http}"
     echo -e "Уведомления:    ${nt}"
     echo -e "Следующий шаг:  ${hint}"
+    fw_warn
     echo -e "${YELLOW}==================================================${NC}"
 }
 

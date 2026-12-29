@@ -98,12 +98,6 @@ firewall() {
 # Когда включены адреса без портов, ssl.sh закрывает порт страницы. На время входа по http:// он нужен
 wn_port() { if grep -qsE "^(ufw|ipt) $2(/tcp)?$" /etc/web-names/closed; then firewall "$1" "$2"; fi; }
 
-port_hint() {
-    note "Если страница не открывается, откройте порт $1 в консоли Oracle:"
-    echo "   Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules:"
-    echo "   Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range $1"
-}
-
 # Скачать программу и страницу. Код 0: файлы на месте. LOADED=1: скачались, CHANGED=1: появилась новая версия
 get_files() {
     local tmp; CHANGED=0; LOADED=0
@@ -217,7 +211,6 @@ show_address() {
     echo -e "${GREEN}  Состояние сервера в браузере:${NC}"
     echo -e "${GREEN}  $(url)${NC}"
     echo -e "${GREEN}==================================================${NC}"
-    port_hint "$(get PORT)"
     if [[ -z "$(get DOMAIN)" ]]; then
         echo "Сейчас адрес http://, без шифрования: не используйте здесь пароль от других сайтов."
         echo "HTTPS и вход по отпечатку включаются позже: main.sh, пункт 3 (Установка веб-сервера), затем пункт 2."
@@ -346,7 +339,6 @@ change_port() {
     put "$new" "$(get DOMAIN)" "$(get CERT_DIR)" "$(get HTTP)"
     firewall close "$old"; firewall open "$new"
     restart && ok "Новый адрес: $(url)"
-    port_hint "$new"
 }
 
 remove_all() {
@@ -375,6 +367,13 @@ if installed; then
     get_speedtest
 fi
 
+# Предупреждение, если на сервере нет никакого запрета по умолчанию (ни UFW, ни iptables). Когда всё в порядке, молчит
+fw_warn() {
+    LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && return 0
+    iptables -S INPUT 2>/dev/null | grep -qE '^-P INPUT DROP|^-A INPUT -j (REJECT|DROP)' && return 0
+    echo -e "${RED}⚠️ Фаервол на сервере выключен.${NC} Включить: server_setup.sh (базовая настройка сервера)."
+}
+
 # Шапка: состояние, HTTPS и HTTP
 print_home() {
     local st="${YELLOW}не установлен${NC}" https="-" http="-" port hint="пункт 1 (установка)."
@@ -400,6 +399,7 @@ print_home() {
     echo -e "HTTPS:          ${https}"
     echo -e "HTTP:           ${http}"
     echo -e "Следующий шаг:  ${hint}"
+    fw_warn
     echo -e "${YELLOW}==================================================${NC}"
 }
 

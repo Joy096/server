@@ -39,7 +39,7 @@ DROPIN_DIR="/etc/systemd/system/${TS_SVC}.service.d"
 DROPIN="${DROPIN_DIR}/vpn.conf"
 WEB_PORT=8090
 SSL_PORT=""      # порт HTTPS (если HTTPS включён через ssl.sh), иначе пусто
-HTTPS_REMOVED_PORT=""   # порт HTTPS, правило UFW для которого удалено при удалении TorrServer (для напоминания про Oracle)
+HTTPS_REMOVED_PORT=""   # порт HTTPS, правило UFW для которого удалено при удалении TorrServer
 TS_CONFIG="${TS_DIR}/torrserver.config"
 CACHE_DIR="/var/tmp/torrserver-cache"   # кэш на диске (/var/tmp везде на диске; /tmp на Ubuntu 26.04 лежит в оперативной памяти). Папку TorrServer создаёт сам
 CACHE_OLD_DIR="/tmp/torrserver-cache"   # прежний путь кэша: на Ubuntu 26.04 это оперативная память, поэтому при применении профиля папка удаляется
@@ -946,7 +946,7 @@ ask_https() {
     [[ -n "$SSL_PORT" ]] && return 0
     local a
     echo -e "\n${YELLOW}=== HTTPS для веб-интерфейса ===${NC}"
-    echo "Нужен домен, который указывает на этот сервер, и открытый порт 8091/tcp в Oracle Cloud (Security List / NSG)."
+    echo "Нужен домен, который указывает на этот сервер."
     read -rp "Настроить HTTPS сейчас? [Y/n, Enter = Y (да)]: " a
     if [[ "$a" == "n" || "$a" == "N" ]]; then
         echo "Пропущено. Настроить позже: пункт 3 → 5."
@@ -1166,7 +1166,6 @@ print_port_note() {
         echo -e "${YELLOW}⚠️ Порт ${WEB_PORT} (HTTP) закрыть не получилось: UFW (файрвол) выключен.${NC}"
         echo "   Файрвол включает скрипт server_setup.sh (базовая настройка сервера)."
     fi
-    echo -e "${YELLOW}В консоли Oracle Cloud (Security List / NSG) для HTTPS должен быть открыт порт 8091/tcp.${NC}"
 }
 
 # Пункт 3 → 9
@@ -1199,7 +1198,6 @@ toggle_http_port() {
                 host=$(cat "${CERT_DIR}/domain" 2>/dev/null)
                 [[ -z "$host" ]] && host=$(get_ip)
                 echo -e "${GREEN}🔓 Порт ${WEB_PORT} открыт.${NC} Адрес: http://${host:-IP-сервера}:${WEB_PORT}"
-                echo "   Если страница не открывается, проверьте порт ${WEB_PORT}/tcp в консоли Oracle Cloud (Security List / NSG)."
                 echo -e "${YELLOW}   По http:// логин и пароль передаются без шифрования. Когда закончите, закройте порт: пункт 3 → 9.${NC}"
                 [[ -n "$SSL_PORT" ]] && echo "   Если забудете, его закроет ssl.sh: при синхронизации (пункт 2) или продлении сертификата."
             else
@@ -1777,8 +1775,6 @@ uninstall_menu() {
     fi
 
     echo -e "${YELLOW}Не забудьте вручную:${NC}"
-    (( do_f )) || (( do_t )) && echo "  • закрыть порт ${WEB_PORT} в Oracle Cloud (Security List / NSG), если открывали"
-    [[ -n "$HTTPS_REMOVED_PORT" ]] && echo "  • закрыть порт HTTPS ${HTTPS_REMOVED_PORT} в Oracle Cloud (Security List / NSG), если открывали"
     (( do_w )) && echo "  • отозвать (удалить) ключ/устройство в кабинете VPN-провайдера"
     echo "  • файлы, которые установщик TorrServer мог создать вне ${TS_DIR}, скрипт не отслеживает"
 }
@@ -1807,6 +1803,13 @@ run_ssl_script() {
 # ---------------------------------------------------------------- МЕНЮ
 
 ts_installed() { systemctl cat "${TS_SVC}.service" &>/dev/null; }
+
+# Предупреждение, если на сервере нет никакого запрета по умолчанию (ни UFW, ни iptables). Когда всё в порядке, молчит
+fw_warn() {
+    LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && return 0
+    iptables -S INPUT 2>/dev/null | grep -qE '^-P INPUT DROP|^-A INPUT -j (REJECT|DROP)' && return 0
+    echo -e "${RED}⚠️ Фаервол на сервере выключен.${NC} Включить: server_setup.sh (базовая настройка сервера)."
+}
 
 # Шапка: состояние TorrServer, VPN и HTTPS и подсказка, что делать дальше
 print_home() {
@@ -1874,6 +1877,7 @@ print_home() {
     echo -e "HTTP:           ${port}"
     echo -e "Автообновление: ${au}"
     echo -e "Следующий шаг:  ${hint}"
+    fw_warn
     echo -e "${YELLOW}==================================================${NC}"
 }
 

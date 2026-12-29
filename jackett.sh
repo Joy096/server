@@ -406,10 +406,7 @@ show_summary() {
     echo
     echo "   Войдите с паролем, который вы только что задали, и добавьте трекеры (Add indexer)."
     echo "   Логины/пароли трекеров вводятся в панели, либо восстановите папку Indexers (пункт 3 → 1)."
-    if https_active; then
-        echo "   В Oracle Cloud порт HTTPS должен быть открыт в Security List (или в NSG), а порт ${port}/tcp можно закрыть."
-    else
-        echo "   В Oracle Cloud откройте порт ${port}/tcp в Security List (или в NSG)."
+    if ! https_active; then
         echo "   HTTPS: пункт 2 → 6 откроет ssl.sh (там пункт 1 выпускает сертификат, пункт 2 ставит уже выпущенный): Jackett получит адрес https://домен:9118."
     fi
 }
@@ -1398,7 +1395,7 @@ remove_https_proxy() {
         cport=$(cat "${TLS_DIR}/ufw_closed_port" 2>/dev/null)
         if [[ -n "$cport" ]] && (( keep_app )); then
             ufw allow "${cport}/tcp" >/dev/null 2>&1
-            echo "   Правило UFW для порта ${cport}/tcp возвращено. В Oracle Security List откройте его вручную, если нужен доступ по HTTP."
+            echo "   Правило UFW для порта ${cport}/tcp возвращено."
         fi
     fi
 
@@ -1580,7 +1577,6 @@ uninstall_jackett() {
         save_state
         echo -e "\n${GREEN}✅ Выбранное удалено. Остальное можно удалить повторно через этот же пункт.${NC}"
     fi
-    echo -e "${YELLOW}Не забудьте закрыть порт ${DEFAULT_PORT} в Oracle Security List, если открывали.${NC}"
 }
 
 # ---------------------------------------------------------------- ПЕРЕХОД В ssl.sh
@@ -1607,7 +1603,6 @@ run_ssl_script() {
     echo -e "\n${GREEN}Вы вернулись в меню Jackett.${NC} Адрес и протокол: пункт 2 → 5; статус: пункт 2 → 3."
     if https_active; then
         echo -e "${GREEN}HTTPS для Jackett включён: $(https_url)${NC}"
-        echo "   В Oracle Cloud (Security List / NSG) порт HTTPS должен быть открыт, а порт Jackett ${DEFAULT_PORT}/tcp можно закрыть."
     fi
 }
 
@@ -1633,6 +1628,13 @@ offer_https() {
 }
 
 # ---------------------------------------------------------------- МЕНЮ
+
+# Предупреждение, если на сервере нет никакого запрета по умолчанию (ни UFW, ни iptables). Когда всё в порядке, молчит
+fw_warn() {
+    LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && return 0
+    iptables -S INPUT 2>/dev/null | grep -qE '^-P INPUT DROP|^-A INPUT -j (REJECT|DROP)' && return 0
+    echo -e "${RED}⚠️ Фаервол на сервере выключен.${NC} Включить: server_setup.sh (базовая настройка сервера)."
+}
 
 # Шапка: состояние Jackett, HTTPS (со ссылкой) и обходчика Cloudflare и подсказка, что делать дальше
 print_home() {
@@ -1715,6 +1717,7 @@ print_home() {
     echo -e "Автообновление: ${au}"
     echo -e "Фон. проверка:  ${wu}"
     echo -e "Следующий шаг:  ${hint}"
+    fw_warn
     echo -e "${YELLOW}==================================================${NC}"
 }
 
@@ -1808,7 +1811,6 @@ toggle_http() {
     fi
     if [[ "$to" == "true" ]]; then
         echo -e "${GREEN}✅ Вход по http:// открыт:${NC} http://$(get_ip):${port}"
-        echo "   Если страница не открывается, откройте порт ${port} (TCP) в Security List Oracle."
         echo -e "${YELLOW}   По http:// пароль передаётся без шифрования. Когда закончите, закройте вход этим же пунктом 2 → 8.${NC}"
     else
         echo -e "${GREEN}✅ Вход по http:// закрыт.${NC} Адрес: $(https_url)"

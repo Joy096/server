@@ -101,9 +101,6 @@ if [ -n "$WEB_ADDR" ]; then
     echo "  Веб-сервер:   установить, логин ${WEB_LOGIN}"
     echo ""
     echo "Запишите адрес страницы (заработает в конце настройки): ${WEB_ADDR}"
-    echo "Пока идёт настройка, откройте порт ${WEB_PORT} в консоли Oracle:"
-    echo "  Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules:"
-    echo "  Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range ${WEB_PORT}"
 elif [ "$WEB_INSTALL" = "1" ]; then
     echo "  Веб-сервер:   обновить"
 else

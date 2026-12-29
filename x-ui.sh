@@ -108,8 +108,14 @@ toggle_http() {
     wn_port open "$port"; wn_renew
     get_server_ip
     echo -e "${GREEN}✅ Вход по http:// открыт:${NC} http://${SERVER_IP}:${port}/$("$XUI" setting -show true 2>/dev/null | grep -oP 'webBasePath: /?\K\S*')"
-    echo "   Если страница не открывается, откройте порт ${port} (TCP) в Security List Oracle."
     echo -e "${YELLOW}   По http:// пароль передаётся без шифрования. Когда закончите, закройте вход этим же пунктом 5.${NC}"
+}
+
+# Предупреждение, если на сервере нет никакого запрета по умолчанию (ни UFW, ни iptables). Когда всё в порядке, молчит
+fw_warn() {
+    LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' && return 0
+    iptables -S INPUT 2>/dev/null | grep -qE '^-P INPUT DROP|^-A INPUT -j (REJECT|DROP)' && return 0
+    echo -e "${RED}⚠️ Фаервол на сервере выключен.${NC} Включить: server_setup.sh (базовая настройка сервера)."
 }
 
 # Шапка: состояние панели, HTTPS и HTTP
@@ -138,6 +144,7 @@ print_home() {
     echo -e "HTTPS:          ${https}"
     echo -e "HTTP:           ${http}"
     echo -e "Следующий шаг:  ${hint}"
+    fw_warn
     echo -e "${YELLOW}==================================================${NC}"
 }
 
