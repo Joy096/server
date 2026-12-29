@@ -9,6 +9,11 @@
 #    его на сервере из официальных частей той же версии (см. outline_vpn.md).
 #    Обновление: каждую ночь в 3:20 или пункт 5 меню.
 #  - Копия ключей и адреса управления: в файл и на Google Диск, восстановление на новом сервере.
+#  - Outline Manager в браузере (пункт 8): outline_web.py, outline_web.html и готовая сборка из Releases.
+#
+#  Без меню:  --nightly             ночное обновление и копия (вызывает таймер)
+#             --web-https ДОМЕН|off HTTPS веб-версии (вызывает ssl.sh)
+#             --web-prep            свежий сертификат и список серверов (вызывает служба outline-web при запуске)
 # =====================================================================
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -35,7 +40,7 @@ OUTLINE_DIR="/opt/outline"
 STATE_DIR="$OUTLINE_DIR/persisted-state"
 ACCESS_FILE="$OUTLINE_DIR/access.txt"
 OLD_CONFIG="/root/outline_data.txt"      # файл прежних версий скрипта (apiUrl и порты)
-CONF="/etc/outline-manager.conf"         # UPDATE=1|0 и BACKUP=1|0: что делать ночью
+CONF="/etc/outline-manager.conf"         # UPDATE, BACKUP и WEB (1|0): что делать ночью
 UNIT="outline-nightly"
 UNIT_DIR="/etc/systemd/system"
 LOG="/var/log/outline-nightly.log"
@@ -45,6 +50,18 @@ REMOTE_DIR="outline_backups"             # папка на Google Диске
 KEEP=10                                  # сколько последних копий каждого сервера хранить на Диске
 STATE_FILES=(shadowbox_config.json shadowbox_server_config.json shadowbox-selfsigned.crt shadowbox-selfsigned.key)
 AUTO=0; QUIET=()
+
+BASE_URL="${SERVER_BASE_URL:-https://raw.githubusercontent.com/Joy096/server/refs/heads/main}"
+RELEASES="${OUTLINE_WEB_RELEASES:-https://github.com/Joy096/server/releases/download}"
+WEB_DIR="/usr/local/lib/outline-web"     # программа и страница
+WEB_CONF="/etc/outline-web"              # порт, домен, логин, копия сертификата, список серверов
+WEB_STATE="/var/lib/outline-web"         # отпечатки
+WEB_SVC="outline-web"
+WEB_UNIT="$UNIT_DIR/$WEB_SVC.service"
+WEB_USER="outlineweb"
+WEB_PORT=8096
+CERTS="/root/my_cert"                    # сюда ssl.sh кладёт сертификаты
+IPT_FILE="/etc/iptables/rules.v4"
 
 case "$(uname -m)" in
     x86_64)        ARM=0; IMAGE="$OFFICIAL_IMAGE" ;;
@@ -103,44 +120,50 @@ wait_healthy() {
 
 ufw_active() { command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; }
 
-ipt_save() {
-    if command -v netfilter-persistent >/dev/null; then netfilter-persistent save &>/dev/null
-    elif [[ -d /etc/iptables ]]; then iptables-save > /etc/iptables/rules.v4
-    else warn "Правила iptables сохранить нечем: после перезагрузки сервера порты придётся открыть заново."
+# fw open|close порт tcp|udp : UFW и iptables. В образах Ubuntu от Oracle в iptables стоит свой запрет, одного UFW мало
+fw() {
+    local rule=(INPUT -p "$3" --dport "$2" -j ACCEPT) line="-A INPUT -p $3 -m $3 --dport $2 -j ACCEPT" n tmp
+    if [[ "$1" == open ]]; then
+        ufw_active && ufw allow "$2/$3" >/dev/null
+    else
+        command -v ufw >/dev/null && ufw --force delete allow "$2/$3" &>/dev/null
     fi
-}
-
-port_open() {   # port_open порт tcp|udp
-    local n
-    if ufw_active; then
-        ufw allow "$1/$2" >/dev/null
-    elif command -v iptables >/dev/null && ! iptables -C INPUT -p "$2" --dport "$1" -j ACCEPT 2>/dev/null; then
-        # Правило должно стоять выше запрещающего (в образах Oracle это REJECT)
+    command -v iptables >/dev/null || return 0
+    if [[ "$1" == open ]]; then
+        iptables -C "${rule[@]}" 2>/dev/null && return 0
+        # Правило должно стоять выше запрещающего
         n=$(iptables -L INPUT --line-numbers -n 2>/dev/null | awk '$2=="REJECT" || $2=="DROP" {print $1; exit}')
-        if [[ -n "$n" ]]; then iptables -I INPUT "$n" -p "$2" --dport "$1" -j ACCEPT
-        else iptables -A INPUT -p "$2" --dport "$1" -j ACCEPT; fi
-        IPT_CHANGED=1
+        if [[ -n "$n" ]]; then iptables -I INPUT "$n" "${rule[@]:1}"
+        elif ufw_active; then return 0
+        else iptables -A "${rule[@]}"; fi
+    else
+        iptables -C "${rule[@]}" 2>/dev/null || return 0
+        while iptables -C "${rule[@]}" 2>/dev/null; do iptables -D "${rule[@]}" || break; done
+    fi
+    # Чтобы пережило перезагрузку: в сохранённых правилах меняем только свою строку
+    if [[ -f "$IPT_FILE" ]]; then
+        tmp=$(mktemp) || return 1
+        awk -v l="$line" -v m="$1" '$0==l {next} m=="open" && !d && (/^-A INPUT .*-j (REJECT|DROP)/ || /^COMMIT/ && f) {print l; d=1} /^\*/ {f=($0=="*filter")} {print}' "$IPT_FILE" > "$tmp" && cat "$tmp" > "$IPT_FILE"
+        rm -f "$tmp"
+    elif command -v netfilter-persistent >/dev/null; then netfilter-persistent save &>/dev/null
+    elif ! ufw_active; then warn "Правила iptables сохранить нечем: после перезагрузки сервера порты придётся открыть заново."
     fi
 }
 
-port_close() {  # правило не трогаем, если порт уже слушает другая программа
+port_open()  { fw open "$1" "$2"; }       # port_open порт tcp|udp
+port_close() {                            # правило не трогаем, если порт уже слушает другая программа
     local f=-lnt; [[ "$2" == udp ]] && f=-lnu
     if ss -H $f "sport = :$1" 2>/dev/null | grep -q .; then
         echo "   Порт $1/$2 занят другой программой, правило оставлено."
         return
     fi
-    command -v ufw >/dev/null && ufw --force delete allow "$1/$2" &>/dev/null
-    while command -v iptables >/dev/null && iptables -C INPUT -p "$2" --dport "$1" -j ACCEPT 2>/dev/null; do
-        iptables -D INPUT -p "$2" --dport "$1" -j ACCEPT || break
-        IPT_CHANGED=1
-    done
+    fw close "$1" "$2"
 }
 
 open_ports() {
-    local p ap; ap=$(api_port); IPT_CHANGED=0
+    local p ap; ap=$(api_port)
     [[ -n "$ap" ]] && port_open "$ap" tcp
     for p in $(key_ports); do port_open "$p" tcp; port_open "$p" udp; done
-    (( IPT_CHANGED )) && ipt_save
     echo ""
     warn "Откройте эти порты и в консоли Oracle, иначе подключиться не получится:"
     echo "   • ${ap:-?} TCP (управление через Outline Manager)"
@@ -348,6 +371,7 @@ nightly() {
     echo "--- $(date '+%F %T')"
     installed || { echo "Outline не установлен."; return 0; }
     if [[ "$(conf_get BACKUP)" == 1 ]]; then backup_gdrive || rc=1; fi      # копия до обновления
+    if [[ "$(conf_get WEB)" == 1 ]] && web_installed; then web_update || rc=1; fi
     if (( ARM )) && [[ "$(conf_get UPDATE)" == 1 ]]; then
         # Сравниваем отпечаток официального образа, чтобы не скачивать его каждую ночь
         new=$(fetch -I -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' \
@@ -425,6 +449,7 @@ install_outline() {
     show_api_url
     default_autoupdate
     echo "Сохраните копию ключей: пункт 7."
+    web_offer
 }
 
 update_outline() {   # 0 = обновлено или уже последняя версия
@@ -721,10 +746,8 @@ restore_state() {   # restore_state архив
     drop_old
     (( ARM )) || start_watchtower
     # Порты прежней установки, которые больше не нужны
-    IPT_CHANGED=0
     [[ -n "$ap" && "$ap" != "$(api_port)" ]] && port_close "$ap" tcp
     for p in $kp; do key_ports | grep -qx "$p" || { port_close "$p" tcp; port_close "$p" udp; }; done
-    (( IPT_CHANGED )) && ipt_save
 
     echo ""
     echo -e "${GREEN}✅ Outline $(version_of "$CT") работает с ключами из копии: $(keys_count "$STATE_DIR").${NC}"
@@ -741,6 +764,7 @@ restore_state() {   # restore_state архив
     fi
     show_api_url
     default_autoupdate
+    if web_installed; then web_restart && echo "Веб-версия Outline Manager теперь показывает восстановленные ключи: $(web_url)"; else web_offer; fi
 }
 
 restore_file() {
@@ -801,6 +825,7 @@ uninstall_outline() {
     fi
     echo "Будут удалены: сервер Outline, все ключи доступа, папка $OUTLINE_DIR и правила для портов."
     echo "Docker останется: им могут пользоваться другие программы. Копии на Google Диске тоже останутся."
+    web_installed && echo "Веб-версия Outline Manager тоже будет удалена."
     read -rp "Удалить Outline? [y/N, Enter = N (нет)]: " a
     [[ "$a" == y || "$a" == Y ]] || { echo "Ничего не удалено."; return; }
 
@@ -818,10 +843,9 @@ uninstall_outline() {
         docker rmi "$ARM_IMAGE" "$OFFICIAL_IMAGE" &>/dev/null
         remove_watchtower
     fi
-    IPT_CHANGED=0
     [[ -n "$ap" ]] && port_close "$ap" tcp
     for p in $kp; do port_close "$p" tcp; port_close "$p" udp; done
-    (( IPT_CHANGED )) && ipt_save
+    web_installed && web_remove quiet
     rm -rf "$OUTLINE_DIR"
     systemctl disable --now "$UNIT.timer" &>/dev/null
     rm -f "$OLD_CONFIG" "$CONF" "$SELF" "$LOG" "$UNIT_DIR/$UNIT.service" "$UNIT_DIR/$UNIT.timer"
@@ -829,6 +853,376 @@ uninstall_outline() {
     echo "✅ Outline VPN удалён."
     [[ -n "$ap$kp" ]] && echo "   Не забудьте убрать правила в Security List Oracle: порты" $ap $kp
 }
+
+# ---------------------------------------------------------------- Outline Manager в браузере
+
+web_installed() { [[ -f "$WEB_UNIT" && -f "$WEB_CONF/config" ]]; }
+web_get() { sed -n "s/^$1=//p" "$WEB_CONF/config" 2>/dev/null | head -n1; }
+# Записать настройки целиком: порт, домен, папка сертификата, on = http:// открыт и при включённом HTTPS
+web_put() { printf 'PORT=%s\nDOMAIN=%s\nCERT_DIR=%s\nHTTP=%s\n' "$1" "$2" "$3" "$4" > "$WEB_CONF/config.new" && chmod 644 "$WEB_CONF/config.new" && mv "$WEB_CONF/config.new" "$WEB_CONF/config"; }
+web_http_open() { [[ "$(web_get HTTP)" == on ]]; }
+web_version() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$WEB_DIR/build.json" 2>/dev/null; }
+port_busy() { ss -tlnH "sport = :$1" 2>/dev/null | grep -q .; }
+
+# Адрес http:// всегда с IP: работает, даже если сломался домен
+web_http_url() {
+    [[ -n "$PUBLIC_IP" ]] || PUBLIC_IP=$(get_ip) || PUBLIC_IP=$(hostname -I | cut -d' ' -f1)
+    echo "http://${PUBLIC_IP:-IP_ВАШЕГО_СЕРВЕРА}:$(web_get PORT)"
+}
+web_url() {
+    # Адрес без порта, если его включил ssl.sh (служба web-names)
+    if grep -qxsF outline /etc/web-names/names; then echo "https://outline.$(sed -n 's/^DOMAIN=//p' /etc/web-names/config)"
+    elif [[ -n "$(web_get DOMAIN)" ]]; then echo "https://$(web_get DOMAIN):$(web_get PORT)"
+    else web_http_url; fi
+}
+
+# HTTPS отвечает, и срок сертификата не вышел
+web_https_ok() {
+    openssl x509 -in "$WEB_CONF/cert.pem" -noout -checkend 0 &>/dev/null \
+        && curl -sk -o /dev/null --max-time 10 "https://127.0.0.1:$(web_get PORT)/_web/"
+}
+
+# Когда включены адреса без портов, ssl.sh закрывает порт страницы. На время входа по http:// он нужен
+web_wn_port() { if grep -qsE "^(ufw|ipt) $2(/tcp)?$" /etc/web-names/closed; then fw "$1" "$2" tcp; fi; }
+
+web_port_hint() {
+    warn "Если страница не открывается, откройте порт $1 TCP в консоли Oracle:"
+    echo "   Networking → Virtual cloud networks → ваша сеть → Security → Security List → Add Ingress Rules:"
+    echo "   Source CIDR 0.0.0.0/0, IP Protocol TCP, Destination Port Range $1"
+}
+
+# Перед каждым запуском службы: копия сертификата (папка /root странице недоступна) и список серверов Outline
+web_prep() {
+    local domain src; domain=$(web_get DOMAIN); src="$CERTS/$(web_get CERT_DIR)"
+    if [[ -z "$domain" ]]; then rm -f "$WEB_CONF/cert.pem" "$WEB_CONF/key.pem"
+    elif [[ -s "$src/fullchain.pem" && -s "$src/private.key" ]]; then
+        install -m 640 -g "$WEB_USER" "$src/fullchain.pem" "$WEB_CONF/cert.pem"
+        install -m 640 -g "$WEB_USER" "$src/private.key" "$WEB_CONF/key.pem"
+    fi
+    # Свой Outline спрашиваем через 127.0.0.1: так не нужен открытый порт управления
+    ( umask 077; api_json | sed -E 's#("apiUrl":"https://)[^:/"]+:#\1127.0.0.1:#' | python3 -I -c '
+import json, sys
+own = sys.stdin.read().strip()
+try:
+    extra = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    extra = []
+json.dump(([json.loads(own)] if own else []) + extra, sys.stdout)' "$WEB_CONF/extra.json" > "$WEB_CONF/servers.new" ) || return 1
+    chown root:"$WEB_USER" "$WEB_CONF/servers.new" && chmod 640 "$WEB_CONF/servers.new" && mv "$WEB_CONF/servers.new" "$WEB_CONF/servers.json"
+}
+
+web_restart() {
+    local i s=http
+    systemctl reset-failed "$WEB_SVC" 2>/dev/null   # иначе после нескольких перезапусков подряд systemd откажет
+    systemctl restart "$WEB_SVC"
+    [[ -n "$(web_get DOMAIN)" ]] && s=https
+    for i in 1 2 3 4 5 6 7 8; do
+        sleep 1
+        systemctl is-active --quiet "$WEB_SVC" && curl -sk -o /dev/null --max-time 5 "$s://127.0.0.1:$(web_get PORT)/_web/" && return 0
+    done
+    err "Веб-версия не запустилась. Последние строки журнала:"
+    journalctl -u "$WEB_SVC" -n 10 --no-pager
+    return 1
+}
+
+# Скачивает свежие файлы в папку $1. Сборку берёт, только если она изменилась (SHA-256 записан в outline_web.json)
+web_download() {
+    local tag sum
+    fetch --max-time 60 -o "$1/outline_web.py" "$BASE_URL/outline_web.py" && fetch --max-time 60 -o "$1/login.html" "$BASE_URL/outline_web.html" \
+        && fetch --max-time 60 -o "$1/build.json" "$BASE_URL/outline_web.json" || { err "Не скачались файлы веб-версии с GitHub."; return 1; }
+    read -r tag sum < <(python3 -I -c 'import json,re,sys
+d = json.load(open(sys.argv[1]))
+assert re.fullmatch(r"[\w.-]+", d["tag"]) and re.fullmatch(r"[0-9a-f]{64}", d["sha256"]) and re.fullmatch(r"[0-9.]+", d["version"])
+print(d["tag"], d["sha256"])' "$1/build.json" 2>/dev/null)
+    if [[ -z "$sum" ]] || ! tail -n 1 "$1/login.html" | grep -q '</html>' \
+        || ! python3 -I -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), "outline_web", "exec")' "$1/outline_web.py" 2>/dev/null; then
+        err "Файлы веб-версии скачались повреждёнными."; return 1
+    fi
+    if [[ "$(cat "$WEB_DIR/site/.sha256" 2>/dev/null)" == "$sum" ]]; then cp -a "$WEB_DIR/site" "$1/site"; return 0; fi
+    download_checked "$RELEASES/$tag/outline-web.tar.gz" "$1/site.tgz" "$sum" || return 1
+    mkdir "$1/site" && tar -xzf "$1/site.tgz" -C "$1/site" --no-same-owner --no-same-permissions && rm "$1/site.tgz" || return 1
+    [[ -s "$1/site/index.html" && -s "$1/site/main.js" ]] || { err "В сборке нет страницы."; return 1; }
+    echo "$sum" > "$1/site/.sha256"
+}
+
+# Обновляет страницу и программу. Не запустилась: возвращает прежние
+web_update() {
+    local new="$WEB_DIR.new" old="$WEB_DIR.old" before; before=$(web_version)
+    rm -rf "$new"; mkdir -p "$new" && chmod 755 "$new" || return 1
+    if ! web_download "$new"; then rm -rf "$new"; return 1; fi
+    chmod -R u=rwX,go=rX "$new"
+    # build.json меняется и без новой сборки (отметка робота), поэтому его не сравниваем
+    if [[ -d "$WEB_DIR" ]] && diff -rq -x build.json "$new" "$WEB_DIR" >/dev/null; then
+        rm -rf "$new"; echo "Веб-версия: уже последняя (Outline Manager $before)."; return 0
+    fi
+    rm -rf "$old"; [[ -d "$WEB_DIR" ]] && mv "$WEB_DIR" "$old"
+    mv "$new" "$WEB_DIR"
+    [[ -d "$old" ]] || return 0             # первая установка: запускает web_install
+    if web_restart; then
+        rm -rf "$old"; echo -e "${GREEN}✅ Веб-версия обновлена: Outline Manager $(web_version).${NC}"; return 0
+    fi
+    rm -rf "$WEB_DIR"; mv "$old" "$WEB_DIR"
+    web_restart && warn "Новая веб-версия не запустилась, возвращена прежняя (Outline Manager $before)."
+    return 1
+}
+
+# Логин и пароль. Новый пароль закрывает все старые входы и удаляет отпечатки
+web_login() {
+    local name pass i
+    for i in 1 2 3 4 5; do
+        read -rp "Логин [Enter = admin]: " name || return 1
+        IFS= read -rp "Пароль, не короче 8 знаков: " pass || return 1
+        if printf '%s' "$pass" | OUTLINE_WEB_CONF="$WEB_CONF" python3 -I "$WEB_DIR/outline_web.py" --passwd "${name:-admin}"; then
+            chown root:"$WEB_USER" "$WEB_CONF/user.json"
+            rm -f "$WEB_STATE/passkeys.json"
+            return 0
+        fi
+    done
+    return 1
+}
+
+web_write_unit() {
+    cat > "$WEB_UNIT" <<UNITEOF
+[Unit]
+Description=Outline Manager in the browser
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$WEB_USER
+Group=$WEB_USER
+StateDirectory=outline-web
+StateDirectoryMode=0750
+Environment=OUTLINE_WEB_CONF=$WEB_CONF MALLOC_ARENA_MAX=1
+ExecStartPre=+/bin/bash $SELF --web-prep
+ExecStart=/usr/bin/python3 -I $WEB_DIR/outline_web.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+    chmod 644 "$WEB_UNIT"; systemctl daemon-reload; systemctl enable "$WEB_SVC" &>/dev/null
+}
+
+web_show() {
+    echo ""
+    echo -e "${GREEN}==================================================${NC}"
+    echo -e "${GREEN}  Outline Manager в браузере: $(web_url)${NC}"
+    echo -e "${GREEN}==================================================${NC}"
+}
+
+web_offer() {
+    local a
+    web_installed && return 0
+    echo ""
+    echo "Outline Manager можно открыть и в браузере, с любого устройства: вход по логину и паролю, с HTTPS ещё и по отпечатку."
+    read -rp "Установить веб-версию? [Y/n, Enter = Y (да)]: " a || return 0
+    if [[ -z "$a" || "$a" == [yYдД] ]]; then web_install; else echo "Установить позже: пункт 8."; fi
+}
+
+web_install() {
+    local p a need=()
+    installed && [[ -n "$(api_json)" ]] || { err "Сначала установите Outline VPN (пункт 1)."; return 1; }
+    for p in python3 openssl curl; do command -v "$p" >/dev/null || need+=("$p"); done
+    if (( ${#need[@]} )); then
+        apt-get update &>/dev/null; apt-get install -y "${need[@]}" &>/dev/null || { err "Не удалось установить: ${need[*]}."; return 1; }
+    fi
+    echo "Скачиваю Outline Manager для браузера..."
+    rm -rf "$WEB_DIR"; web_update || return 1
+    id "$WEB_USER" &>/dev/null || useradd -r -M -d /nonexistent -s /usr/sbin/nologin "$WEB_USER" || return 1
+    install -d -m 750 -g "$WEB_USER" "$WEB_CONF"
+    ( umask 077; head -c 32 /dev/urandom | base64 > "$WEB_CONF/secret" )
+    chown root:"$WEB_USER" "$WEB_CONF/secret"; chmod 640 "$WEB_CONF/secret"
+    echo ""; echo "Придумайте логин и пароль для входа на страницу."
+    if ! web_login; then web_remove quiet; warn "Веб-версия не установлена: логин и пароль не заданы."; return 1; fi
+    p=$WEB_PORT; while port_busy "$p"; do p=$((p + 1)); done
+    web_put "$p" "" ""
+    conf_set WEB 1 || { web_remove quiet; return 1; }       # сохраняет копию скрипта, её вызывают служба и ssl.sh
+    web_write_unit
+    fw open "$p" tcp
+    if ! web_restart; then web_remove quiet; err "Веб-версия не установлена."; return 1; fi
+    echo -e "${GREEN}✅ Веб-версия установлена: Outline Manager $(web_version). Новые версии ставятся сами каждую ночь.${NC}"
+    web_show
+    web_port_hint "$p"
+    echo ""
+    warn "Сейчас адрес http://, без шифрования: пароль и ключи VPN можно перехватить, например в чужом Wi-Fi."
+    echo "Для HTTPS и входа по отпечатку нужен домен. Нет домена: ответьте n, страница останется на http:// с логином и паролем."
+    read -rp "Включить HTTPS сейчас? [Y/n, Enter = Y (да)]: " a || return 0
+    if [[ -z "$a" || "$a" == [yYдД] ]]; then web_run_ssl; else echo "Включить позже: пункт 8, затем 2."; fi
+}
+
+web_run_ssl() {
+    local tmp
+    echo "Сейчас откроется ssl.sh. Пункт 1 выпускает сертификат, пункт 2 ставит уже выпущенный. Пункт 0 вернёт сюда."
+    tmp=$(mktemp) || return 1
+    if fetch --max-time 30 -o "$tmp" "$BASE_URL/ssl.sh" && head -n 1 "$tmp" | grep -q '^#!.*bash'; then
+        bash "$tmp" 9>&-
+        echo ""
+        echo "Вы вернулись в меню Outline. Адрес веб-версии: $(web_url)"
+        [[ -n "$(web_get DOMAIN)" ]] && echo "Чтобы входить по отпечатку: откройте этот адрес, войдите по паролю и нажмите «Добавить это устройство»."
+    else err "Не удалось скачать ssl.sh. Проверьте интернет и попробуйте снова."; fi
+    rm -f "$tmp"
+}
+
+# Вызывает ssl.sh при выпуске, каждом продлении, синхронизации и удалении сертификатов
+web_https() {
+    local d="$1" port old_domain old_dir old_http domain
+    web_installed || return 0
+    port=$(web_get PORT); old_domain=$(web_get DOMAIN); old_dir=$(web_get CERT_DIR); old_http=$(web_get HTTP)
+    if [[ "$d" == off ]]; then
+        [[ -n "$old_domain" ]] || return 0
+        web_put "$port" "" ""
+        web_restart && echo -e "${GREEN}✅ Outline Manager: HTTPS выключен, адрес $(web_url)${NC}"
+        return
+    fi
+    if ! [[ "$d" =~ ^[A-Za-z0-9.-]+$ && -s "$CERTS/$d/fullchain.pem" && -s "$CERTS/$d/private.key" ]]; then err "Outline Manager: нет сертификата для домена '$d'."; return 1; fi
+    # Прежний адрес остаётся, если новый сертификат подходит и для него (отпечатки привязаны к адресу)
+    domain="$d"
+    if [[ -n "$old_domain" ]] && openssl x509 -in "$CERTS/$d/fullchain.pem" -noout -checkhost "$old_domain" 2>/dev/null | grep -q 'does match'; then domain="$old_domain"; fi
+    web_put "$port" "$domain" "$d" "$old_http"
+    if web_restart; then
+        echo -e "${GREEN}✅ Outline Manager: HTTPS включён, адрес $(web_url)${NC}"
+        # HTTPS снова в порядке: http:// больше не нужен
+        if web_http_open && web_https_ok; then web_put "$port" "$domain" "$d"; web_wn_port close "$port"; web_restart && echo "Вход по http:// закрыт."; fi
+        return 0
+    fi
+    web_put "$port" "$old_domain" "$old_dir" "$old_http"; web_restart
+    err "Outline Manager не ответил по HTTPS, прежние настройки возвращены."
+    return 1
+}
+
+# Вход по http:// при включённом HTTPS: запасной, на случай если HTTPS сломался
+web_toggle_http() {
+    local port; port=$(web_get PORT)
+    if [[ -z "$(web_get DOMAIN)" ]]; then
+        echo "HTTPS выключен, поэтому страница и так открывается по http://. После включения HTTPS (пункт 2) http:// закроется сам."
+        return 0
+    fi
+    if web_http_open; then
+        if ! web_https_ok; then
+            err "HTTPS сейчас не работает, поэтому http:// оставлен: иначе страница не откроется совсем."
+            echo "Почините HTTPS: пункт 2, откроется ssl.sh. После этого http:// закроется сам."
+            return 1
+        fi
+        web_put "$port" "$(web_get DOMAIN)" "$(web_get CERT_DIR)"
+        web_wn_port close "$port"
+        web_restart && echo -e "${GREEN}✅ Вход по http:// закрыт. Адрес: $(web_url)${NC}"
+        return
+    fi
+    web_put "$port" "$(web_get DOMAIN)" "$(web_get CERT_DIR)" on
+    web_restart || return 1
+    web_wn_port open "$port"
+    echo -e "${GREEN}✅ Вход по http:// открыт: $(web_http_url)${NC}"
+    echo "Вход там по логину и паролю, отпечаток по http:// не работает."
+    warn "По http:// пароль и ключи идут без шифрования. Когда почините HTTPS, закройте http:// этим же пунктом."
+}
+
+web_change_port() {
+    local old new; old=$(web_get PORT)
+    read -rp "Новый порт, от 1024 до 65535 [Enter = оставить $old]: " new
+    [[ -z "$new" || "$new" == "$old" ]] && { echo "Порт прежний."; return 0; }
+    if ! [[ "$new" =~ ^[1-9][0-9]{3,4}$ ]] || (( new < 1024 || new > 65535 )); then err "Нужно число от 1024 до 65535."; return 1; fi
+    if port_busy "$new"; then err "Порт $new уже занят другой программой."; return 1; fi
+    web_put "$new" "$(web_get DOMAIN)" "$(web_get CERT_DIR)" "$(web_get HTTP)"
+    fw close "$old" tcp; fw open "$new" tcp
+    web_restart && echo -e "${GREEN}✅ Порт изменён. Адрес: $(web_url)${NC}"
+    web_port_hint "$new"
+    if grep -qxsF outline /etc/web-names/names; then /usr/local/lib/web-names/web-names.sh renew >/dev/null 2>&1; fi
+}
+
+# Другие серверы Outline (например Micro) на той же странице
+web_servers() {
+    local list line n
+    mapfile -t list < <(python3 -I -c 'import json,sys
+for s in json.load(open(sys.argv[1])): print(s["apiUrl"].split("/")[2])' "$WEB_CONF/extra.json" 2>/dev/null)
+    echo ""
+    echo "Outline с этого сервера виден на странице всегда."
+    if (( ${#list[@]} )); then
+        echo "Другие серверы:"
+        for n in "${!list[@]}"; do echo "  $((n + 1)). ${list[$n]}"; done
+        echo "Чтобы убрать сервер со страницы, введите его номер (сам сервер и ключи останутся)."
+    fi
+    echo "Чтобы добавить сервер, вставьте его строку {\"apiUrl\":...}: на том сервере outline_vpn.sh, пункт 4."
+    read -rp "Номер или строка [Enter = отмена]: " line || return 1
+    [[ -n "$line" ]] || { echo "Отменено."; return 0; }
+    if [[ "$line" =~ ^[0-9]+$ ]]; then
+        (( line >= 1 && line <= ${#list[@]} )) || { err "Нет такого номера."; return 1; }
+    else
+        line=$(python3 -I "$WEB_DIR/outline_web.py" --check <<< "$line") || return 1
+    fi
+    ( umask 077; python3 -I -c 'import json,sys
+f, x = sys.argv[1], sys.stdin.read().strip()
+try: d = json.load(open(f))
+except OSError: d = []
+if x.isdigit(): del d[int(x) - 1]
+else:
+    s = json.loads(x); d = [y for y in d if y["apiUrl"] != s["apiUrl"]] + [s]
+json.dump(d, open(f + ".new", "w"))' "$WEB_CONF/extra.json" <<< "$line" ) && mv "$WEB_CONF/extra.json.new" "$WEB_CONF/extra.json" || { err "Не удалось сохранить список."; return 1; }
+    web_restart && echo -e "${GREEN}✅ Готово. Обновите страницу в браузере.${NC}"
+}
+
+web_remove() {
+    local port; port=$(web_get PORT)
+    systemctl disable --now "$WEB_SVC" &>/dev/null
+    [[ -n "$port" ]] && fw close "$port" tcp
+    rm -f "$WEB_UNIT"; systemctl daemon-reload &>/dev/null
+    rm -rf "$WEB_DIR" "$WEB_DIR.new" "$WEB_DIR.old" "$WEB_CONF" "$WEB_STATE"
+    id "$WEB_USER" &>/dev/null && userdel "$WEB_USER" 2>/dev/null
+    [[ -f "$CONF" ]] && conf_set WEB 0
+    if grep -qxsF outline /etc/web-names/names; then
+        sed -i '/^outline$/d' /etc/web-names/names
+        [[ -s /etc/web-names/names ]] && /usr/local/lib/web-names/web-names.sh renew >/dev/null 2>&1
+    fi
+    [[ "$1" == quiet ]] || echo "✅ Веб-версия Outline Manager удалена. Сервер Outline и ключи на месте."
+}
+
+web_menu() {
+    local c a http
+    if ! web_installed; then web_offer; return; fi
+    while true; do
+        if [[ -z "$(web_get DOMAIN)" ]]; then http="открыт (закроется сам, когда включите HTTPS)"
+        elif web_http_open; then http="открыт (закрыть)"
+        else http="закрыт (открыть, если HTTPS сломался)"; fi
+        echo ""
+        echo "Outline Manager $(web_version) в браузере: $(web_url)"
+        systemctl is-active --quiet "$WEB_SVC" || err "Страница остановлена: пункт 6 перезапустит."
+        echo "1. Сменить логин и пароль"
+        echo "2. HTTPS и вход по отпечатку: $([[ -n "$(web_get DOMAIN)" ]] && echo "включён" || echo "выключен") (откроет ssl.sh)"
+        echo "3. Вход по http://: $http"
+        echo "4. Другие серверы Outline на этой странице"
+        echo "5. Сменить порт"
+        echo "6. Обновить и перезапустить"
+        echo "7. Журнал (входы и ошибки)"
+        echo "8. Удалить веб-версию"
+        read -rp "Пункт [0-8, Enter = назад]: " c || return 0
+        case "$c" in
+            1) echo "Все устройства выйдут, отпечатки удалятся: их нужно будет добавить заново."
+               web_login && web_restart && echo -e "${GREEN}✅ Логин и пароль сохранены.${NC}" ;;
+            2) web_run_ssl ;;
+            3) web_toggle_http ;;
+            4) web_servers ;;
+            5) web_change_port ;;
+            6) web_write_unit; web_update; web_restart && echo -e "${GREEN}✅ Работает: $(web_url)${NC}" ;;
+            7) journalctl -u "$WEB_SVC" -n 40 --no-pager ;;
+            8) read -rp "Удалить веб-версию? [y/N, Enter = N (нет)]: " a
+               [[ "$a" == [yYдД] ]] && { web_remove; return; } ;;
+            0|"") return ;;
+            *) echo "⚠️ Неправильный выбор, введите число от 0 до 8." ;;
+        esac
+    done
+}
+
+# Их вызывают ssl.sh и служба, в том числе пока открыто меню: блокировка не нужна
+case "$1" in
+    --web-prep)  web_prep; exit ;;
+    --web-https) web_https "$2"; exit ;;
+esac
 
 # Меню и ночное задание не должны работать одновременно
 exec 9>"$LOCK"
@@ -854,9 +1248,10 @@ while true; do
     elif [[ "$(conf_get UPDATE)" == 1 ]]; then echo "6. Автообновление каждую ночь: включено (выключить)"
     else echo "6. Автообновление каждую ночь: выключено (включить)"; fi
     echo "7. Копия ключей: сохранить или восстановить (Google Диск, файл)"
+    echo "8. Outline Manager в браузере: $(web_installed && web_url || echo "не установлен (установить)")"
     echo "0. Выход"
     echo "=============================="
-    read -rp "Выберите пункт [0-7]: " choice || exit 0
+    read -rp "Выберите пункт [0-8]: " choice || exit 0
     case $choice in
         1) install_outline ;;
         2) uninstall_outline ;;
@@ -865,7 +1260,8 @@ while true; do
         5) update_outline ;;
         6) toggle_autoupdate ;;
         7) backup_menu ;;
+        8) web_menu ;;
         0) exit 0 ;;
-        *) echo "⚠️ Неправильный выбор, введите число от 0 до 7." ;;
+        *) echo "⚠️ Неправильный выбор, введите число от 0 до 8." ;;
     esac
 done

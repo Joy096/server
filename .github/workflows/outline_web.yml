@@ -1,0 +1,105 @@
+# Веб-версия Outline Manager: раз в сутки проверяет, вышла ли новая версия, собирает её из официального кода,
+# проверяет в браузере и кладёт в Releases. Серверы узнают о ней из outline_web.json. Описание: outline_vpn.md
+name: Outline Manager для браузера
+
+on:
+  schedule:
+    - cron: '17 0 * * *'      # ночью, до 3:20: в это время серверы забирают новую версию
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/outline_web.yml', '.github/outline_web/**']
+
+permissions: {}
+concurrency: outline-web
+
+jobs:
+  check:
+    name: Есть ли новая версия
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.v.outputs.build }}
+      mark: ${{ steps.v.outputs.mark }}
+      version: ${{ steps.v.outputs.version }}
+      ref: ${{ steps.v.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: v
+        run: bash .github/outline_web/check.sh "${{ github.event_name }}" >> "$GITHUB_OUTPUT"
+
+  # Здесь выполняется чужой код (официальный Outline и его библиотеки), поэтому прав на запись нет
+  build:
+    name: Сборка и проверка
+    needs: check
+    if: needs.check.outputs.build == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      REF: ${{ needs.check.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Официальный код Outline Manager
+        id: src
+        run: |
+          git clone -q --depth 1 --branch "$REF" https://github.com/OutlineFoundation/outline-apps "$RUNNER_TEMP/src"
+          echo "node=$(jq -r '.engines.node' "$RUNNER_TEMP/src/package.json")" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.src.outputs.node }}
+      - name: Сборка
+        run: bash .github/outline_web/build.sh "$RUNNER_TEMP/src" "$RUNNER_TEMP/outline-web.tar.gz"
+      - name: Проверка в браузере
+        run: bash .github/outline_web/test.sh "$RUNNER_TEMP/outline-web.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: outline-web
+          path: ${{ runner.temp }}/outline-web.tar.gz
+          retention-days: 7
+
+  # Публикация отдельно: собранный код здесь не запускается
+  publish:
+    name: Публикация
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.check.outputs.version }}
+      REF: ${{ needs.check.outputs.ref }}
+      TAG: outline-web-${{ needs.check.outputs.version }}-${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: outline-web
+          path: out
+      - run: bash .github/outline_web/publish.sh out/outline-web.tar.gz
+
+  # GitHub отключает расписание, если в репозитории 60 дней ничего не менялось: после 50 дней обновляем дату
+  mark:
+    name: Отметка, чтобы расписание не отключилось
+    needs: check
+    if: needs.check.outputs.mark == 'yes'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash .github/outline_web/publish.sh mark

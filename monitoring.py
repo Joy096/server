@@ -60,6 +60,7 @@ APPS = [(name, re.compile(units), [x if x.startswith("/") else UNITS + x + ".ser
     ("RustDesk", "rustdesk.*", "rustdesk-hbbs"),
     ("AdGuard Home", "(?i:adguard-?home)", "snap.adguard-home.adguard-home", "AdGuardHome"),
     ("Красивые адреса (nginx)", "web-names", "web-names"),
+    ("Outline Manager", "outline-web", "outline-web"),
     ("Minecraft", "bds|bds_.*|minecraft-.*", "minecraft-panel", "bds", "bds_*"),
 )]
 # Контейнеры Docker узнаются по команде запуска: имя контейнера без прав root не прочитать

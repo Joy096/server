@@ -1,0 +1,70 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Outline Manager: вход</title>
+<!-- Вход и отпечатки для Outline Manager в браузере. Отдаёт outline_web.py, ставит outline_vpn.sh (пункт 8) -->
+<style>
+:root{color-scheme:dark;--bg:#263238;--box:#2e3a3f;--ink:#fff;--dim:#b4bfc4;--line:#455a64;--acc:#00bfa5;--on:#06231f;--bad:#ff9e94}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Roboto,system-ui,sans-serif}
+main{display:grid;place-content:center;justify-items:center;text-align:center;gap:14px;min-height:100vh;padding:32px 20px}
+h1{font-size:32px;line-height:1.15;margin:0 0 10px;font-weight:600}p{margin:0}
+form,#byfinger,#set{display:grid;gap:14px;justify-items:center;width:min(340px,calc(100vw - 40px))}
+label{display:grid;gap:5px;width:100%;text-align:left;color:var(--dim)}
+input{width:100%;min-height:48px;padding:0 14px;border:1px solid #78909c;border-radius:6px;background:var(--box);color:var(--ink);font-size:16px}
+button,.main{font:inherit;color:inherit;background:none;border:0;cursor:pointer;min-height:44px;border-radius:6px}
+:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+.main{display:grid;place-items:center;text-decoration:none;background:var(--acc);color:var(--on);font-weight:600;width:100%;min-height:48px}.main:hover{filter:brightness(1.08)}button:disabled{opacity:.6}
+.finger{width:148px;height:148px;border-radius:50%;background:var(--acc);color:var(--on);padding:36px;margin:10px 0 4px}
+.link{text-decoration:underline;text-underline-offset:4px;color:var(--dim)}.err{color:var(--bad);max-width:34ch}
+#set>p{color:var(--dim);text-align:left;width:100%}#keys{width:100%;text-align:left}
+.key{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:0 8px;border-top:1px solid var(--line);padding:6px 0}.key span{color:var(--dim)}
+.second{border:1px solid var(--line);width:100%}
+</style></head><body>
+<main><h1>Outline Manager</h1>
+ <div id="byfinger" hidden><button class="finger" id="finger" aria-label="Войти по отпечатку"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4M14 13.12c0 2.38 0 6.38-1 8.88M17.29 21.02c.12-.6.43-2.3.5-3.02M2 12a10 10 0 0 1 18-6M2 16h.01M21.8 16c.2-2 .131-5.354 0-6M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2M8.65 22c.21-.66.45-1.32.57-2M9 6.8a6 6 0 0 1 9 5.2v2"/></svg></button>
+ <b>Войти по отпечатку</b><button class="link" id="topass">Войти по паролю</button></div>
+ <form id="bypass" hidden><label>Логин<input id="user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+ <label>Пароль<input id="pass" name="password" type="password" autocomplete="current-password" required></label><button class="main">Войти</button></form>
+ <div id="set" hidden><a class="main" href="/">Открыть Outline Manager</a><p id="sinfo"></p><div id="keys"></div>
+ <button class="second" id="add" hidden>Добавить это устройство</button><button class="link" id="exit">Выйти</button></div>
+ <p class="err" id="err" role="alert"></p></main>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');let hello,K;
+const mem={get:k=>{try{return localStorage.getItem('web-'+k)}catch{return null}},set:(k,v)=>{try{localStorage.setItem('web-'+k,v)}catch{}}};
+const api=async(path,data)=>{const r=await fetch('/_web/'+path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});
+ const d=await r.json();if(!r.ok)throw Object.assign(new Error(d.error||'Ошибка сервера'),{code:r.status});return d};
+const said=x=>x.code?x.message:'Нет связи с сервером. Попробуйте ещё раз.';
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,''),un=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt());
+const canKey=()=>!!(hello&&hello.domain&&location.protocol==='https:'&&location.hostname===hello.domain&&window.PublicKeyCredential);
+const show=id=>{for(const x of ['byfinger','bypass','set'])$('#'+x).hidden=x!==id;if(id==='bypass')$('#user').focus()};
+// После входа сразу в Outline Manager. По https:// без отпечатков сначала предлагаем добавить это устройство
+const enter=()=>{if(canKey()&&!hello.keys)return settings();location.replace('/')};
+const boot=async(auto=true)=>{try{hello=await api('hello')}catch{$('#err').textContent='Нет связи с сервером. Пробую снова.';setTimeout(boot,5000);return}
+ $('#err').textContent='';if(hello.logged)return location.hash==='#set'?settings():location.replace('/');
+ const key=hello.keys&&canKey();show(key?'byfinger':'bypass');if(auto&&key)ask()};
+// Окно отпечатка само при открытии. Браузер показывает его только на активной вкладке, поэтому ждём её
+const ask=()=>{if(document.hidden||!document.hasFocus())return addEventListener('focus',ask,{once:true});if(!$('#byfinger').hidden)$('#finger').click()};
+// Каким ключом вошли на этом устройстве: в следующий раз просим сразу его, без выбора
+const keep=c=>mem.set('key',c.authenticatorAttachment==='platform'?c.id:'');
+$('#topass').onclick=()=>show('bypass');
+$('#bypass').onsubmit=async e=>{e.preventDefault();const b=$('#bypass button');b.disabled=true;$('#err').textContent='';
+ try{await api('login',{user:$('#user').value,pass:$('#pass').value});$('#pass').value='';hello=await api('hello');await enter()}catch(x){$('#err').textContent=said(x)}b.disabled=false};
+$('#finger').onclick=async()=>{const b=$('#finger');b.disabled=true;$('#err').textContent='';
+ try{hello=await api('hello');const c=await navigator.credentials.get({publicKey:{challenge:un(hello.challenge),rpId:hello.domain,userVerification:'required',timeout:6e4,hints:['client-device'],
+   allowCredentials:mem.get('key')?[{type:'public-key',id:un(mem.get('key')),transports:['internal']}]:[]}}),r=c.response;
+  await api('key/login',{id:c.id,client:b64(r.clientDataJSON),auth:b64(r.authenticatorData),sig:b64(r.signature)});keep(c);location.replace('/')}
+ catch(x){if(x.name==='NotAllowedError'||x.code)mem.set('key','');$('#err').textContent=x.name==='NotAllowedError'?'Вход отменён. Нажмите ещё раз или войдите по паролю.':said(x)}b.disabled=false};
+const device=()=>{const u=navigator.userAgent;return (/iPhone|iPad/.test(u)?'iPhone или iPad':/Android/.test(u)?'Android':/Windows/.test(u)?'Windows':/CrOS/.test(u)?'Chromebook':/Mac/.test(u)?'Mac':'Компьютер')};
+// Кто хранит ключ: его код (AAGUID) лежит в ответе датчика. Неизвестный код: остаётся только название устройства
+const KEEP={'ea9b8d664d011d213ce4b6b48cb575d4':'Google','08987058cadc4b81b6e130de50dcbe96':'Windows Hello','9ddd1817af5a4672a2b93e3dd95000a9':'Windows Hello','6028b017b1d44c02b4b3afcdafc96bb2':'Windows Hello','fbfc3007154e4ecc8c0b6e020557d7bd':'Apple','dd4ec289e01d41c9bb8970fa845d4bf2':'Apple','53414d53554e47000000000000000000':'Samsung Pass','d345266801fd4c12926c83a4204853aa':'Microsoft','adce000235bcc60a648b0b25f1f05503':'Chrome','d548826e79b4db40a3d811116f7e8349':'Bitwarden','bada5566a7aa401fbd9645619a55120d':'1Password','fdb141b25d84443e8a354698c205a502':'KeePassXC','50726f746f6e5061737350726f746f6e':'Proton Pass'};
+const keeper=a=>{const h=[...new Uint8Array(a).slice(37,53)].map(x=>x.toString(16).padStart(2,'0')).join(''),k=KEEP[h];return !k?device():k==='Windows Hello'?k:`${k} (${device()})`};
+const settings=async()=>{K=await api('keys');const ok=canKey();$('#add').hidden=!ok;$('#err').textContent='';
+ $('#sinfo').textContent=ok?'Добавьте отпечаток на каждом устройстве один раз, и пароль вводить не придётся. Google и Apple переносят отпечаток на другие ваши устройства сами. Пароль продолжит работать.':
+  hello.domain?`Откройте страницу по адресу ${hello.domain}, чтобы добавить отпечаток.`:'Отпечаток заработает после включения HTTPS: на сервере запустите outline_vpn.sh, пункт 8.';
+ $('#keys').innerHTML=K.keys.map(k=>`<div class="key"><div>${esc(k.name)} <span>${new Date(k.added*1e3).toLocaleDateString('ru-UA')}${k.site&&k.site!==hello.domain?`, только для ${esc(k.site)}`:''}</span></div><button class="link" data-del="${esc(k.id)}">Удалить</button></div>`).join('');show('set')};
+const safe=fn=>async()=>{try{await fn()}catch(x){if(x.code===401)return boot();$('#err').textContent=x.name==='NotAllowedError'?'Добавление отменено.':x.name==='InvalidStateError'?'Это устройство уже добавлено.':said(x)}};
+$('#add').onclick=safe(async()=>{K=await api('keys');const c=await navigator.credentials.create({publicKey:{challenge:un(K.challenge),rp:{id:hello.domain,name:'Outline Manager'},user:{id:un(K.uid),name:K.user,displayName:K.user},
+  pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{residentKey:'required',requireResidentKey:true,userVerification:'required'},attestation:'none',timeout:6e4,excludeCredentials:K.keys.map(k=>({type:'public-key',id:un(k.id)}))}}),r=c.response;
+ await api('key/add',{id:c.id,client:b64(r.clientDataJSON),auth:b64(r.getAuthenticatorData()),key:b64(r.getPublicKey()),alg:r.getPublicKeyAlgorithm(),name:keeper(r.getAuthenticatorData())});keep(c);await settings()});
+$('#keys').onclick=e=>{const id=e.target.dataset.del;if(id)safe(async()=>{await api('key/del',{id});await settings()})()};
+$('#exit').onclick=safe(async()=>{await api('logout',{});history.replaceState(null,'','/_web/');boot(false)});
+boot();
+</script></body></html>

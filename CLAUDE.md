@@ -13,8 +13,8 @@
 | `torrserver.sh` | `torrserver.md` | TorrServer + WireGuard VPN с kill-switch (через VPN идёт только трафик пользователя `torrserver`), профили weak/strong |
 | `qbittorrent.sh` | `qbittorrent.md` | qBittorrent-nox + тот же WireGuard-туннель (можно общий с TorrServer) + kill-switch, создание торрентов и раздача |
 | `jackett.sh` | `jackett.md` | Jackett, пароль и API key, Indexers, FlareSolverr или Byparr в Docker, автосоздание swap |
-| `ssl.sh` | `ssl.md` | сертификаты (acme.sh) и HTTPS для qBittorrent, TorrServer, Jackett, Nextcloud, AdGuard, 3X-UI, веб-панели Minecraft, мониторинга; красивые адреса без портов (`minecraft.домен`; TorrServer, qBittorrent и Jackett по решению Vitalii остаются на адресах с портами), служба `web-names` |
-| `outline_vpn.sh` | `outline_vpn.md` | сервер Outline VPN в Docker: официальный образ на Micro, сборка из официальных частей на Ampere (ARM64), обновление с сохранением ключей |
+| `ssl.sh` | `ssl.md` | сертификаты (acme.sh) и HTTPS для qBittorrent, TorrServer, Jackett, Nextcloud, AdGuard, 3X-UI, веб-панели Minecraft, мониторинга, Outline Manager; красивые адреса без портов (`minecraft.домен`; TorrServer, qBittorrent и Jackett по решению Vitalii остаются на адресах с портами), служба `web-names` |
+| `outline_vpn.sh` | `outline_vpn.md` | сервер Outline VPN в Docker: официальный образ на Micro, сборка из официальных частей на Ampere (ARM64), обновление с сохранением ключей, Outline Manager в браузере (`outline_web.py`, `outline_web.html`; сборка в `.github/`, `outline_web.json` меняет только робот) |
 | `rustdesk.sh` | `rustdesk.md` | свой сервер RustDesk (hbbs/hbbr) для Oracle Micro и Ampere |
 | `lampa.sh` | `lampa.md` | Lampa на сервере (сайт через nginx), уведомления Lampa в Telegram |
 | `adguard_home.sh` | `adguard_home.md` | AdGuard Home (snap), копия настроек на Google Drive |

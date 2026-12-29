@@ -765,9 +765,22 @@ else
     log "9. Веб-сервер (состояние сервера) не найден, пропускаем."
 fi
 
+# Outline Manager в браузере: сертификат ставит и проверяет сам outline_vpn.sh (его копия на сервере)
+OUTLINE_SCRIPT="/usr/local/sbin/outline-manager.sh"
+if [[ -f /etc/systemd/system/outline-web.service && -f "${OUTLINE_SCRIPT}" ]]; then
+    log "10. Обнаружен Outline Manager в браузере. Устанавливаем сертификат и включаем HTTPS..."
+    if bash "${OUTLINE_SCRIPT}" --web-https "${DOMAIN}"; then
+        log "Outline Manager: HTTPS включён, сертификат обновлён."
+    else
+        log "Outline Manager: HTTPS не включён. Смотрите: journalctl -u outline-web -n 30"
+    fi
+else
+    log "10. Outline Manager в браузере не найден, пропускаем."
+fi
+
 # Красивые адреса: nginx берёт свежий сертификат и новые порты программ
 if [ -x /usr/local/lib/web-names/web-names.sh ] && [ -s /etc/web-names/names ]; then
-    log "10. Красивые адреса: обновляем сертификат и конфиг nginx..."
+    log "11. Красивые адреса: обновляем сертификат и конфиг nginx..."
     /usr/local/lib/web-names/web-names.sh renew >> "${LOG_FILE}" 2>&1 || log "Красивые адреса: не удалось обновить. Смотрите: journalctl -u web-names -n 30"
 fi
 
@@ -1283,6 +1296,13 @@ remove_monitoring_https() {
     bash "${mon_script}" --https off
 }
 
+# Возвращает Outline Manager в браузере на http:// и удаляет его копию сертификата
+remove_outline_https() {
+    [[ -f /etc/systemd/system/outline-web.service && -f /usr/local/sbin/outline-manager.sh ]] || return 0
+    LOGD "Отключаем HTTPS в Outline Manager..."
+    bash /usr/local/sbin/outline-manager.sh --web-https off
+}
+
 remove_acme() {
     LOGI "Начинаем удаление acme.sh..."
     wn_disable
@@ -1292,6 +1312,7 @@ remove_acme() {
     remove_jackett_https
     remove_minecraft_https
     remove_monitoring_https
+    remove_outline_https
     if [ -f "$HOME/.acme.sh/acme.sh" ]; then
         ~/.acme.sh/acme.sh --uninstall
         LOGI "acme.sh и задача cron успешно удалены."
@@ -1323,7 +1344,7 @@ show_cert_path() {
 }
 
 # --- СТАТУС ПРОГРАММ И HTTPS ---
-APPS_LIST=("Nextcloud" "AdGuard Home" "3X-UI" "qBittorrent" "TorrServer" "Jackett" "Minecraft" "Web сервер")
+APPS_LIST=("Nextcloud" "AdGuard Home" "3X-UI" "qBittorrent" "TorrServer" "Jackett" "Minecraft" "Web сервер" "Outline Web")
 
 # Отвечает ли порт по HTTPS (проверка с самого сервера, имя в сертификате не проверяем)
 https_answers() {
@@ -1411,6 +1432,15 @@ app_https_state() {
             [[ -f /etc/systemd/system/server-monitoring.service ]] || return 0
             APP_STATE="off"
             f="/etc/monitoring/config"
+            if grep -q '^DOMAIN=.' "${f}" 2>/dev/null; then
+                APP_STATE="on"
+                APP_PORT=$(sed -n 's/^PORT=//p' "${f}")
+            fi
+            ;;
+        "Outline Web")
+            [[ -f /etc/systemd/system/outline-web.service ]] || return 0
+            APP_STATE="off"
+            f="/etc/outline-web/config"
             if grep -q '^DOMAIN=.' "${f}" 2>/dev/null; then
                 APP_STATE="on"
                 APP_PORT=$(sed -n 's/^PORT=//p' "${f}")
@@ -1559,6 +1589,11 @@ apps() {
     if unit minecraft-panel && [[ -f "$f" ]]; then
         s=http; [[ -n "$(jq -r '.domain // empty' "$f" 2>/dev/null)" ]] && s=https
         echo "minecraft|Панель Minecraft|${s}://127.0.0.1:$(num "$(jq -r '.port // empty' "$f" 2>/dev/null)" 8088)||"
+    fi
+    f="/etc/outline-web/config"
+    if [[ -f "$f" && -f /etc/systemd/system/outline-web.service ]]; then
+        s=http; grep -q '^DOMAIN=.' "$f" && s=https
+        echo "outline|Outline Manager|${s}://127.0.0.1:$(num "$(sed -n 's/^PORT=//p' "$f")" 8096)||"
     fi
     if [[ -f /usr/local/x-ui/x-ui ]]; then
         a=$(timeout 10 /usr/local/x-ui/x-ui setting -show true 2>/dev/null)
@@ -2044,7 +2079,7 @@ wn_show() {
 
 # Имя веб-сервера в адресе (ampere.домен): имя сервера из консоли Oracle, приведённое к виду для адреса. Не вышло: прежнее имя или вопрос
 wn_name_ok() {
-    [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] && [[ ! "$1" =~ ^(adguard|lampa|minecraft|xui|nextcloud|www)$ ]]
+    [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] && [[ ! "$1" =~ ^(adguard|lampa|minecraft|outline|xui|nextcloud|www)$ ]]
 }
 wn_web_name() {
     local n def=micro
@@ -2413,6 +2448,7 @@ http_closed_note() {
     [[ -f /usr/local/x-ui/x-ui ]] && /usr/local/x-ui/x-ui setting -getCert true 2>/dev/null | grep -qiE '^[[:space:]]*cert[[:space:]]*:[[:space:]]*[^[:space:]]' && list+=("3X-UI")
     [[ -f /etc/systemd/system/minecraft-panel.service ]] && [[ "$(jq -r '(.domain // "") != "" and .http != "on"' /etc/minecraft_panel/config.json 2>/dev/null)" == true ]] && list+=("Панель Minecraft")
     [[ -f /etc/systemd/system/server-monitoring.service ]] && grep -qs '^DOMAIN=.' /etc/monitoring/config && ! grep -q '^HTTP=on' /etc/monitoring/config && list+=("Веб-сервер")
+    [[ -f /etc/systemd/system/outline-web.service ]] && grep -qs '^DOMAIN=.' /etc/outline-web/config && ! grep -q '^HTTP=on' /etc/outline-web/config && list+=("Outline Manager")
     (( ${#list[@]} )) || return 0
     p=$(printf '%s, ' "${list[@]}")
     echo ""
