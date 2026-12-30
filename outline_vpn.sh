@@ -1189,24 +1189,77 @@ fw_warn() {
     echo -e "${RED}⚠️ Фаервол на сервере выключен.${NC} Включить: server_setup.sh (базовая настройка сервера)."
 }
 
-while true; do
-    echo ""
-    echo "=============================="
-    echo "   Outline VPN"
-    echo "=============================="
+# Шапка: состояние, адреса и подсказка, что сделать дальше
+print_home() {
+    local st="${YELLOW}не установлен${NC}" web="" https="" http="" au="" bk="" v n state hint="пункт 1 (установка)."
+    if installed; then
+        hint=""
+        state=$(docker inspect "$CT" --format '{{.State.Status}}' 2>/dev/null)
+        if [[ "$state" == running ]]; then
+            v=$(version_of "$CT"); n=$(keys_count "$STATE_DIR")
+            st="${GREEN}работает${NC} (${v:+версия $v, }ключей: ${n:-0})"
+        elif ! docker info &>/dev/null; then st="${RED}остановлен${NC} (не запущен Docker)"; hint="запустить Docker: sudo systemctl start docker"
+        elif [[ -z "$state" ]]; then
+            st="${RED}контейнер не найден${NC} (ключи на месте)"; hint="вернуть контейнер: sudo bash $STATE_DIR/start_container.sh"
+            if ct_exists "${CT}-old"; then hint="вернуть прежний контейнер: пункт 5."
+            elif [[ ! -f "$STATE_DIR/start_container.sh" ]]; then hint="сохранить копию ключей: пункт 7."; fi
+        else st="${RED}остановлен${NC}"; hint="запустить Outline: sudo docker start $CT"; fi
+
+        if (( ! ARM )); then
+            if [[ "$(docker inspect watchtower --format '{{.State.Running}}' 2>/dev/null)" == true ]]; then au="${GREEN}включено${NC} (watchtower)"
+            else au="${YELLOW}выключено${NC} (watchtower не запущен; обновить вручную: пункт 5)"; fi
+        elif [[ "$(conf_get UPDATE)" == 1 ]]; then au="${GREEN}включено${NC} (каждую ночь в 3:20)"
+        else au="${YELLOW}выключено${NC} (включить: пункт 6)"; fi
+
+        if [[ "$(conf_get BACKUP)" == 1 ]]; then bk="${GREEN}включена${NC} (каждую ночь на Google Диск)"
+        else bk="${YELLOW}выключена${NC} (включить: пункт 7 → 5)"; fi
+
+        if ! web_installed; then web="${YELLOW}не установлена${NC} (установить: пункт 8)"
+        else
+            v=$(web_version); v="${v:+ (версия $v)}"
+            if systemctl is-active --quiet "$WEB_SVC"; then web="${GREEN}работает${NC}${v}"
+            else web="${RED}остановлена${NC}${v}"; hint="${hint:-запустить веб-версию: пункт 8 → 5.}"; fi
+            if [[ -z "$(web_get DOMAIN)" ]]; then
+                web_http_url >/dev/null            # запоминает IP, чтобы не узнавать его при каждом показе меню
+                https="${YELLOW}выключен${NC} (включить: пункт 8 → 2)"
+                http="${YELLOW}открыт${NC} ($(web_http_url); закроется сам, когда включите HTTPS)"
+            else
+                https="${GREEN}включён${NC} ($(web_url))"
+                if web_http_open; then web_http_url >/dev/null; http="${YELLOW}открыт${NC} ($(web_http_url), без шифрования; закрыть: пункт 8 → 3)"
+                else http="${GREEN}закрыт${NC} (открыть: пункт 8 → 3)"; fi
+            fi
+        fi
+        # Одна, самая важная подсказка
+        if [[ -n "$hint" ]]; then :
+        elif [[ "$(conf_get BACKUP)" != 1 ]]; then hint="включить копию ключей: пункт 7 → 5."
+        elif ! web_installed; then hint="поставить Outline Manager в браузере: пункт 8."
+        elif [[ -z "$(web_get DOMAIN)" ]]; then hint="включить HTTPS: пункт 8 → 2."
+        elif web_http_open; then hint="закрыть вход по http://: пункт 8 → 3."
+        else hint="всё настроено, откройте адрес в браузере."; fi
+    fi
+    echo -e "\n${YELLOW}==================================================${NC}"
+    echo -e "${YELLOW}   Outline VPN${NC}"
+    echo -e "${YELLOW}==================================================${NC}"
+    echo -e "Outline:        ${st}"
+    [[ -n "$web" ]] && echo -e "Веб-версия:     ${web}"
+    [[ -n "$https" ]] && echo -e "HTTPS:          ${https}\nHTTP:           ${http}"
+    [[ -n "$au" ]] && echo -e "Автообновление: ${au}\nКопия ключей:   ${bk}"
+    echo -e "Следующий шаг:  ${hint}"
     fw_warn
+    echo -e "${YELLOW}==================================================${NC}"
+}
+
+while true; do
+    print_home
     echo "1. Установка Outline VPN"
     echo "2. Удаление Outline VPN"
     echo "3. Генерация ссылки-приглашения на подключение"
     echo "4. Показать строку для Outline Manager (apiUrl)"
     echo "5. Обновить Outline (ключи сохраняются)"
-    if (( ! ARM )); then echo "6. Автообновление: включено (watchtower)"
-    elif [[ "$(conf_get UPDATE)" == 1 ]]; then echo "6. Автообновление каждую ночь: включено (выключить)"
-    else echo "6. Автообновление каждую ночь: выключено (включить)"; fi
+    echo "6. Автообновление: включить или выключить"
     echo "7. Копия ключей: сохранить или восстановить (Google Диск, файл)"
-    echo "8. Outline Manager в браузере: $(web_installed && web_url || echo "не установлен (установить)")"
+    echo "8. Outline Manager в браузере"
     echo "0. Выход"
-    echo "=============================="
     read -rp "Выберите пункт [0-8]: " choice || exit 0
     case $choice in
         1) install_outline ;;
