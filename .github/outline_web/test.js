@@ -3,7 +3,7 @@ const {chromium} = require('playwright-core'), [, , url, executablePath] = proce
 const seen = (p, t) => p.getByText(t, {exact: true}).locator('visible=true').first();
 (async () => {
   const b = await chromium.launch({executablePath, args: ['--no-sandbox']});
-  for (const [name, view] of [['компьютер', {viewport: {width: 1280, height: 850}}], ['телефон', {viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true}]]) {
+  for (const [name, view] of [['компьютер', {viewport: {width: 1420, height: 616}}], ['телефон', {viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true}]]) {
     const c = await b.newContext({locale: 'ru-RU', ...view}), p = await c.newPage(), errors = [], api = [];
     p.setDefaultTimeout(20000);
     p.on('pageerror', e => errors.push(e.message));
@@ -11,10 +11,16 @@ const seen = (p, t) => p.getByText(t, {exact: true}).locator('visible=true').fir
     assert.equal((await c.request.get(url + '/main.js')).status(), 401, 'без входа страница закрыта');
     await p.goto(url + '/');
     await p.fill('#user', 'test'); await p.fill('#pass', 'test-pass-1'); await p.click('#bypass button');
+    await seen(p, /^(OK|ОК)$/).waitFor(); await p.waitForTimeout(2500);       // как человек: список под окном успевает загрузиться
     await seen(p, /^(OK|ОК)$/).click();                                   // условия использования
     await seen(p, 'Мой телефон').waitFor(); await seen(p, 'Ноутбук').waitFor();
-    for (const t of ['Пропустить', 'Ясно!'])                              // вопрос о показателях и подсказка: бывают не всегда
-      await seen(p, t).click({timeout: 3000, force: true}).catch(() => {});
+    const skip = t => seen(p, t).click({timeout: 3000, force: true}).catch(() => {});
+    await skip('Пропустить');                                             // вопрос о показателях и подсказка: бывают не всегда
+    await p.waitForTimeout(1200);
+    const tip = await seen(p, 'Ясно!').boundingBox({timeout: 1000}).catch(() => null);
+    if (tip) assert(tip.x > await p.evaluate(() => innerWidth) / 2, 'подсказка не у значка «Поделиться»');
+    if (name === 'компьютер') assert(await p.locator('#appDrawer .servers').evaluate(e => e.clientHeight > 100), 'сервера нет в списке слева');
+    await skip('Ясно!');
     await p.waitForTimeout(700);
     await p.getByText('Добавить новый ключ').locator('visible=true').first().click();
     await p.waitForTimeout(1500);
