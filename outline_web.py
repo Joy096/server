@@ -196,12 +196,14 @@ if(urls.length&&!urls.some(u=>L.getItem('lastDisplayedServer')==='manual:'+u))L.
 if(Math.min(screen.width,innerWidth)<520){const v=document.querySelector('meta[name=viewport]');if(v)v.content='width=520'}
 // Вход закончился: на страницу входа
 const f=window.fetch;window.fetch=async(...a)=>{const r=await f(...a);if(r.status===401)location.href='/_web/';return r};
-// Подсказка появляется раньше списка ключей и встаёт не туда: пока она видна, держим её на своём месте
+// Если над таблицей ключей мало места, подсказка уезжает под левую панель: пока она видна, держим её справа, у «Поделиться»
 customElements.whenDefined('outline-help-bubble').then(()=>{const P=customElements.get('outline-help-bubble').prototype,h=P.show;
-if(h)P.show=function(...x){h.apply(this,x);const t=setInterval(()=>this.hasAttribute('hidden')?clearInterval(t):this.refit(),500)}});
+if(h)P.show=function(...x){h.apply(this,x);const g=()=>{if(this.hasAttribute('hidden'))return clearInterval(t);this.refit();
+const r=this.id==='getConnectedHelpBubble'&&this.positionTarget?.getBoundingClientRect(),c=this.style;if(!r||!r.width)return;
+if(this.getBoundingClientRect().right<r.right-60){c.maxWidth=c.maxHeight='none';c.left=r.right-this.offsetWidth-20+'px';c.top=Math.max(0,r.top-this.offsetHeight-20)+'px'}},t=setInterval(g,300);g()}});
 // В невысоком окне список серверов слева сжимался до нуля: пусть прокручивается вся панель
 customElements.whenDefined('app-root').then(()=>{let n=0;const w=()=>{const s=document.querySelector('app-root')?.shadowRoot,c=s?.querySelector('#appDrawer')?.shadowRoot?.querySelector('#contentContainer');
-if(!c)return ++n<100&&setTimeout(w,100);const e=document.createElement('style');e.textContent='#appDrawer .servers{flex:1 0 auto}';s.append(e);c.style.overflowY='auto'};w()});
+if(!c)return ++n<100&&setTimeout(w,100);const e=document.createElement('style');e.textContent='#appDrawer .servers{flex:1 0 auto;scrollbar-width:none}';s.append(e);c.style.cssText+=';overflow-y:auto;scrollbar-width:thin;scrollbar-color:#5f6b70 transparent'};w()});
 addEventListener('DOMContentLoaded',()=>{const a=document.createElement('a');a.href='/_web/#set';a.title='Вход и отпечатки';a.setAttribute('aria-label',a.title);
 a.style.cssText='position:fixed;top:6px;right:6px;z-index:50;width:40px;height:40px;display:grid;place-items:center;color:#9aa5ab';
 a.innerHTML='<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>';document.body.append(a)})})()"""
