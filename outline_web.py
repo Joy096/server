@@ -204,6 +204,11 @@ if(this.getBoundingClientRect().right<r.right-60){c.maxWidth=c.maxHeight='none';
 // В невысоком окне список серверов слева сжимался до нуля: пусть прокручивается вся панель
 customElements.whenDefined('app-root').then(()=>{let n=0;const w=()=>{const s=document.querySelector('app-root')?.shadowRoot,c=s?.querySelector('#appDrawer')?.shadowRoot?.querySelector('#contentContainer');
 if(!c)return ++n<100&&setTimeout(w,100);const e=document.createElement('style');e.textContent='#appDrawer .servers{flex:1 0 auto;scrollbar-width:none}';s.append(e);c.style.cssText+=';overflow-y:auto;scrollbar-width:thin;scrollbar-color:#5f6b70 transparent'};w()});
+// Окно «Поделитесь доступом»: шрифт крупнее (просьба Vitalii)
+customElements.whenDefined('outline-share-dialog').then(()=>{const P=customElements.get('outline-share-dialog').prototype,o=P.open;
+if(o)P.open=function(...x){const r=this.shadowRoot;if(r&&!r.querySelector('#big')){const e=document.createElement('style');e.id='big';
+e.textContent='#dialog-header h3{font-size:21px;line-height:28px}#dialog-header p{font-size:16px;line-height:23px;max-width:none}#selectableInviteText,#selectableAccessKey{font-size:16px;line-height:23px;scrollbar-width:thin}#selectableAccessKey pre{font-size:15px;margin:0;overflow-wrap:anywhere}paper-button{font-size:15px}#dialog{padding:0 24px}#dialog-header{margin-bottom:14px}.button-row{margin:14px 0}#selectableInviteText{flex:0 1 auto;min-height:80px}#selectableAccessKey{flex:none;padding:14px 18px}';
+r.append(e)}return o.apply(this,x)}});
 addEventListener('DOMContentLoaded',()=>{const a=document.createElement('a');a.href='/_web/#set';a.title='Вход и отпечатки';a.setAttribute('aria-label',a.title);
 a.style.cssText='position:fixed;top:6px;right:6px;z-index:50;width:40px;height:40px;display:grid;place-items:center;color:#9aa5ab';
 a.innerHTML='<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>';document.body.append(a)})})()"""
