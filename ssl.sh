@@ -131,8 +131,6 @@ ensure_desec_challenge_cname() {
 
 create_renew_hook() {
     local domain=$1
-    LOGI "Создаем/Обновляем универсальный hook-скрипт: ${HOOK_SCRIPT_PATH}"
-
     echo "#!/bin/bash" > "${HOOK_SCRIPT_PATH}"
     echo "DOMAIN=\"${domain}\"" >> "${HOOK_SCRIPT_PATH}"
 
@@ -274,7 +272,7 @@ if [ -d "/var/snap/adguard-home/" ]; then
                     *)
                         : > "${AGH_MARK}"
                         log "AdGuard Home: HTTPS включён, адрес: ${AGH_URL}"
-                        echo -e "\033[0;32m✅ AdGuard Home: HTTPS включён. Заходите по адресу: ${AGH_URL}\033[0m"
+                        echo -e "\033[0;32m✅ AdGuard Home: HTTPS включён, адрес ${AGH_URL}\033[0m"
                         ;;
                 esac
             else
@@ -356,8 +354,7 @@ if [ -f "/etc/systemd/system/qbittorrent.service" ] && id -u qbittorrent >/dev/n
             done
             if [ "${QB_CODE}" = "200" ]; then
                 log "qBittorrent: HTTPS включён, адрес: https://${DOMAIN}:${QB_PORT}"
-                echo -e "\033[0;32m✅ qBittorrent: HTTPS включён. Заходите по адресу: https://${DOMAIN}:${QB_PORT}\033[0m"
-                echo "   (домен должен указывать на IP этого сервера; по IP страница тоже откроется, но браузер покажет предупреждение)"
+                echo -e "\033[0;32m✅ qBittorrent: HTTPS включён, адрес https://${DOMAIN}:${QB_PORT}\033[0m"
             else
                 log "qBittorrent: HTTPS не ответил за 30 секунд. Смотрите: journalctl -u qbittorrent -n 30"
                 echo -e "\033[0;31m❌ qBittorrent запущен, но HTTPS не ответил за 30 секунд. Смотрите: journalctl -u qbittorrent -n 30\033[0m"
@@ -468,7 +465,7 @@ if systemctl cat torrserver.service >/dev/null 2>&1; then
                         ;;
                     *)
                         log "TorrServer: HTTPS включён, адрес: https://${DOMAIN}:${TS_SSL_PORT}"
-                        echo -e "\033[0;32m✅ TorrServer: HTTPS включён. Заходите по адресу: https://${DOMAIN}:${TS_SSL_PORT}\033[0m"
+                        echo -e "\033[0;32m✅ TorrServer: HTTPS включён, адрес https://${DOMAIN}:${TS_SSL_PORT}\033[0m"
                         TS_HTTP_PORT=$(grep -oP '(?<=--port )\d+' "${TS_CONF}" | head -n 1)
                         TS_HTTP_PORT="${TS_HTTP_PORT:-8090}"
                         # HTTPS отвечает: обычный HTTP снаружи закрываем (внутри сервера он работает как раньше)
@@ -478,7 +475,6 @@ if systemctl cat torrserver.service >/dev/null 2>&1; then
                             [ -f /etc/torrserver-vpn.state ] && sed -i 's/^UFW_PORT_ADDED=.*/UFW_PORT_ADDED=/' /etc/torrserver-vpn.state
                             log "TorrServer: вход по http:// закрыт."
                         fi
-                        echo "   В приложениях (TS на телефоне/ТВ и др.) указывайте адрес сервера с https://"
                         ;;
                 esac
             else
@@ -724,8 +720,7 @@ jackett_https() {
     fi
 
     log "Jackett: HTTPS включён, адрес: https://${DOMAIN}:${tls_port}"
-    echo -e "\033[0;32m✅ Jackett: HTTPS включён. Заходите по адресу: https://${DOMAIN}:${tls_port}\033[0m"
-    echo "   Если ссылка сразу не открылась, подождите 1-2 минуты и обновите страницу: Jackett после перезапуска запускается не сразу."
+    echo -e "\033[0;32m✅ Jackett: HTTPS включён, адрес https://${DOMAIN}:${tls_port}\033[0m"
     return 0
 }
 
@@ -787,8 +782,48 @@ fi
 touch /run/ssl_sh_done      # сертификат поставлен в программы: ssl.sh покажет, у каких закрыт http://
 log "====== Развертывание для ${DOMAIN} завершено. ======"; echo "" >> "${LOG_FILE}"
 EOF
-    chmod +x "${HOOK_SCRIPT_PATH}"
-    LOGI "Hook-скрипт успешно создан/обновлен."
+    chmod +x "${HOOK_SCRIPT_PATH}" || LOGE "Не удалось записать ${HOOK_SCRIPT_PATH}, проверьте место на диске."
+}
+
+# Ставит сертификат домена $1 в программы и собирает итог для списка «Адреса программ» (SITE_ROWS), сам список печатает show_sites или wn_show.
+# Строка «✅ Название: HTTPS включён, адрес https://...» становится «Название|адрес», любая другая (ошибка, предупреждение) сохраняется как есть: «|текст»
+SITE_ROWS=()
+run_hook() {
+    local line re='✅ (.+): HTTPS включён, адрес (https://[^[:space:]]+)$'
+    SITE_ROWS=()
+    echo ""
+    echo "Обновляю сертификат $1 в программах, это займёт до минуты..."
+    while IFS= read -r line; do
+        line=$(sed 's/\x1b\[[0-9;]*m//g; s/[[:space:]]*$//' <<< "$line")
+        if [[ "$line" =~ $re ]]; then SITE_ROWS+=("${BASH_REMATCH[1]}|${BASH_REMATCH[2]}")
+        elif [[ -n "$line" && "$line" != *"Вход по http:// закрыт." ]]; then SITE_ROWS+=("|${line}"); fi
+    done < <("${HOOK_SCRIPT_PATH}" "$1" 2>&1)
+}
+
+# Одна строка списка: $1 название, $2 адрес. Ширину считаем в символах: printf считает кириллицу байтами
+site_row() {
+    local LC_ALL=C.UTF-8 pad="$1"
+    while (( ${#pad} < 17 )); do pad+=" "; done
+    echo -e " ✅ ${pad}${green}$2${plain}"
+}
+
+# Печатает собранное в SITE_ROWS, кроме программ из $1 (названия через |): у них есть красивый адрес
+site_rows() {
+    local row
+    for row in "${SITE_ROWS[@]}"; do
+        if [[ "$row" == "|"* ]]; then
+            case "$row" in "|❌"*) echo -e " ${red}${row#|}${plain}" ;; *) echo -e " ${yellow}${row#|}${plain}" ;; esac
+        elif [[ "|$1|" != *"|${row%%|*}|"* ]]; then site_row "${row%%|*}" "${row#*|}"; fi
+    done
+    SITE_ROWS=()
+}
+
+# Список без красивых адресов. Если его уже показал wn_show, молчит
+show_sites() {
+    (( ${#SITE_ROWS[@]} )) || return 0
+    echo ""
+    echo "Адреса программ:"
+    site_rows
 }
 
 # --- Выбор провайдера и получение credentials ---
@@ -1009,16 +1044,14 @@ ssl_cert_issue_and_deploy() {
     fi
     create_renew_hook "${TARGET_DOMAIN}"
     acme_set_hook "${dir}" "${HOOK_SCRIPT_PATH}"
-    LOGI "Установка сертификата во все обнаруженные программы..."
-    "${HOOK_SCRIPT_PATH}" "${TARGET_DOMAIN}"
-    LOGI "Готово! Сертификат установлен и продлевается сам."
+    run_hook "${TARGET_DOMAIN}"
     if (( names )); then wn_enable && wn_offer_old; fi
+    show_sites
 }
 
 # Пункт 2. Сертификат в новые программы, красивые адреса, удаление старого домена
 sync_certificates() {
     local domain input_domain d
-    LOGI "Синхронизация сертификатов с установленными приложениями..."
     if [[ -z "$(ls -A "${CERT_BASE_DIR}" 2>/dev/null)" ]]; then
         LOGE "Сертификаты еще не были выпущены. Сначала выполните пункт 1."
         return
@@ -1046,14 +1079,10 @@ sync_certificates() {
         return
     fi
 
-    echo ""
     create_renew_hook "$domain"
-
-    LOGI "Запускаем развертывание сертификата для ${domain} (без перевыпуска)..."
-    "${HOOK_SCRIPT_PATH}" "$domain"
-
-    LOGI "Синхронизация завершена. Сертификат установлен во все обнаруженные службы."
+    run_hook "$domain"
     wn_sync "$domain"
+    show_sites
 }
 
 # Выключает HTTPS в qBittorrent и удаляет его копию сертификата (иначе qBittorrent остался бы с путями к удалённым файлам)
@@ -1583,7 +1612,7 @@ apps() {
         a="${WEB_NAME:-$(cat "${WN}/web_name" 2>/dev/null)}"
         a="${a:-$(grep -m 1 '^monitor-' "${WN}/names" 2>/dev/null)}"
         if [[ -z "$a" ]]; then a=micro; [[ "$(uname -m)" == aarch64 ]] && a=ampere; fi
-        echo "${a}|Web сервер|${s}://127.0.0.1:$(num "$(sed -n 's/^PORT=//p' "$f")" 8095)||"
+        echo "${a}|Веб-сервер|${s}://127.0.0.1:$(num "$(sed -n 's/^PORT=//p' "$f")" 8095)||"
     fi
     f="/etc/minecraft_panel/config.json"
     if unit minecraft-panel && [[ -f "$f" ]]; then
@@ -2056,23 +2085,27 @@ wn_nextcloud_name() {
 
 # Список адресов с проверкой изнутри сервера: ответ программы и сертификат. Не ответившие программы кладёт в WN_FAIL
 wn_show() {
-    local domain name title up path bad code url
+    local domain name title up path bad code url line titles="" lines=()
     domain=$(wn_get DOMAIN)
-    echo ""
-    echo " Красивые адреса этого сервера:"
     WN_FAIL=()
     while IFS='|' read -r name title up path bad; do
         [[ -n "$name" ]] && grep -qxF "$name" "${WN_DIR}/names" 2>/dev/null || continue
         WN_FAIL+=("$title")
+        titles+="|${title}"
         url="https://${name}.${domain}/${path}"
-        if [[ -n "$bad" ]]; then echo -e " ❌ ${red}${title}: закрыт, ${bad}${plain}"; continue; fi
+        if [[ -n "$bad" ]]; then lines+=(" ❌ ${red}${title}: закрыт, ${bad}${plain}"); continue; fi
         code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 --resolve "${name}.${domain}:443:$(wn_nginx_ip)" "$url" 2>/dev/null)
         case "$code" in
-            ""|000) echo -e " ❌ ${red}${title}: ${url} (nginx не ответил или сертификат не подходит)${plain}" ;;
-            502|503|504) echo -e " ❌ ${red}${title}: ${url} (программа остановлена)${plain}" ;;
-            *) echo -e " ✅ ${title}: ${green}${url}${plain}"; unset 'WN_FAIL[-1]' ;;
+            ""|000) lines+=(" ❌ ${red}${title}: ${url} (nginx не ответил или сертификат не подходит)${plain}") ;;
+            502|503|504) lines+=(" ❌ ${red}${title}: ${url} (программа остановлена)${plain}") ;;
+            *) [[ -n "$path" ]] || url="${url%/}"
+                lines+=("$(site_row "$title" "$url")"); unset 'WN_FAIL[-1]' ;;
         esac
     done < <("${WN_SCRIPT}" apps)
+    # После пунктов 1 и 2 список общий: сначала программы на адресах с портами, потом красивые адреса
+    echo ""
+    if (( ${#SITE_ROWS[@]} )); then echo "Адреса программ:"; site_rows "${titles#|}"; else echo "Красивые адреса этого сервера:"; fi
+    for line in "${lines[@]}"; do echo -e "$line"; done
     [[ "$(cat "${WN_DIR}/root" 2>/dev/null)" == adguard ]] && echo "    DNS на устройствах (DoH, DoT, «Частный DNS»): $(agh_tls_get "${AGH_YAML}" server_name)"
     return 0
 }
@@ -2129,7 +2162,6 @@ wn_preflight() {
 # Пункт 2: включить адреса на домене $1 или обновить уже включённые
 wn_sync() {
     local plugin
-    echo ""
     wn_preflight || return 1
     if wn_on; then
         WN_DOMAIN=$(wn_get DOMAIN); WN_PROVIDER=$(wn_get PROVIDER); WN_ZONE=$(wn_get ZONE)
@@ -2143,6 +2175,8 @@ wn_sync() {
         # Сертификат поддомена проверяется через корневой домен, записи тоже создаются в нём
         plugin=$(sed -n "s/^Le_ChallengeAlias='\([^',]*\).*/\1/p" "$HOME/.acme.sh/$1_ecc/$1.conf" 2>/dev/null | head -n 1)
         [[ -n "$plugin" && "$1" == *".$plugin" ]] && WN_ZONE="$plugin"
+        show_sites
+        echo ""
         echo "Программы могут открываться без портов: $(printf "%s.$1  " "${WN_APPS[@]}")"
         echo "Прежние адреса с портами у этих программ закроются. TorrServer, qBittorrent и Jackett останутся на адресах с портами."
         wn_yes "Включить?" || { echo "Адреса с портами оставлены."; return 1; }
@@ -2206,10 +2240,10 @@ remove_one_domain() {
     [[ "$a" =~ ^[YyДд]$ ]] || { echo "Отменено. Ничего не изменено."; return; }
     wn_disable
     if [[ "$(wn_hook_domain)" != "$keep" ]]; then
-        LOGI "Ставлю в программы сертификат ${keep}..."
         create_renew_hook "$keep"
         acme_set_hook "$HOME/.acme.sh/${keep}_ecc" "${HOOK_SCRIPT_PATH}"
-        "${HOOK_SCRIPT_PATH}" "$keep"
+        run_hook "$keep"
+        show_sites
         if [[ ! -s "${CERT_BASE_DIR}/${keep}/fullchain.pem" ]]; then
             LOGE "Сертификат ${keep} не установился, ${x} не удаляю. Подробности: /root/acme_renew.log"
             return 1
@@ -2290,9 +2324,8 @@ wn_offer_old() {
         if [[ ! "$a" =~ ^[YyДд]$ ]]; then echo "Оставлен, работают оба. Удалить позже: пункт 2 или 4."; continue; fi
         if (( ! done )); then
             if [[ "$(wn_hook_domain)" != "$cur" ]]; then
-                LOGI "Ставлю в программы сертификат ${cur}..."
                 create_renew_hook "$cur"
-                "${HOOK_SCRIPT_PATH}" "$cur"
+                run_hook "$cur"
             fi
             wn_show
             if [[ ! -s "${CERT_BASE_DIR}/${cur}/fullchain.pem" ]] || (( ${#WN_FAIL[@]} )); then
@@ -2379,9 +2412,7 @@ wn_enable() {
     (( reopen )) && [[ -f "${WN_DIR}/closed" ]] && { "${WN_SCRIPT}" ports open; : > "${WN_DIR}/closed"; }
     [[ -f "${WN_DIR}/closed" ]] && "${WN_SCRIPT}" ports close >/dev/null      # новая программа могла открыть свой порт
 
-    LOGI "Красивые адреса включены."
     wn_show
-    echo ""
     if [[ "${WN_PROVIDER}" != 3 ]]; then
         for name in "${names[@]}"; do
             getent ahostsv4 "${name}.${WN_DOMAIN}" | awk '{print $1}' | grep -qxF "${WN_IP}" || missing+=("$name")
