@@ -1,7 +1,7 @@
 {
   "version": "1.23.0",
-  "tag": "outline-web-1.23.0-1",
-  "sha256": "313469d5807afea9b5c092a046c58830963de13697f57e92ad957494386ee9e3",
+  "tag": "outline-web-1.23.0-3",
+  "sha256": "a1cded2a37c07dbcab8611b109fdfd2fa37a181858d938634a977d3a95687210",
   "source": "manager_linux/v1.23.0-rc.1",
-  "checked": "2026-12-29"
+  "checked": "2026-12-30"
 }
