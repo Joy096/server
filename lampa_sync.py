@@ -32,6 +32,7 @@ CODE_TTL = 300              # сколько секунд живёт код по
 MAX_BODY, MAX_PUT, MAX_GET = 2_000_000, 500, 500
 MAX_RECORDS, MAX_VALUE, MAX_DEVICES = 20000, 8000, 20
 MODELS_URL = "https://storage.googleapis.com/play_public/supported_devices.csv"     # список моделей Android от Google
+PLAIN_RE = re.compile(r"(Телефон|Телевизор|Телевізор|Планшет|Компьютер|Комп’ютер)( \d+)?")       # имя по умолчанию
 KEY_RE = re.compile(r"[a-z]{1,8}:[^\x00-\x1f]{1,200}")
 
 
@@ -70,7 +71,7 @@ class Store:
             "CREATE INDEX IF NOT EXISTS records_rev ON records(rev);"
             "CREATE TABLE IF NOT EXISTS codes(code TEXT PRIMARY KEY, until INT);")
         self.db.execute("BEGIN IMMEDIATE")
-        # Появились позже: вид (tv, phone...), модель, 1 = имя больше не меняем сами
+        # Появились позже: вид (tv, phone...), модель, имя: 0 = ещё не искали, 1 = готово, 2 = не нашли
         have = {r[1] for r in self.db.execute("PRAGMA table_info(devices)")}
         for c, kind in (("kind", "TEXT DEFAULT ''"), ("model", "TEXT DEFAULT ''"), ("named", "INT DEFAULT 0")):
             if c not in have:
@@ -108,11 +109,14 @@ def free_name(db, name, dev=0):
 
 def market_name(model):
     """Модель из браузера (2107113SG) → название из магазина (Xiaomi 11T Pro). Пусто: в списке нет или подходит нескольким."""
-    found = set()
+    found, same = set(), set()
     with urllib.request.urlopen(MODELS_URL, timeout=30) as r:
         for row in csv.reader(recode(r)):
             if len(row) == 4 and row[3] == model:
                 found.add((row[0], row[1]))
+            elif len(row) == 4 and row[1].lower() == model.lower():
+                same.add((row[0], row[1]))      # прошивка сама сообщает понятное название
+    found = found or same
     brands = {b for b, _ in found}
     if len(brands) != 1:
         return ""
@@ -314,6 +318,10 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, conf):
         self.conf, self.tries, self.lock, self.looked = conf, {}, threading.Lock(), {}
+        with Store() as db:
+            for dev, name, named in db.execute("SELECT id, name, named FROM devices WHERE named>0").fetchall():
+                if named == 2 or PLAIN_RE.fullmatch(name):
+                    db.execute("UPDATE devices SET named=0 WHERE id=?", (dev,))
         self.pretty, self.tls, self.slots = read(f"{CONF}/pretty").strip(), None, threading.BoundedSemaphore(40)
         if conf["DOMAIN"]:
             self.tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
@@ -328,10 +336,10 @@ class Server(ThreadingHTTPServer):
         try:
             name = market_name(model)
             with Store() as db:
-                # Не нашли: больше не ищем, остаётся «Телевизор»
+                # Не нашли: остаётся «Телефон», снова попробуем после перезапуска
                 row = db.execute("SELECT name FROM devices WHERE id=? AND named=0", (dev,)).fetchone()
                 if row:
-                    db.execute("UPDATE devices SET name=?, named=1 WHERE id=?", (free_name(db, name, dev) if name else row[0], dev))
+                    db.execute("UPDATE devices SET name=?, named=? WHERE id=?", (free_name(db, name, dev) if name else row[0], 1 if name else 2, dev))
             print(f"Устройство {dev}: модель {model}, название: {name or 'нет в списке'}", flush=True)
         except (OSError, ValueError, csv.Error, sqlite3.Error) as e:
             print(f"Не удалось узнать название модели: {e}", flush=True)
