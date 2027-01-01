@@ -35,6 +35,15 @@ NOTIFY_WS_PY="/usr/local/sbin/lampa-notify-ws.py"    # слушатель сок
 NOTIFY_EVERY="10min"                                 # как часто проверять колокольчик (для systemd)
 NOTIFY_EVERY_TXT="10 минут"                          # то же словами, для сообщений на экране
 
+# Синхронизация Lampa между устройствами (пункт 7): своя маленькая служба, данные в одном файле
+SYNC_URL="https://raw.githubusercontent.com/Joy096/server/refs/heads/main"
+SYNC_SVC="lampa-sync"                                # служба и пользователь, под которым она работает
+SYNC_DIR="/usr/local/lib/lampa-sync"                 # программа lampa_sync.py
+SYNC_CONF="/etc/lampa-sync"                          # порт, домен, копия сертификата
+SYNC_STATE="/var/lib/lampa-sync"                     # data.db: места остановки и подключённые устройства
+SYNC_UNIT="/etc/systemd/system/lampa-sync.service"
+SYNC_PORT=8097                                       # первый порт, который пробуем при установке
+
 # Проверка запуска от root
 if [[ $EUID -ne 0 ]]; then
     echo "❌ Ошибка: Этот скрипт должен выполняться от root!"
@@ -451,7 +460,7 @@ uninstall_lampa_internal() {
 
 # Удаление из меню: всё сразу или по компонентам
 uninstall_lampa() {
-    local has_site=0 has_files=0 has_cron=0 has_ufw=0 has_nginx=0 has_notify=0 pkgs="" pkg ports port others sc
+    local has_site=0 has_files=0 has_cron=0 has_ufw=0 has_nginx=0 has_notify=0 has_sync=0 pkgs="" pkg ports port others sc
     echo ""
     echo "Удаление Lampa"
     [[ -f "$NGINX_CONF_FILE" || -L "$NGINX_SITES_ENABLED/$NGINX_CONF_NAME" ]] && has_site=1
@@ -460,12 +469,13 @@ uninstall_lampa() {
     ports=$(lampa_ufw_ports | tr '\n' ' '); ports="${ports% }"
     [[ -n "$ports" ]] && has_ufw=1
     notify_installed && has_notify=1
+    sync_installed && has_sync=1
     for pkg in $PKGS_ADDED; do
         pkg_installed "$pkg" || continue
         if [[ "$pkg" == "nginx" ]]; then has_nginx=1; else pkgs="${pkgs:+$pkgs }$pkg"; fi
     done
 
-    if (( has_site + has_files + has_cron + has_ufw + has_nginx + has_notify == 0 )) && [[ -z "$pkgs" ]]; then
+    if (( has_site + has_files + has_cron + has_ufw + has_nginx + has_notify + has_sync == 0 )) && [[ -z "$pkgs" ]]; then
         echo "ℹ️ Удалять нечего: Lampa не установлена."
         rm -f "$STATE_FILE"
         return 0
@@ -478,6 +488,7 @@ uninstall_lampa() {
     (( has_cron ))  && echo "  • автообновление: задача cron (ежедневно в 3:00), скрипт ${LAMPA_UPDATER} и журнал ${LOG_FILE}"
     (( has_ufw ))   && echo "  • правило UFW (Lampa HTTP): порт ${ports}"
     (( has_notify )) && echo "  • уведомления Lampa в Telegram: служба ${NOTIFY_UNIT}, скрипт ${NOTIFY_WORKER}, настройки ${NOTIFY_CONF} (бот и вход в CUB)"
+    (( has_sync )) && echo "  • синхронизация между устройствами: служба ${SYNC_SVC}, места остановки на сервере (${SYNC_STATE})"
     (( has_nginx )) && echo "  • пакет nginx (поставлен скриптом при установке Lampa)"
     [[ -n "$pkgs" ]] && echo "  • другие пакеты, поставленные скриптом: ${pkgs}"
     if (( has_nginx )); then
@@ -498,15 +509,16 @@ uninstall_lampa() {
     echo "0. Отмена"
     read -rp "Выберите [0-2]: " sc
 
-    local d_site=0 d_files=0 d_cron=0 d_ufw=0 d_nginx=0 d_pkg=0 d_notify=0
+    local d_site=0 d_files=0 d_cron=0 d_ufw=0 d_nginx=0 d_pkg=0 d_notify=0 d_sync=0
     case "$sc" in
-        1) d_site=$has_site; d_files=$has_files; d_cron=$has_cron; d_ufw=$has_ufw; d_nginx=$has_nginx; d_notify=$has_notify; [[ -n "$pkgs" ]] && d_pkg=1 ;;
+        1) d_site=$has_site; d_files=$has_files; d_cron=$has_cron; d_ufw=$has_ufw; d_nginx=$has_nginx; d_notify=$has_notify; d_sync=$has_sync; [[ -n "$pkgs" ]] && d_pkg=1 ;;
         2)
             (( has_site ))  && ask_no "Удалить сайт Lampa из nginx?" && d_site=1
             (( has_files )) && ask_no "Удалить файлы Lampa (${INSTALL_DIR} и ${SOURCE_DIR})?" && d_files=1
             (( has_cron ))  && ask_no "Удалить автообновление (cron, скрипт и журнал)?" && d_cron=1
             (( has_ufw ))   && ask_no "Удалить правило UFW (порт ${ports})?" && d_ufw=1
             (( has_notify )) && ask_no "Удалить уведомления Lampa в Telegram (служба, бот и вход в CUB)?" && d_notify=1
+            (( has_sync )) && ask_no "Удалить синхронизацию между устройствами (служба и места остановки на сервере)?" && d_sync=1
             (( has_nginx )) && ask_no "Удалить пакет nginx?" && d_nginx=1
             [[ -n "$pkgs" ]] && ask_no "Удалить пакеты (${pkgs})?" && d_pkg=1
             ;;
@@ -517,7 +529,7 @@ uninstall_lampa() {
     local extra=()
     if (( d_nginx && has_site && !d_site )); then d_site=1; extra+=("сайт Lampa в nginx (он работает только на пакете nginx)"); fi
 
-    if (( d_site + d_files + d_cron + d_ufw + d_nginx + d_pkg + d_notify == 0 )); then echo "Ничего не выбрано."; return 0; fi
+    if (( d_site + d_files + d_cron + d_ufw + d_nginx + d_pkg + d_notify + d_sync == 0 )); then echo "Ничего не выбрано."; return 0; fi
 
     echo ""
     echo "Будет удалено:"
@@ -526,6 +538,7 @@ uninstall_lampa() {
     (( d_cron ))  && echo "  ✗ автообновление (cron, скрипт и журнал)"
     (( d_ufw ))   && echo "  ✗ правило UFW (порт ${ports})"
     (( d_notify )) && echo "  ✗ уведомления Lampa в Telegram (служба, скрипт, настройки)"
+    (( d_sync )) && echo "  ✗ синхронизация между устройствами (служба и места остановки на сервере)"
     (( d_nginx )) && echo "  ✗ пакет nginx (с проверкой, не нужен ли он другим программам)"
     (( d_pkg ))   && echo "  ✗ пакеты: ${pkgs}"
     if (( ${#extra[@]} )); then
@@ -537,6 +550,7 @@ uninstall_lampa() {
 
     (( d_cron ))  && rm_lampa_cron
     (( d_notify )) && { echo ""; rm_notify; notify_offer_purge_pkgs; }
+    (( d_sync )) && { echo ""; sync_remove; }
     (( d_site ))  && { if (( d_nginx )); then rm_lampa_site no_reload; else rm_lampa_site; fi; }
     (( d_files )) && rm_lampa_files
     (( d_ufw ))   && rm_lampa_ufw
@@ -2365,6 +2379,260 @@ notify_menu() {
     done
 }
 
+# ==================== Синхронизация Lampa между устройствами ====================
+# Телевизор и телефон (плагин HDrezka для Lampa) хранят здесь места остановки. Пускаются только устройства, подключённые по коду.
+
+sync_installed() { [[ -f "$SYNC_UNIT" && -f "$SYNC_CONF/config" ]]; }
+sync_get() { sed -n "s/^$1=//p" "$SYNC_CONF/config" 2>/dev/null | head -n 1; }
+# Записать настройки: порт, домен, папка сертификата, on = http:// открыт и при включённом HTTPS
+sync_put() { printf 'PORT=%s\nDOMAIN=%s\nCERT_DIR=%s\nHTTP=%s\n' "$1" "$2" "$3" "$4" > "$SYNC_CONF/config.new" && chmod 644 "$SYNC_CONF/config.new" && mv "$SYNC_CONF/config.new" "$SYNC_CONF/config"; }
+# Команды к данным идут от пользователя службы: иначе файл базы стал бы недоступен ей самой
+sync_py() { runuser -u "$SYNC_SVC" -- python3 -I "$SYNC_DIR/lampa_sync.py" "$@"; }
+sync_https() { [[ -n "$(pretty_url sync)" || -n "$(sync_get DOMAIN)" ]]; }
+
+sync_http_url() {
+    LAMPA_IP="${LAMPA_IP:-$(curl -4 -s -m 5 https://api.ipify.org)}"
+    echo "http://${LAMPA_IP:-IP_СЕРВЕРА}:$(sync_get PORT)"
+}
+sync_url() {
+    if [[ -n "$(pretty_url sync)" ]]; then pretty_url sync
+    elif [[ -n "$(sync_get DOMAIN)" ]]; then echo "https://$(sync_get DOMAIN):$(sync_get PORT)"
+    else sync_http_url; fi
+}
+
+# Порт в файрволе: $1 = open или close, $2 = порт. Кроме UFW правим iptables: в образах Ubuntu от Oracle там свой запрет
+sync_firewall() {
+    local f="/etc/iptables/rules.v4" rule=(INPUT -p tcp --dport "$2" -j ACCEPT) line="-A INPUT -p tcp -m tcp --dport $2 -j ACCEPT" n tmp
+    if command -v ufw > /dev/null; then
+        if [[ "$1" == open ]]; then ufw allow "$2/tcp" comment "Lampa Sync" > /dev/null 2>&1; else ufw --force delete allow "$2/tcp" > /dev/null 2>&1; fi
+    fi
+    command -v iptables > /dev/null || return 0
+    if [[ "$1" == open ]]; then
+        n=$(iptables -L INPUT --line-numbers -n 2>/dev/null | awk '$2=="REJECT" || $2=="DROP" {print $1; exit}')
+        [[ -n "$n" ]] || return 0
+        iptables -C "${rule[@]}" 2>/dev/null || iptables -I INPUT "$n" "${rule[@]:1}"
+    else
+        while iptables -C "${rule[@]}" 2>/dev/null; do iptables -D "${rule[@]}" || break; done
+    fi
+    [[ -f "$f" ]] || return 0
+    tmp=$(mktemp) || return 1
+    awk -v l="$line" -v m="$1" '$0==l {next} m=="open" && !d && /^-A INPUT .*-j (REJECT|DROP)/ {print l; d=1} {print}' "$f" > "$tmp" && cat "$tmp" > "$f"
+    rm -f "$tmp"
+}
+sync_port_closed() { grep -qsE "^(ufw|ipt) $(sync_get PORT)(/tcp)?$" /etc/web-names/closed; }
+
+# Скачать программу. SYNC_NEW=1: появилась новая версия. Код 0: файл на месте
+sync_download() {
+    local tmp; SYNC_NEW=0
+    tmp=$(mktemp) || return 1
+    if curl -fsSL --max-time 30 -o "$tmp" "$SYNC_URL/lampa_sync.py" \
+        && python3 -I -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), "lampa_sync", "exec")' "$tmp" 2>/dev/null \
+        && ! cmp -s "$tmp" "$SYNC_DIR/lampa_sync.py"; then
+        install -d -m 755 "$SYNC_DIR" && install -m 644 "$tmp" "$SYNC_DIR/lampa_sync.py" && SYNC_NEW=1
+    fi
+    rm -f "$tmp"
+    [[ -f "$SYNC_DIR/lampa_sync.py" ]]
+}
+
+sync_write_unit() {
+    cat > "$SYNC_UNIT" <<UNIT_EOF
+[Unit]
+Description=Lampa sync between devices
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$SYNC_SVC
+Group=$SYNC_SVC
+StateDirectory=lampa-sync
+StateDirectoryMode=0700
+Environment=MALLOC_ARENA_MAX=1
+ExecStartPre=+/usr/bin/python3 -I $SYNC_DIR/lampa_sync.py --prepare
+ExecStart=/usr/bin/python3 -I $SYNC_DIR/lampa_sync.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+    systemctl daemon-reload
+    systemctl enable "$SYNC_SVC" > /dev/null 2>&1
+}
+
+sync_restart() {
+    local i
+    systemctl reset-failed "$SYNC_SVC" 2>/dev/null
+    systemctl restart "$SYNC_SVC"
+    for i in 1 2 3 4 5 6 7 8; do
+        sleep 1
+        ss -tlnH "sport = :$(sync_get PORT)" 2>/dev/null | grep -q . && systemctl is-active --quiet "$SYNC_SVC" && return 0
+    done
+    echo "❌ Синхронизация не запустилась. Последние строки журнала:"
+    journalctl -u "$SYNC_SVC" -n 10 --no-pager
+    return 1
+}
+
+sync_install() {
+    local port pkg need=()
+    for pkg in python3 curl openssl; do command -v "$pkg" > /dev/null || need+=("$pkg"); done
+    if (( ${#need[@]} )); then
+        echo "Ставлю: ${need[*]}..."
+        apt-get update -qq < /dev/null > /dev/null 2>&1; apt-get install -y "${need[@]}" < /dev/null > /dev/null 2>&1 || { echo "❌ Не удалось установить: ${need[*]}."; return 1; }
+    fi
+    sync_download || { echo "❌ Не удалось скачать программу. Проверьте интернет и попробуйте снова."; return 1; }
+    port=$SYNC_PORT
+    while ! is_port_available "$port"; do port=$((port + 1)); done
+    id "$SYNC_SVC" > /dev/null 2>&1 || useradd -r -M -d /nonexistent -s /usr/sbin/nologin "$SYNC_SVC" || return 1
+    install -d -m 750 -g "$SYNC_SVC" "$SYNC_CONF"
+    sync_put "$port" "" "" ""
+    sync_write_unit
+    sync_firewall open "$port"
+    sync_restart || return 1
+    echo "✅ Синхронизация установлена. Адрес: $(sync_url)"
+    echo ""
+    echo "Этот адрес уже работает, но без шифрования. С доменом адрес может быть https://"
+    if ask_no "Включить HTTPS сейчас (откроется ssl.sh)?"; then sync_ssl; else echo "Оставлен http://. Включить HTTPS позже: пункт 4 этого меню."; fi
+    sync_code
+}
+
+# Код для первого устройства; остальные можно добавлять и отсюда, и в Lampa («Додати пристрій»)
+sync_code() {
+    local code; code=$(sync_py --code)
+    [[ "$code" =~ ^[0-9]{6}$ ]] || { echo "❌ Не удалось получить код. Посмотрите журнал: пункт 6."; return 1; }
+    echo ""
+    echo -e "${GREEN}==================================================${NC}"
+    echo -e "${GREEN}  Адрес: $(sync_url)${NC}"
+    echo -e "${GREEN}  Код:   ${code:0:3} ${code:3}${NC}"
+    echo -e "${GREEN}==================================================${NC}"
+    echo "На телевизоре или телефоне: Lampa → Настройки → HDrezka → «Синхронизация» → «Подключить»."
+    echo "Введите адрес и код. Код действует 5 минут и только для одного устройства."
+}
+
+sync_devices() {
+    local list id name seen via n
+    list=$(sync_py --devices)
+    [[ -n "$list" ]] || { echo "Подключённых устройств пока нет. Добавить: пункт 1."; return 0; }
+    echo "Подключённые устройства:"
+    while IFS='|' read -r id name seen via; do echo "  ${id}. ${name}: ${seen}, ${via}"; done <<< "$list"
+    read -rp "Номер устройства, чтобы отключить его [Enter = ничего не менять]: " n
+    [[ -n "$n" ]] || return 0
+    if [[ "$n" =~ ^[0-9]+$ ]] && sync_py --unlink "$n"; then echo "✅ Устройство отключено. Места остановки на нём и на сервере остались."; else echo "❌ Такого номера в списке нет."; fi
+}
+
+sync_ssl() {
+    local tmp
+    echo "Сейчас откроется ssl.sh. Пункт 1 выпускает сертификат, пункт 2 ставит уже выпущенный и добавляет красивый адрес. Пункт 0 вернёт сюда."
+    tmp=$(mktemp) || return 1
+    if curl -fsSL --max-time 30 -o "$tmp" "$SYNC_URL/ssl.sh" && head -n 1 "$tmp" | grep -q '^#!.*bash'; then bash "$tmp"; else echo "❌ Не удалось скачать ssl.sh. Проверьте интернет и попробуйте снова."; fi
+    rm -f "$tmp"
+    sync_tidy
+    echo "Адрес синхронизации: $(sync_url)"
+}
+
+# С красивым адресом порт снаружи не нужен. Закрываем, когда все устройства сами перешли на новый адрес
+sync_tidy() {
+    local port; port=$(sync_get PORT)
+    [[ -n "$(pretty_url sync)" && "$(sync_get HTTP)" != on ]] && ! sync_port_closed || return 0
+    python3 -I "$SYNC_DIR/lampa_sync.py" --prepare
+    [[ -z "$(sync_py --pending)" ]] || return 0
+    sync_firewall close "$port"
+    printf 'ufw %s/tcp\nipt %s\n' "$port" "$port" >> /etc/web-names/closed
+    echo "✅ Все устройства перешли на $(pretty_url sync), порт ${port} закрыт."
+}
+
+sync_toggle_http() {
+    local port list; port=$(sync_get PORT)
+    if ! sync_https; then echo "HTTPS выключен, поэтому синхронизация и так работает по http://. Включить HTTPS: пункт 4."; return 0; fi
+    if [[ "$(sync_get HTTP)" == on ]]; then
+        sync_put "$port" "$(sync_get DOMAIN)" "$(sync_get CERT_DIR)" ""
+        sync_restart && echo "✅ Вход по http:// закрыт. Устройства сами перейдут на $(sync_url), как только Lampa на них будет открыта."
+        sync_tidy
+        return
+    fi
+    list=$(sync_py --pending)
+    if [[ -n "$list" && -n "$(pretty_url sync)" ]] && ! sync_port_closed; then
+        echo "Данные по http:// уже не принимаются. Порт ${port} ждёт устройства, которые ещё не узнали новый адрес:"
+        sed 's/^/  • /' <<< "$list"
+        echo "Откройте на них Lampa, и порт закроется сам при следующем входе в это меню."
+        if ask_no "Закрыть порт сейчас? На этих устройствах адрес придётся поменять вручную"; then
+            sync_firewall close "$port"; printf 'ufw %s/tcp\nipt %s\n' "$port" "$port" >> /etc/web-names/closed
+            echo "✅ Порт ${port} закрыт."
+            return
+        fi
+    fi
+    ask_no "Открыть вход по http://? Нужен, только если сломался HTTPS: данные идут без шифрования" || return 0
+    sync_put "$port" "$(sync_get DOMAIN)" "$(sync_get CERT_DIR)" on
+    sync_firewall open "$port"
+    [[ -f /etc/web-names/closed ]] && sed -i -E "/^(ufw|ipt) ${port}(\/tcp)?$/d" /etc/web-names/closed
+    sync_restart && echo "✅ Вход по http:// открыт: $(sync_http_url). Когда почините HTTPS, закройте его этим же пунктом."
+}
+
+sync_remove() {
+    local port; port=$(sync_get PORT)
+    systemctl disable --now "$SYNC_SVC" > /dev/null 2>&1
+    [[ -n "$port" ]] && sync_firewall close "$port"
+    [[ -n "$port" && -f /etc/web-names/closed ]] && sed -i -E "/^(ufw|ipt) ${port}(\/tcp)?$/d" /etc/web-names/closed
+    rm -f "$SYNC_UNIT"; systemctl daemon-reload
+    rm -rf "${SYNC_DIR:?}" "${SYNC_CONF:?}" "${SYNC_STATE:?}"
+    id "$SYNC_SVC" > /dev/null 2>&1 && userdel "$SYNC_SVC" 2>/dev/null
+    echo "✅ Синхронизация удалена. Места остановки на самих устройствах остались."
+    [[ -n "$(pretty_url sync)" ]] && echo "ℹ️ Адрес $(pretty_url sync) исчезнет после пункта 2 в ssl.sh."
+}
+
+sync_menu() {
+    local c st http count
+    if sync_installed; then
+        sync_download
+        if (( SYNC_NEW )); then sync_write_unit; sync_restart && echo "✅ Программа синхронизации обновлена."; fi
+        sync_tidy
+    fi
+    while true; do
+        echo ""
+        echo -e "${YELLOW}======= Синхронизация Lampa между устройствами =======${NC}"
+        if ! sync_installed; then
+            echo "Остановились на телевизоре, продолжили с того же места на телефоне. Данные хранятся на этом сервере."
+            echo "Нужен плагин HDrezka для Lampa на каждом устройстве."
+            echo "1. Установить"
+            echo "0. Назад"
+            read -rp "Введите номер действия (0-1): " c || return 0
+            case $c in 1) sync_install ;; 0) return 0 ;; *) echo "❌ Некорректный ввод. Попробуйте снова." ;; esac
+            continue
+        fi
+        if systemctl is-active --quiet "$SYNC_SVC"; then st="${GREEN}работает${NC}"; else st="${RED}остановлена${NC} (запустить: пункт 6)"; fi
+        if ! sync_https; then http="открыт"; elif [[ "$(sync_get HTTP)" == on ]]; then http="открыт (закрыть)"; else http="закрыт (открыть, если HTTPS сломался)"; fi
+        IFS='|' read -r c count <<< "$(sync_py --count)"
+        echo -e "Состояние:   ${st}"
+        echo "Адрес:       $(sync_url)"
+        echo "Устройств:   ${c:-0}, записей: ${count:-0}"
+        echo ""
+        echo "1. Показать код для нового устройства"
+        echo "2. Устройства (список, отключить)"
+        echo "3. Вход по http://: ${http}"
+        echo "4. HTTPS и красивый адрес (откроет ssl.sh)"
+        echo "5. Удалить синхронизацию"
+        echo "6. Перезапустить и показать журнал"
+        echo "0. Назад"
+        read -rp "Введите номер действия (0-6): " c || return 0
+        case $c in
+            1) sync_code ;;
+            2) sync_devices ;;
+            3) sync_toggle_http ;;
+            4) sync_ssl ;;
+            5) ask_no "Удалить синхронизацию и записи на сервере?" && sync_remove ;;
+            6) sync_restart && echo "✅ Работает."; journalctl -u "$SYNC_SVC" -n 30 --no-pager ;;
+            0) return 0 ;;
+            *) echo "❌ Некорректный ввод. Попробуйте снова." ;;
+        esac
+        echo ""
+        read -rp "Нажмите Enter для продолжения..." _
+    done
+}
+
 # Функция запуска скрипта Torrserver
 run_torrserver_script() {
     # -O: новый файл записывается поверх старого (без -O wget сохранил бы его как torrserver.sh.1, а запустился бы старый)
@@ -2389,8 +2657,9 @@ while true; do
         "")     echo "6. Вход по http:// (открыть или закрыть)" ;;
         *)      echo "6. Вход по http://: открыт (закрыть)" ;;
     esac
+    echo "7. Синхронизация между устройствами: $(sync_installed && echo "включена" || echo "не установлена")"
     echo "0. Выход"
-    read -rp "Выберите действие [0-6]: " choice || exit 0
+    read -rp "Выберите действие [0-7]: " choice || exit 0
     case $choice in
         1) install_lampa_simple ;; # Используем простую установку
         2) uninstall_lampa ;;
@@ -2400,6 +2669,8 @@ while true; do
         5) notify_menu
            continue ;;
         6) toggle_http ;;
+        7) sync_menu
+           continue ;;
         0) echo "Выход."
            echo ""
            exit 0 ;;

@@ -773,9 +773,22 @@ else
     log "10. Outline Manager в браузере не найден, пропускаем."
 fi
 
+# Синхронизация Lampa между устройствами: сертификат ставит и проверяет сама программа (lampa.sh, пункт 7)
+SYNC_PY="/usr/local/lib/lampa-sync/lampa_sync.py"
+if [[ -f /etc/systemd/system/lampa-sync.service && -f "${SYNC_PY}" ]]; then
+    log "11. Обнаружена синхронизация Lampa. Устанавливаем сертификат и включаем HTTPS..."
+    if python3 -I "${SYNC_PY}" --https "${DOMAIN}"; then
+        log "Lampa Sync: HTTPS включён, сертификат обновлён."
+    else
+        log "Lampa Sync: HTTPS не включён. Смотрите: journalctl -u lampa-sync -n 30"
+    fi
+else
+    log "11. Синхронизация Lampa не найдена, пропускаем."
+fi
+
 # Красивые адреса: nginx берёт свежий сертификат и новые порты программ
 if [ -x /usr/local/lib/web-names/web-names.sh ] && [ -s /etc/web-names/names ]; then
-    log "11. Красивые адреса: обновляем сертификат и конфиг nginx..."
+    log "12. Красивые адреса: обновляем сертификат и конфиг nginx..."
     /usr/local/lib/web-names/web-names.sh renew >> "${LOG_FILE}" 2>&1 || log "Красивые адреса: не удалось обновить. Смотрите: journalctl -u web-names -n 30"
 fi
 
@@ -1332,6 +1345,13 @@ remove_outline_https() {
     bash /usr/local/sbin/outline-manager.sh --web-https off
 }
 
+# Возвращает синхронизацию Lampa на http:// и удаляет её копию сертификата
+remove_sync_https() {
+    [[ -f /etc/systemd/system/lampa-sync.service && -f /usr/local/lib/lampa-sync/lampa_sync.py ]] || return 0
+    LOGD "Отключаем HTTPS в синхронизации Lampa..."
+    python3 -I /usr/local/lib/lampa-sync/lampa_sync.py --https off
+}
+
 remove_acme() {
     LOGI "Начинаем удаление acme.sh..."
     wn_disable
@@ -1342,6 +1362,7 @@ remove_acme() {
     remove_minecraft_https
     remove_monitoring_https
     remove_outline_https
+    remove_sync_https
     if [ -f "$HOME/.acme.sh/acme.sh" ]; then
         ~/.acme.sh/acme.sh --uninstall
         LOGI "acme.sh и задача cron успешно удалены."
@@ -1373,7 +1394,7 @@ show_cert_path() {
 }
 
 # --- СТАТУС ПРОГРАММ И HTTPS ---
-APPS_LIST=("Nextcloud" "AdGuard Home" "3X-UI" "qBittorrent" "TorrServer" "Jackett" "Minecraft" "Web сервер" "Outline Web")
+APPS_LIST=("Nextcloud" "AdGuard Home" "3X-UI" "qBittorrent" "TorrServer" "Jackett" "Minecraft" "Web сервер" "Outline Web" "Lampa Sync")
 
 # Отвечает ли порт по HTTPS (проверка с самого сервера, имя в сертификате не проверяем)
 https_answers() {
@@ -1470,6 +1491,15 @@ app_https_state() {
             [[ -f /etc/systemd/system/outline-web.service ]] || return 0
             APP_STATE="off"
             f="/etc/outline-web/config"
+            if grep -q '^DOMAIN=.' "${f}" 2>/dev/null; then
+                APP_STATE="on"
+                APP_PORT=$(sed -n 's/^PORT=//p' "${f}")
+            fi
+            ;;
+        "Lampa Sync")
+            [[ -f /etc/systemd/system/lampa-sync.service ]] || return 0
+            APP_STATE="off"
+            f="/etc/lampa-sync/config"
             if grep -q '^DOMAIN=.' "${f}" 2>/dev/null; then
                 APP_STATE="on"
                 APP_PORT=$(sed -n 's/^PORT=//p' "${f}")
@@ -1624,6 +1654,11 @@ apps() {
         s=http; grep -q '^DOMAIN=.' "$f" && s=https
         echo "outline|Outline Manager|${s}://127.0.0.1:$(num "$(sed -n 's/^PORT=//p' "$f")" 8096)||"
     fi
+    f="/etc/lampa-sync/config"
+    if [[ -f "$f" && -f /etc/systemd/system/lampa-sync.service ]]; then
+        # По https на 127.0.0.1 программа не узнала бы, что запрос пришёл от nginx: внутри сервера она всегда отвечает и по http
+        echo "sync|Lampa Sync|http://127.0.0.1:$(num "$(sed -n 's/^PORT=//p' "$f")" 8097)||"
+    fi
     if [[ -f /usr/local/x-ui/x-ui ]]; then
         a=$(timeout 10 /usr/local/x-ui/x-ui setting -show true 2>/dev/null)
         p=$(grep -oiP '^\s*port\s*:\s*\K\d+' <<< "$a" | head -n 1)
@@ -1769,6 +1804,11 @@ ports() {
         [[ -n "$name" && -z "$bad" ]] && grep -qxF "$name" "${WN}/names" || continue
         case "$name" in
             adguard|nextcloud|lampa) continue ;;
+            # Порт нужен, пока устройства сами не перейдут на новый адрес; потом его закроет и lampa.sh, пункт 7
+            sync)
+                python3 -I /usr/local/lib/lampa-sync/lampa_sync.py --prepare
+                [[ -z "$(runuser -u lampa-sync -- python3 -I /usr/local/lib/lampa-sync/lampa_sync.py --pending)" ]] || continue
+                p="${up##*:}" ;;
             *) p="${up##*:}" ;;
         esac
         [[ "$p" =~ ^[0-9]+$ && "$p" != 443 && "$p" != 80 ]] && list+=" $p"
@@ -2112,7 +2152,7 @@ wn_show() {
 
 # Имя веб-сервера в адресе (ampere.домен): имя сервера из консоли Oracle, приведённое к виду для адреса. Не вышло: прежнее имя или вопрос
 wn_name_ok() {
-    [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] && [[ ! "$1" =~ ^(adguard|lampa|minecraft|outline|xui|nextcloud|www)$ ]]
+    [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] && [[ ! "$1" =~ ^(adguard|lampa|minecraft|outline|sync|xui|nextcloud|www)$ ]]
 }
 wn_web_name() {
     local n def=micro
@@ -2455,6 +2495,8 @@ wn_disable() {
     fi
     if [[ -f "${WN_DIR}/pkg_nginx_added" ]] && { [[ "$1" != quiet ]] || [[ -z "$(nginx_other_users web-names)" ]]; }; then purge_nginx_checked web-names; fi
     rm -rf "${WN_DIR}" "$(dirname "${WN_SCRIPT}")"
+    # Синхронизация Lampa помнит красивый адрес, пока её не перезапустить
+    [[ -f /etc/systemd/system/lampa-sync.service ]] && systemctl restart lampa-sync >/dev/null 2>&1
     [[ "$1" == quiet ]] || LOGI "Красивые адреса выключены, программы открываются по прежним адресам с портами."
 }
 
@@ -2480,6 +2522,7 @@ http_closed_note() {
     [[ -f /etc/systemd/system/minecraft-panel.service ]] && [[ "$(jq -r '(.domain // "") != "" and .http != "on"' /etc/minecraft_panel/config.json 2>/dev/null)" == true ]] && list+=("Панель Minecraft")
     [[ -f /etc/systemd/system/server-monitoring.service ]] && grep -qs '^DOMAIN=.' /etc/monitoring/config && ! grep -q '^HTTP=on' /etc/monitoring/config && list+=("Веб-сервер")
     [[ -f /etc/systemd/system/outline-web.service ]] && grep -qs '^DOMAIN=.' /etc/outline-web/config && ! grep -q '^HTTP=on' /etc/outline-web/config && list+=("Outline Manager")
+    [[ -f /etc/systemd/system/lampa-sync.service ]] && grep -qs '^DOMAIN=.' /etc/lampa-sync/config && ! grep -q '^HTTP=on' /etc/lampa-sync/config && list+=("Lampa Sync")
     (( ${#list[@]} )) || return 0
     p=$(printf '%s, ' "${list[@]}")
     echo ""

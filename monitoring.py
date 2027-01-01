@@ -54,6 +54,7 @@ APPS = [(name, re.compile(units), [x if x.startswith("/") else UNITS + x + ".ser
     ("TorrServer", "torrserver.*", "torrserver"),
     ("qBittorrent", "qbittorrent.*", "qbittorrent"),
     ("Jackett", "jackett.*", "jackett"),
+    ("Lampa Sync", "lampa-sync", "lampa-sync"),
     ("Lampa (с nginx)", "lampa.*", LAMPA_SITE),
     ("3X-UI", "x-ui", "x-ui"),
     ("Hysteria 2", "hysteria-server", "hysteria-server"),

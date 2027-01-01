@@ -16,7 +16,7 @@
 | `ssl.sh` | `ssl.md` | сертификаты (acme.sh) и HTTPS для qBittorrent, TorrServer, Jackett, Nextcloud, AdGuard, 3X-UI, веб-панели Minecraft, мониторинга, Outline Manager; красивые адреса без портов (`minecraft.домен`; TorrServer, qBittorrent и Jackett по решению Vitalii остаются на адресах с портами), служба `web-names` |
 | `outline_vpn.sh` | `outline_vpn.md` | сервер Outline VPN в Docker: официальный образ на Micro, сборка из официальных частей на Ampere (ARM64), обновление с сохранением ключей, Outline Manager в браузере (`outline_web.py`, `outline_web.html`; сборка в `.github/`, `outline_web.json` меняет только робот) |
 | `rustdesk.sh` | `rustdesk.md` | свой сервер RustDesk (hbbs/hbbr) для Oracle Micro и Ampere |
-| `lampa.sh` | `lampa.md` | Lampa на сервере (сайт через nginx), уведомления Lampa в Telegram |
+| `lampa.sh` | `lampa.md` | Lampa на сервере (сайт через nginx), уведомления Lampa в Telegram, синхронизация мест остановки между устройствами (`lampa_sync.py`) |
 | `adguard_home.sh` | `adguard_home.md` | AdGuard Home (snap), копия настроек на Google Drive |
 | `server_setup.sh` | `server_setup.md` | базовая настройка нового сервера, автообновление |
 | `monitoring.sh` | `monitoring.md` | состояние сервера в браузере (`monitoring.py`, `monitoring.html`): процессор, память, диск, сеть, программы, проверка скорости (Speedtest); настроек сервера не меняет, вход по паролю и отпечатку |
