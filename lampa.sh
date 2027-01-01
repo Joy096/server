@@ -2496,7 +2496,7 @@ sync_install() {
     echo "✅ Синхронизация установлена. Адрес: $(sync_url)"
     echo ""
     echo "Этот адрес уже работает, но без шифрования. С доменом адрес может быть https://"
-    if ask_no "Включить HTTPS сейчас (откроется ssl.sh)?"; then sync_ssl; else echo "Оставлен http://. Включить HTTPS позже: пункт 4 этого меню."; fi
+    if ask_no "Включить HTTPS сейчас?"; then sync_ssl "Здесь появятся адрес и код для телевизора."; else echo "Оставлен http://. Включить HTTPS позже: пункт 4 этого меню."; fi
     sync_code
 }
 
@@ -2525,10 +2525,18 @@ sync_devices() {
 }
 
 sync_ssl() {
-    local tmp
-    echo "Сейчас откроется ssl.sh. Пункт 1 выпускает сертификат, пункт 2 ставит уже выпущенный и добавляет красивый адрес. Пункт 0 вернёт сюда."
+    local tmp mode=()
+    if [[ -n "$(ls -A /root/my_cert 2>/dev/null)" ]]; then
+        echo "Сертификат на сервере уже есть, включаю HTTPS (ssl.sh, пункт 2)."
+        mode=(--sync)
+    else
+        echo "Сертификата на сервере ещё нет. Сейчас откроется ssl.sh:"
+        echo "  1. Выберите пункт 1 и выпустите сертификат."
+        echo "  2. Когда появится список адресов, выберите пункт 0 (Выйти): вернётесь сюда.${1:+ $1}"
+        read -rp "Нажмите Enter, чтобы открыть ssl.sh..." _
+    fi
     tmp=$(mktemp) || return 1
-    if curl -fsSL --max-time 30 -o "$tmp" "$SYNC_URL/ssl.sh" && head -n 1 "$tmp" | grep -q '^#!.*bash'; then bash "$tmp"; else echo "❌ Не удалось скачать ssl.sh. Проверьте интернет и попробуйте снова."; fi
+    if curl -fsSL --max-time 30 -o "$tmp" "$SYNC_URL/ssl.sh" && head -n 1 "$tmp" | grep -q '^#!.*bash'; then bash "$tmp" "${mode[@]}"; else echo "❌ Не удалось скачать ssl.sh. Проверьте интернет и попробуйте снова."; fi
     rm -f "$tmp"
     sync_tidy
     echo "Адрес синхронизации: $(sync_url)"
@@ -2613,7 +2621,7 @@ sync_menu() {
         echo "1. Показать код для нового устройства"
         echo "2. Устройства (список, отключить)"
         echo "3. Вход по http://: ${http}"
-        echo "4. HTTPS и красивый адрес (откроет ssl.sh)"
+        echo "4. HTTPS и красивый адрес (через ssl.sh)"
         echo "5. Удалить синхронизацию"
         echo "6. Перезапустить и показать журнал"
         echo "0. Назад"

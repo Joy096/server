@@ -4,6 +4,8 @@
 Хранит записи «ключ, время изменения, значение» и отдаёт новые другим устройствам. Побеждает более поздняя.
 Пускает только устройства, подключённые по коду. Только стандартная библиотека.
 """
+import codecs
+import csv
 import hashlib
 import json
 import os
@@ -18,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = os.environ.get("LAMPA_SYNC_CONF", "/etc/lampa-sync")
@@ -28,6 +31,7 @@ USER = SVC = "lampa-sync"
 CODE_TTL = 300              # сколько секунд живёт код подключения
 MAX_BODY, MAX_PUT, MAX_GET = 2_000_000, 500, 500
 MAX_RECORDS, MAX_VALUE, MAX_DEVICES = 20000, 8000, 20
+MODELS_URL = "https://storage.googleapis.com/play_public/supported_devices.csv"     # список моделей Android от Google
 KEY_RE = re.compile(r"[a-z]{1,8}:[^\x00-\x1f]{1,200}")
 
 
@@ -66,6 +70,11 @@ class Store:
             "CREATE INDEX IF NOT EXISTS records_rev ON records(rev);"
             "CREATE TABLE IF NOT EXISTS codes(code TEXT PRIMARY KEY, until INT);")
         self.db.execute("BEGIN IMMEDIATE")
+        # Появились позже: вид (tv, phone...), модель, 1 = имя больше не меняем сами
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(devices)")}
+        for c, kind in (("kind", "TEXT DEFAULT ''"), ("model", "TEXT DEFAULT ''"), ("named", "INT DEFAULT 0")):
+            if c not in have:
+                self.db.execute(f"ALTER TABLE devices ADD COLUMN {c} {kind}")
         return self.db
 
     def __exit__(self, kind, *a):
@@ -85,11 +94,44 @@ def new_code(db):
     return code
 
 
-def add_device(db, name):
-    name = re.sub(r"[\x00-\x1f|<>]", " ", str(name)).strip()[:40] or "Lampa"
-    used, base, n = {x for x, in db.execute("SELECT name FROM devices")}, name, 2
+def clean(text):
+    return " ".join(re.sub(r"[\x00-\x1f|<>]", " ", str(text or "")).split())[:40]
+
+
+def free_name(db, name, dev=0):
+    """Такое имя уже есть у другого устройства: добавляем номер."""
+    used, base, n = {x for x, in db.execute("SELECT name FROM devices WHERE id<>?", (dev,))}, name, 2
     while name in used:
         name, n = f"{base} {n}", n + 1
+    return name
+
+
+def market_name(model):
+    """Модель из браузера (2107113SG) → название из магазина (Xiaomi 11T Pro). Пусто: в списке нет или подходит нескольким."""
+    found = set()
+    with urllib.request.urlopen(MODELS_URL, timeout=30) as r:
+        for row in csv.reader(recode(r)):
+            if len(row) == 4 and row[3] == model:
+                found.add((row[0], row[1]))
+    brands = {b for b, _ in found}
+    if len(brands) != 1:
+        return ""
+    brand = brands.pop()
+    name = found.pop()[1] if len(found) == 1 else model       # у TCL десятки телевизоров с одной моделью «Smart TV Pro»
+    return name if name.lower().startswith(brand.lower()) else f"{brand} {name}"
+
+
+def recode(src):
+    """Список в UTF-16 на 5 МБ: читаем частями, целиком в память не берём."""
+    dec, tail = codecs.getincrementaldecoder("utf-16")(), ""
+    while chunk := src.read(65536):
+        *lines, tail = (tail + dec.decode(chunk)).split("\n")
+        yield from lines
+    yield tail
+
+
+def add_device(db, name):
+    name = free_name(db, clean(name) or "Lampa")
     key, now = secrets.token_urlsafe(32), int(time.time())
     dev = db.execute("INSERT INTO devices(name,key,added,seen,via) VALUES(?,?,?,?,0)", (name, digest(key), now, now)).lastrowid
     return dev, name, key
@@ -129,7 +171,7 @@ def sync(db, dev, d):
     for k in stale:
         if k not in have:
             rows += db.execute(sql + "r.k=?", (k,)).fetchall()
-    return {"rev": last, "more": more, "get": [[k, t - off, json.loads(v), name] for k, t, v, _, _, name in rows]}
+    return {"rev": last, "more": more, "get": [[k, t - off, json.loads(v), name, dev] for k, t, v, _, dev, name in rows]}
 
 
 # --- Сервер ---
@@ -204,17 +246,42 @@ class Handler(BaseHTTPRequestHandler):
 
     def act(self, db, me, d):
         if self.path == "/sync":
-            return sync(db, me[0], d)
+            self.about(db, me[0], d.get("me"))
+            out = sync(db, me[0], d)
+            out["names"] = {i: [n, k] for i, n, k in db.execute("SELECT id,name,kind FROM devices")}
+            return out
         if self.path == "/code":
             print(f"Код для нового устройства запросило: {me[1]}", flush=True)
             return {"code": new_code(db), "ttl": CODE_TTL}
         if self.path == "/devices":
             return {"now": int(time.time()), "list": [{"id": i, "name": n, "seen": s, "me": i == me[0]} for i, n, s in db.execute("SELECT id,name,seen FROM devices ORDER BY seen DESC")]}
+        if self.path == "/rename":
+            dev, name = int(d.get("id") or 0), clean(d.get("name"))
+            if not name:
+                raise ValueError("name")
+            db.execute("UPDATE devices SET name=?, named=1 WHERE id=?", (free_name(db, name, dev), dev))
+            return {"ok": 1}
         if self.path == "/unlink":
             dev = int(d.get("id") or me[0])
             db.execute("DELETE FROM devices WHERE id=?", (dev,))
             print(f"Отключено устройство {dev}, это сделало: {me[1]}", flush=True)
             return {"ok": 1}
+
+    def about(self, db, dev, me):
+        """Вид и модель устройства. Своего имени у него нет: название модели ищем в фоне, в списке Google."""
+        if not isinstance(me, list) or len(me) != 3:
+            return
+        kind, model, own = (clean(x) for x in me)
+        was = db.execute("SELECT kind, model, named FROM devices WHERE id=?", (dev,)).fetchone()
+        if was[:2] != (kind, model):
+            db.execute("UPDATE devices SET kind=?, model=? WHERE id=?", (kind, model, dev))
+        if was[2]:
+            return
+        if own:
+            db.execute("UPDATE devices SET name=?, named=1 WHERE id=?", (free_name(db, own, dev), dev))
+        elif model and self.server.looked.get(dev, 0) < time.time() - 3600:
+            self.server.looked[dev] = time.time()
+            threading.Thread(target=self.server.look, args=(dev, model), daemon=True).start()
 
     def pair(self, db, d):
         """Код из 6 цифр: 5 ошибок с одного адреса или 20 всего, и код больше не действует."""
@@ -246,7 +313,7 @@ class Server(ThreadingHTTPServer):
     daemon_threads, request_queue_size = True, 32
 
     def __init__(self, conf):
-        self.conf, self.tries, self.lock = conf, {}, threading.Lock()
+        self.conf, self.tries, self.lock, self.looked = conf, {}, threading.Lock(), {}
         self.pretty, self.tls, self.slots = read(f"{CONF}/pretty").strip(), None, threading.BoundedSemaphore(40)
         if conf["DOMAIN"]:
             self.tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
@@ -256,6 +323,18 @@ class Server(ThreadingHTTPServer):
                 self.tls = None
                 print(f"HTTPS не работает, сертификат не читается: {e}", flush=True)
         super().__init__(("0.0.0.0", int(conf["PORT"])), Handler)
+
+    def look(self, dev, model):
+        try:
+            name = market_name(model)
+            with Store() as db:
+                # Не нашли: больше не ищем, остаётся «Телевизор»
+                row = db.execute("SELECT name FROM devices WHERE id=? AND named=0", (dev,)).fetchone()
+                if row:
+                    db.execute("UPDATE devices SET name=?, named=1 WHERE id=?", (free_name(db, name, dev) if name else row[0], dev))
+            print(f"Устройство {dev}: модель {model}, название: {name or 'нет в списке'}", flush=True)
+        except (OSError, ValueError, csv.Error, sqlite3.Error) as e:
+            print(f"Не удалось узнать название модели: {e}", flush=True)
 
     def url(self):
         return self.pretty or (f"https://{self.conf['DOMAIN']}:{self.conf['PORT']}" if self.conf["DOMAIN"] else "")
@@ -312,8 +391,7 @@ def prepare():
 def answers(c):
     """Служба отвечает: по https, если он включён, иначе по http."""
     scheme, ctx = ("https", ssl._create_unverified_context()) if c["DOMAIN"] else ("http", None)
-    from urllib.request import ProxyHandler, HTTPSHandler, build_opener
-    web = build_opener(ProxyHandler({}), *([HTTPSHandler(context=ctx)] if ctx else []))
+    web = urllib.request.build_opener(urllib.request.ProxyHandler({}), *([urllib.request.HTTPSHandler(context=ctx)] if ctx else []))
     for _ in range(10):
         time.sleep(0.5)
         try:

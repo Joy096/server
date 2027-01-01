@@ -2536,6 +2536,9 @@ fw_warn() {
     echo -e "${red}⚠️ Фаервол на сервере выключен.${plain} Включить: server_setup.sh (базовая настройка сервера)."
 }
 
+# Без меню: то же, что пункт 2. Так вызывает lampa.sh (синхронизация Lampa) и сразу возвращается к себе
+if [[ "$1" == --sync ]]; then rm -f /run/ssl_sh_done; sync_certificates; http_closed_note; exit 0; fi
+
 # --- ГЛАВНОЕ МЕНЮ ---
 while true; do
     echo -e "\n${yellow}================================================================${plain}"
