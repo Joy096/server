@@ -1092,7 +1092,7 @@ BODY=$(mktemp); RBODY=$(mktemp); RALL=$(mktemp); trap 'rm -f "$BODY" "$RBODY" "$
 I18N='{
 "ru": {
  "ep":"Новая серия","season":"Сезон","episode":"серия","voice":"Озвучка","qnew":"Новое качество","quality":"Качество",
- "reply":"Ответ в обсуждении","friend":"Совет друга","generic":"Уведомление Lampa",
+ "reply":"Ответ в обсуждении","friend":"Совет друга","person":"Новый фильм","person_sub":"Вы подписаны","generic":"Уведомление Lampa",
  "rel_new":"Новый релиз","rating":"Рейтинг TMDB","trailer":"Трейлер",
  "prem_title":"Премьера","s_prem":"⭐ Премьеры Lampa","st_prem":"Премьеры Lampa: %s (%s, отправлено: %s)","ws_on":"сокет подключён","ws_off":"сокет не подключён",
  "prem_nokey":"🎬 Премьера в Lampa: %s\nДобавьте ключ TMDB (⚙️ Настройки → 🔑 Ключ TMDB), и здесь будут название, постер и трейлер.",
@@ -1125,7 +1125,7 @@ I18N='{
 },
 "uk": {
  "ep":"Нова серія","season":"Сезон","episode":"серія","voice":"Озвучення","qnew":"Нова якість","quality":"Якість",
- "reply":"Відповідь в обговоренні","friend":"Порада друга","generic":"Сповіщення Lampa",
+ "reply":"Відповідь в обговоренні","friend":"Порада друга","person":"Новий фільм","person_sub":"Ви підписані","generic":"Сповіщення Lampa",
  "rel_new":"Новий реліз","rating":"Рейтинг TMDB","trailer":"Трейлер",
  "prem_title":"Прем’єра","s_prem":"⭐ Прем’єри Lampa","st_prem":"Прем’єри Lampa: %s (%s, надіслано: %s)","ws_on":"сокет підключено","ws_off":"сокет не підключено",
  "prem_nokey":"🎬 Прем’єра в Lampa: %s\nДодайте ключ TMDB (⚙️ Налаштування → 🔑 Ключ TMDB), і тут будуть назва, постер і трейлер.",
@@ -1225,6 +1225,7 @@ tgphoto() {
 }
 
 # Запрос к CUB (тот же, что делает Lampa): api/notice/all с заголовками token и profile.
+# with= : советы друзей и новые фильмы актёров из подписок CUB отдаёт только тем, кто их запросил.
 # Результат в $BODY. Возврат: 0 = получили; 2 = CUB не принял токен; 1 = CUB недоступен.
 FETCH_CODE=""; FETCH_DOMAIN=""; AUTH_CODE=""; AUTH_DOMAIN=""
 fetch() {
@@ -1237,7 +1238,7 @@ fetch() {
         [[ "$tried" == *" $d "* ]] && continue
         tried+="$d "
         code=$(curl -s -m 25 -o "$BODY" -w '%{http_code}' "${hdr[@]}" \
-            "https://${d}/api/notice/all?with=friend_recommend" 2>/dev/null </dev/null)
+            "https://${d}/api/notice/all?with=friend_recommend,person_movie" 2>/dev/null </dev/null)
         FETCH_CODE="$code"; FETCH_DOMAIN="$d"
         if [[ "$code" == 200 ]] && jq -e '.secuses == true' "$BODY" >/dev/null 2>&1; then
             echo "$d" > "$STATE_DIR/domain"
@@ -1263,6 +1264,11 @@ JQ_MSG='try (
   | (if (($d.comment // "")|tostring) != "" then "\n" + (($d.from // "")|tostring|esc) + ": " + ($d.comment|tostring|esc) else "" end) as $cm
   | if $d.type == "discuss_reply" then "💬 " + $L.reply + $tt + $cm
     elif $d.type == "friend_recommend" then "👍 " + $L.friend + $tt + $cm
+    elif $d.type == "person_movie" then
+      ([$d.persons | arrays | .[] | .name? // empty | tostring | select(. != "")] | join(", ")) as $p
+      | (($c.overview // "") | tostring) as $o
+      | "🎬 " + $L.person + $tt + (if $p != "" then "\n👤 " + $L.person_sub + ": " + ($p|esc) else "" end)
+        + (if $o != "" then "\n\n" + ((if ($o|length) > 250 then ($o[0:250] | sub("\\s+\\S*$"; "")) + "…" else $o end) | esc) else "" end)
     elif (($c.seasons | type) == "object") and (($c.seasons | length) > 0) then
       ($c.seasons | keys_unsorted | .[-1]) as $s
       | "📺 " + $L.ep + $tt + "\n" + $L.season + " " + ($s|tostring|esc) + ", " + $L.episode + " " + ($c.seasons[$s] | tostring | esc)
@@ -1305,7 +1311,15 @@ send_with_poster() {
 
 # Отправка одной записи колокольчика: send_item запись [строка перед текстом]
 send_item() {
-    local msg poster
+    local msg poster id info
+    # новый фильм актёра: у CUB карточка без описания и не на языке бота, поэтому (как и Lampa) берём их с TMDB, если есть ключ
+    id=$(jq -r "$JQ_DEFS"' dd | select(.type == "person_movie") | .card.id // empty' <<< "$1" 2>/dev/null)
+    if [[ "$id" =~ ^[0-9]{1,10}$ ]]; then
+        info=$(tmdb_media movie "$id"); [[ -n "$info" ]] || info='{}'
+        msg=$(jq -c --argjson i "$info" "$JQ_DEFS"' dd as $d
+            | .data = ($d | .card += ($i | {title, overview, poster_path} | with_entries(select(.value != null and .value != ""))))' <<< "$1" 2>/dev/null)
+        [[ -n "$msg" ]] && set -- "$msg" "$2"
+    fi
     msg=$(jq -r --argjson L "$LJSON" "$JQ_DEFS $JQ_MSG" <<< "$1" 2>/dev/null)
     [[ -z "$msg" ]] && msg="🔔 $(t generic)"
     poster=$(jq -r "$JQ_DEFS $JQ_POSTER" <<< "$1" 2>/dev/null)
