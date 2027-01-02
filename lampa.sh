@@ -2346,9 +2346,10 @@ notify_menu() {
     # Рабочий скрипт обновляем до версии этого lampa.sh (чтобы новые возможности работали без повторной настройки)
     if [[ -f "$NOTIFY_WORKER" ]]; then
         command -v python3 > /dev/null 2>&1 || ensure_notify_deps > /dev/null 2>&1
+        local u before
+        before=$(cat "$NOTIFY_WORKER" "$NOTIFY_WS_PY" 2>/dev/null | cksum)
         write_notify_worker
         write_notify_ws
-        local u
         if [[ ! -f "$NOTIFY_UNIT_DIR/${NOTIFY_BOT_UNIT}.service" || ! -f "$NOTIFY_UNIT_DIR/${NOTIFY_WS_UNIT}.service" ]]; then
             # настройка сделана старой версией: добавляем недостающие службы (бот меню, сокет премьер)
             write_notify_units
@@ -2361,6 +2362,10 @@ notify_menu() {
                 systemctl enable --now "${u}.service" > /dev/null 2>&1
             fi
         done
+        if [[ "$(cat "$NOTIFY_WORKER" "$NOTIFY_WS_PY" 2>/dev/null | cksum)" != "$before" ]]; then
+            echo ""
+            echo "✅ Бот обновлён до свежей версии. Настройки сохранены, ничего делать не нужно."
+        fi
     fi
     while true; do
         echo ""
