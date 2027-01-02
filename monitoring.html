@@ -282,18 +282,19 @@ const paint=()=>{if(!S)return;$('#host').textContent=S.host;$('#os').textContent
 const ro=new ResizeObserver(()=>{$$('.chart').forEach(draw);wave()});
 const render=()=>{document.body.className=view;ro.disconnect();$('#app').innerHTML=(tab==='speed'?SP:T)[view]();$('#tabs').innerHTML=Object.entries({main:'Сервер',speed:'Скорость'}).map(([k,t])=>`<button data-tab="${k}" aria-pressed="${k===tab}">${t}</button>`).join('');$('#views').innerHTML=Object.entries(VIEWS).map(([k,t])=>`<button data-view="${k}" aria-pressed="${k===view}">${t}</button>`).join('');paint();$$('.chart,#wave').forEach(e=>ro.observe(e));if(tab==='speed'){paintQ();openQ()}};
 // ---- обновление
-let hist=0,run=0;
+let hist=0,run=0,live=false; // live: вход выполнен, страница обновляется
 const tick=async id=>{if(id!==run)return;if(document.hidden){timer=0;return}
- try{if(Date.now()-hist>12e4){H=await api('history');hist=Date.now()}const first=!S;S=await api('state');if(id!==run)return;$('#off').hidden=true;first?render():paint();$('#panel').hidden=false}
+ try{if(Date.now()-hist>12e4){H=await api('history');hist=Date.now()}const first=!S,s=await api('state');if(id!==run)return;S=s;$('#off').hidden=true;first?render():paint();$('#panel').hidden=false}
  catch(e){if(id!==run)return;if(e.code===401)return boot();$('#panel').hidden=false;$('#off').hidden=false;hist=0}
  timer=setTimeout(tick,$('#off').hidden?2000:5000,id)};
-const start=()=>{clearTimeout(timer);hist=0;$('#login').hidden=true;tick(++run)};
-document.addEventListener('visibilitychange',()=>{if(document.hidden||$('#panel').hidden)return;if(!timer)start();if(tab==='speed')openQ()});
+const start=()=>{live=true;clearTimeout(timer);hist=0;$('#login').hidden=true;tick(++run)};
+// Chrome открывает страницу в фоне заранее, пока набирают адрес: данных ещё нет, загружаем их, когда её покажут
+document.addEventListener('visibilitychange',()=>{if(document.hidden||!live)return;if(!timer)start();if(tab==='speed')openQ()});
 // ---- вход
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,''),un=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt());
 const canKey=()=>!!(hello&&hello.domain&&location.protocol==='https:'&&location.hostname===hello.domain&&window.PublicKeyCredential);
 const form=byKey=>{$('#byfinger').hidden=!byKey;$('#bypass').hidden=byKey;if(!byKey)$('#user').focus()};
-const boot=async(auto=true)=>{run++;clearTimeout(timer);timer=0;S=null;$('#panel').hidden=true;document.body.className='';for(const e of $$('dialog'))if(e.open)e.close();
+const boot=async(auto=true)=>{live=false;run++;clearTimeout(timer);timer=0;S=null;$('#panel').hidden=true;document.body.className='';for(const e of $$('dialog'))if(e.open)e.close();
  try{hello=await api('hello')}catch{$('#login').hidden=false;$('#lerr').textContent='Нет связи с сервером. Пробую снова.';setTimeout(boot,5000);return}
  $('#lerr').textContent='';if(hello.logged)return start();$('#login').hidden=false;form(hello.keys&&canKey());if(auto&&hello.keys&&canKey())ask()};
 // Окно отпечатка само при открытии. Браузер показывает его только на активной вкладке, поэтому ждём её
